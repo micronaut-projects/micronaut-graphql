@@ -312,7 +312,7 @@ class GraphQLStubServerSpec extends Specification {
         stub.requests().empty
 
         where:
-        body << ["", "not json", "[]", '{"query":"{"}', '{"variables":1}']
+        body << ["", "not json", "[]", '{"query":"{"}', '{"variables":1}', '{"documentId":1}']
     }
 
     void "data that is not an object is refused when it is stubbed: #data"() {
@@ -324,6 +324,124 @@ class GraphQLStubServerSpec extends Specification {
 
         where:
         data << ["[1]", '{"book":', "", "1"]
+    }
+
+    void "a request is recorded with its documentId, and answered by its operation name: #method"() {
+        given:
+        stub.on("Book").thenData(BOOK)
+        def builder = method == "POST"
+            ? HttpRequest.newBuilder(stub.uri())
+                .POST(HttpRequest.BodyPublishers.ofString('{"documentId":"abc","operationName":"Book"}'))
+            : HttpRequest.newBuilder(URI.create("${stub.uri()}/graphql?documentId=abc&operationName=Book"))
+                .GET()
+
+        when:
+        def response = send(builder.header("Authorization", "secret").build())
+        def request = stub.requests()[0]
+
+        then:
+        response.body() == '{"data":' + BOOK + '}'
+        request.documentId() == "abc"
+        request.query() == null
+        request.toString().contains("operationName=Book, documentId=abc")
+        !request.toString().contains("secret")
+
+        where:
+        method << ["POST", "GET"]
+    }
+
+    void "a request with only a documentId is unmatched, and the answer names it"() {
+        given:
+        stub.on("Book").thenData(BOOK)
+
+        when:
+        def response = send(post('{"documentId":"abc","extensions":{"persistedQuery":{}}}'))
+
+        then:
+        response.statusCode() == 200
+        response.body().contains("No stub for a request with the documentId abc and no operationName. Stubbed operations: Book")
+    }
+
+    void "an empty documentId is none"() {
+        when:
+        send(post('{"query":"{ a }","documentId":""}'))
+
+        then:
+        stub.requests()[0].documentId() == null
+    }
+
+    void "events answer a request that names its document by a documentId"() {
+        given:
+        stub.on("Ticks").thenEvents('{"ticks":1}')
+
+        expect:
+        send(post('{"documentId":"abc","operationName":"Ticks"}')).body().contains('data: {"data":{"ticks":1}}')
+    }
+
+    void "an event given as a whole response may have errors"() {
+        given:
+        stub.on("Ticks").thenEventResponses('{"data":{"ticks":1}}', '{\n"errors":[{"message":"Boom"}]\n}')
+        def signals = new LinkedBlockingQueue<Object>()
+
+        when:
+        sse().ticks(2).subscribe({ signals.add(it) }, { signals.add(it) })
+
+        then:
+        signals.poll(10, TimeUnit.SECONDS) == 1
+        def e = signals.poll(10, TimeUnit.SECONDS)
+        e instanceof GraphQLClientException
+        e.errors*.message() == ["Boom"]
+    }
+
+    void "an event response that is not a JSON object is refused when it is stubbed: #response"() {
+        when:
+        stub.on("Ticks").thenEventResponses(response)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        response << ["[1]", '{"data":', "", "null"]
+    }
+
+    void "JSON after white space has the media type of a GraphQL response"() {
+        given:
+        stub.on("Book").thenStatus(200, ' \r\n\t{"data":null}')
+
+        expect:
+        send(post('{"operationName":"Book"}')).headers().firstValue("content-type").get() == "application/graphql-response+json"
+    }
+
+    void "a response that HTTP cannot carry is refused when it is stubbed: #status"() {
+        when:
+        stub.on("Book").thenStatus(status, body)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains(message)
+
+        where:
+        status | body | message
+        101    | ""   | "from 200 to 599, not 101"
+        199    | ""   | "from 200 to 599, not 199"
+        600    | ""   | "from 200 to 599, not 600"
+        204    | "x"  | "status 204 has no body"
+        304    | "{}" | "status 304 has no body"
+    }
+
+    void "a status without a body is sent with an empty one: #status"() {
+        given:
+        stub.on("Book").thenStatus(status, "")
+
+        expect:
+        send(post('{"operationName":"Book"}')).statusCode() == status
+
+        where:
+        status << [204, 304]
+    }
+
+    private HttpRequest post(String body) {
+        HttpRequest.newBuilder(stub.uri()).POST(HttpRequest.BodyPublishers.ofString(body)).build()
     }
 
     private ApplicationContext context(Map<String, Object> properties = [:]) {

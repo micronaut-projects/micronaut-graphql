@@ -62,7 +62,9 @@ import java.util.concurrent.Executors;
  *
  * <p>The name is the {@code operationName} of the request, or else the name of the only operation of
  * its document. An anonymous operation cannot be stubbed. A request that matches no stub is
- * answered with a GraphQL error that names the stubbed operations.</p>
+ * answered with a GraphQL error that names the stubbed operations. A request that names a persisted
+ * document by a {@code documentId} has no document to take a name from, so it is answered only if it
+ * gives an {@code operationName}.</p>
  *
  * <p>The stub serves every path, takes {@code POST} and {@code GET} requests, and runs
  * subscriptions over server-sent events. It has no WebSocket. It answers a request that sends only
@@ -135,7 +137,8 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     /**
      * @return the requests that the server has received so far, oldest first, the unmatched ones
-     * included
+     * included. A request that the server refused before matching it, because it cannot read it,
+     * because of its method or because it asks for a WebSocket, is not in the list.
      * @since 6.0.0
      */
     public List<StubRequest> requests() {
@@ -194,7 +197,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         exchange.getRequestHeaders().forEach((name, values) -> headers.put(name, List.copyOf(values)));
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-            Collections.unmodifiableMap(headers), query, operationName,
+            Collections.unmodifiableMap(headers), query, operationName, documentId(body.get("documentId")),
             object(body.get("variables")), object(body.get("extensions")));
         return new Request(recorded,
             operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION);
@@ -209,6 +212,17 @@ public final class GraphQLStubServer implements AutoCloseable {
             .filter(operation -> operationName.equals(operation.getName()))
             .findFirst()
             .orElse(null);
+    }
+
+    /**
+     * As the server of Micronaut GraphQL reads it: a string, of which an empty one is none.
+     */
+    private static @Nullable String documentId(@Nullable Object value) {
+        if (value != null && !(value instanceof String)) {
+            throw new IllegalArgumentException("its documentId must be a string");
+        }
+        String documentId = (String) value;
+        return documentId == null || documentId.isEmpty() ? null : documentId;
     }
 
     private static Map<String, @Nullable Object> object(@Nullable Object value) {
@@ -246,7 +260,8 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     private void answer(HttpExchange exchange, Request request) throws IOException {
         StubRequest received = request.recorded();
-        if (received.query() == null && received.extensions().containsKey("persistedQuery")) {
+        String documentId = received.documentId();
+        if (received.query() == null && documentId == null && received.extensions().containsKey("persistedQuery")) {
             respond(exchange, 200,
                 "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
             return;
@@ -254,18 +269,28 @@ public final class GraphQLStubServer implements AutoCloseable {
         String name = received.operationName();
         switch (name == null ? null : answers.get(name)) {
             case null -> refuse(exchange, 200, "No stub for "
-                + (name == null ? "an anonymous operation" : "the operation " + name)
+                + unmatched(name, documentId)
                 + ". Stubbed operations: "
                 + (answers.isEmpty() ? "none" : String.join(", ", new TreeSet<>(answers.keySet()))));
             // a subscription takes a response that is not an event stream only for its errors
             case Answer.Data data when request.subscription() -> stream(exchange, List.of(data.body()), true);
             case Answer.Data data -> respond(exchange, 200, data.body());
             case Answer.Response response -> respond(exchange, response.status(), response.body());
-            case Answer.Events events when request.subscription() ->
+            // without a document, only the stub tells that the operation is a subscription
+            case Answer.Events events when request.subscription() || documentId != null && received.query() == null ->
                 stream(exchange, events.bodies(), events.complete());
             case Answer.Events events -> refuse(exchange, 200,
                 "The operation " + name + " is stubbed with events, but it is not a subscription");
         }
+    }
+
+    private static String unmatched(@Nullable String operationName, @Nullable String documentId) {
+        if (operationName != null) {
+            return "the operation " + operationName;
+        }
+        return documentId == null
+            ? "an anonymous operation"
+            : "a request with the documentId " + documentId + " and no operationName";
     }
 
     private void stream(HttpExchange exchange, List<String> bodies, boolean complete) throws IOException {
@@ -309,7 +334,7 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", body.startsWith("{") ? GRAPHQL_RESPONSE : "text/plain; charset=utf-8");
+        exchange.getResponseHeaders().set("Content-Type", body.stripLeading().startsWith("{") ? GRAPHQL_RESPONSE : "text/plain; charset=utf-8");
         // a length of 0 would mean a chunked body of any length
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         exchange.getResponseBody().write(bytes);
@@ -329,6 +354,21 @@ public final class GraphQLStubServer implements AutoCloseable {
             throw new IllegalArgumentException("The data of a GraphQL response is not JSON: " + json, e);
         }
         throw new IllegalArgumentException("The data of a GraphQL response must be a JSON object or null: " + json);
+    }
+
+    /**
+     * A response body given whole, which must be a JSON object.
+     */
+    private String response(String json) {
+        try {
+            JsonNode response = jsonMapper.readValue(json, TREE);
+            if (response != null && response.isObject()) {
+                return json;
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException("A GraphQL response is not JSON: " + json, e);
+        }
+        throw new IllegalArgumentException("A GraphQL response must be a JSON object: " + json);
     }
 
     /**
@@ -358,7 +398,9 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
 
         /**
-         * Answers with errors and no data.
+         * Answers with errors and no data, with status {@code 200}. The server of Micronaut GraphQL
+         * answers some errors, such as those of a document that does not validate, with a 4xx
+         * status: {@link #thenStatus(int, String)} stubs another status.
          *
          * @param message  the message of the first error
          * @param messages the messages of the other errors
@@ -376,12 +418,20 @@ public final class GraphQLStubServer implements AutoCloseable {
          * Answers with a status and a body, sent as it is: for an HTTP failure, or a response that
          * the other methods cannot write, such as one with both data and errors.
          *
-         * @param status the HTTP status
-         * @param body   the body
+         * @param status the HTTP status, from 200 to 599
+         * @param body   the body, empty for status {@code 204} or {@code 304}
          * @return the server
+         * @throws IllegalArgumentException if the status is out of range, or a status that has no
+         * body is given one
          * @since 6.0.0
          */
         public GraphQLStubServer thenStatus(int status, String body) {
+            if (status < 200 || status > 599) {
+                throw new IllegalArgumentException("The status of a stubbed response must be from 200 to 599, not " + status);
+            }
+            if ((status == 204 || status == 304) && !body.isEmpty()) {
+                throw new IllegalArgumentException("A response with status " + status + " has no body: stub it with \"\"");
+            }
             return put(new Answer.Response(status, body));
         }
 
@@ -395,6 +445,23 @@ public final class GraphQLStubServer implements AutoCloseable {
          */
         public GraphQLStubServer thenEvents(String... data) {
             return events(true, data);
+        }
+
+        /**
+         * Answers a subscription with an event of each response, sent as it is, and completes it: for
+         * events that the other methods cannot write, such as one with {@code errors}.
+         *
+         * @param responses the whole body of each event, as a JSON object
+         * @return the server
+         * @throws IllegalArgumentException if a response is not a JSON object
+         * @since 6.0.0
+         */
+        public GraphQLStubServer thenEventResponses(String... responses) {
+            List<String> bodies = new ArrayList<>(responses.length);
+            for (String json : responses) {
+                bodies.add(response(json));
+            }
+            return put(new Answer.Events(List.copyOf(bodies), true));
         }
 
         /**
@@ -427,23 +494,112 @@ public final class GraphQLStubServer implements AutoCloseable {
     /**
      * A request that the server received.
      *
-     * @param method        {@code POST} or {@code GET}
-     * @param path          the path, such as {@code /graphql}
-     * @param headers       the headers, whose names are looked up in any case
-     * @param query         the document, or null if the request has only the hash of a persisted query
-     * @param operationName the name of the operation, as the request says it, or else as its
-     *                      document does, or null
-     * @param variables     the variables, empty if the request has none
-     * @param extensions    the extensions, empty if the request has none
      * @since 6.0.0
      */
-    public record StubRequest(String method,
-                              String path,
-                              Map<String, List<String>> headers,
-                              @Nullable String query,
-                              @Nullable String operationName,
-                              Map<String, @Nullable Object> variables,
-                              Map<String, @Nullable Object> extensions) {
+    public static final class StubRequest {
+
+        private final String method;
+        private final String path;
+        private final Map<String, List<String>> headers;
+        private final @Nullable String query;
+        private final @Nullable String operationName;
+        private final @Nullable String documentId;
+        private final Map<String, @Nullable Object> variables;
+        private final Map<String, @Nullable Object> extensions;
+
+        private StubRequest(String method,
+                            String path,
+                            Map<String, List<String>> headers,
+                            @Nullable String query,
+                            @Nullable String operationName,
+                            @Nullable String documentId,
+                            Map<String, @Nullable Object> variables,
+                            Map<String, @Nullable Object> extensions) {
+            this.method = method;
+            this.path = path;
+            this.headers = headers;
+            this.query = query;
+            this.operationName = operationName;
+            this.documentId = documentId;
+            this.variables = variables;
+            this.extensions = extensions;
+        }
+
+        /**
+         * @return {@code POST} or {@code GET}
+         * @since 6.0.0
+         */
+        public String method() {
+            return method;
+        }
+
+        /**
+         * @return the path, such as {@code /graphql}
+         * @since 6.0.0
+         */
+        public String path() {
+            return path;
+        }
+
+        /**
+         * @return the headers, whose names are looked up in any case
+         * @since 6.0.0
+         */
+        public Map<String, List<String>> headers() {
+            return headers;
+        }
+
+        /**
+         * @return the document, or null if the request has none, as one that names a
+         * persisted document
+         * @since 6.0.0
+         */
+        public @Nullable String query() {
+            return query;
+        }
+
+        /**
+         * @return the name of the operation, as the request says it, or else as its
+         * document does, or null
+         * @since 6.0.0
+         */
+        public @Nullable String operationName() {
+            return operationName;
+        }
+
+        /**
+         * @return the identifier of a persisted document, or null
+         * @since 6.0.0
+         */
+        public @Nullable String documentId() {
+            return documentId;
+        }
+
+        /**
+         * @return the variables, empty if the request has none
+         * @since 6.0.0
+         */
+        public Map<String, @Nullable Object> variables() {
+            return variables;
+        }
+
+        /**
+         * @return the extensions, empty if the request has none
+         * @since 6.0.0
+         */
+        public Map<String, @Nullable Object> extensions() {
+            return extensions;
+        }
+
+        /**
+         * @return the request without its headers, which may hold credentials
+         */
+        @Override
+        public String toString() {
+            return "StubRequest[method=" + method + ", path=" + path + ", operationName=" + operationName
+                + ", documentId=" + documentId + ", query=" + query + ", variables=" + variables
+                + ", extensions=" + extensions + "]";
+        }
     }
 
     private record Request(StubRequest recorded, boolean subscription) {
