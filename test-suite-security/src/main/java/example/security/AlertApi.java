@@ -32,7 +32,8 @@ public class AlertApi {
     @Subscription
     @RolesAllowed("ADMIN")
     public Publisher<Integer> alerts() {
-        return alerts.asFlux();
+        // the sink drops an event that the subscriber has not asked for yet
+        return alerts.asFlux().onBackpressureBuffer();
     }
 
     /**
