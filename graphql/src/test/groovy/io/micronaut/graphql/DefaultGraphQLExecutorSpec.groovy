@@ -495,6 +495,43 @@ class DefaultGraphQLExecutorSpec extends Specification {
         "the value it waited for" | "none"     | "{ later }"
     }
 
+    void "the observations of a request end once each when its context cannot be restored on the thread that ends it"() {
+        given:
+        start("none", ["spec.observers": true])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when: "another thread cancels it"
+        CompletableFuture<ExecutionResult> result = executeInFailingContext("{ pending }")
+        assert PENDING_STARTED.await(5, TimeUnit.SECONDS)
+        Thread.start { result.cancel(false) }.join(5000)
+
+        then:
+        result.cancelled
+        observers*.outcomes == [[GraphQLRequestOutcome.CANCELLED], [GraphQLRequestOutcome.CANCELLED]]
+    }
+
+    void "cancelling a request cancels the execution behind an interceptor, though its context cannot be restored to do so"() {
+        given:
+        start("passthrough", ["spec.interceptor": "dependent"])
+
+        when:
+        CompletableFuture<ExecutionResult> result = executeInFailingContext("{ pending }")
+        assert PENDING_STARTED.await(5, TimeUnit.SECONDS)
+        Thread.start { result.cancel(false) }.join(5000)
+
+        then:
+        LAST_INPUT.get().cancelled
+    }
+
+    /**
+     * Executes a request in a context that only this thread can restore.
+     */
+    private CompletableFuture<ExecutionResult> executeInFailingContext(String document) {
+        return PropagatedContext.empty().plus(new FailingContextElement(Thread.currentThread())).propagate({
+            executor().execute(GraphQLRequest.builder(document).httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+    }
+
     private void start(String customizer, Map<String, Object> properties = [:]) {
         context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer] + properties)
     }

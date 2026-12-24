@@ -37,6 +37,7 @@ import org.jspecify.annotations.Nullable;
  * @since 6.0.0
  */
 @Internal
+@SuppressWarnings("java:S6218") // the generated modules create resolvers, and nothing compares them
 public record GeneratedResolver(String beanType,
                                 String method,
                                 String[] parameterTypes,
