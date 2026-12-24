@@ -252,6 +252,30 @@ class GraphQLTesterSpec extends Specification {
         "over HTTP"  | overHttp
     }
 
+    void "a response that is no stream has no incremental results, and fails the request unless it has errors: #kind"() {
+        given:
+        def broken = GraphQLTester.create(new HttpGraphQLTransport(client, "/incremental/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        List<Map<String, Object>> answers = null
+        Exception failure = null
+        try {
+            answers = broken.document("{ books { title } }").executeIncremental().take(5)*.toMap()
+        } catch (IllegalStateException e) {
+            failure = e
+        }
+
+        then:
+        answers == responses
+        failure?.message?.contains("The response is not a GraphQL response: " + status) == (responses == null ? true : null)
+
+        where:
+        kind         | responses                                        | status
+        "nodata"     | null                                             | "500 Internal Server Error"
+        "json"       | null                                             | "200 OK"
+        "error/json" | [[errors: [[message: "down"]], hasNext: true]]   | null
+    }
+
     void "an index of a path must be a number"() {
         when:
         inProcess.document("{ books { title } }").execute().path("books[*].title")
@@ -1174,6 +1198,11 @@ class GraphQLTesterSpec extends Specification {
                     ? HttpResponse.serverError(result).contentType(MediaType.APPLICATION_JSON_TYPE)
                     : HttpResponse.serverError("\r\n---\r\nContent-Type: application/json\r\n\r\n" + result + "\r\n-----\r\n")
                             .contentType(MediaType.of('multipart/mixed; boundary="-"'))
+        }
+
+        @Post(value = "/nodata", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> nodata() {
+            return HttpResponse.serverError('{"hasNext":false}').contentType(MediaType.APPLICATION_JSON_TYPE)
         }
 
         @Post(value = "/json", consumes = MediaType.ALL, produces = MediaType.ALL)

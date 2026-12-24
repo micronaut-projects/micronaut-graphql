@@ -249,16 +249,22 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static void emit(HttpResponse<?> response, @Nullable Map<String, Object> body, boolean failed, boolean incremental,
                              SynchronousSink<Map<String, Object>> sink) {
-        if (incremental && body != null && isIncremental(body)) {
-            sink.next(body);
-            return;
-        }
-        IllegalStateException problem = problem(response, body, failed, null);
+        IllegalStateException problem = incremental ? incrementalProblem(response, body, failed) : problem(response, body, failed, null);
         if (problem != null) {
             sink.error(problem);
         } else if (body != null) {
             sink.next(body);
         }
+    }
+
+    /**
+     * As {@link #problem} for a request whose results may be incremental: only the events of a
+     * stream are, and any other response gives no result, only errors.
+     */
+    private static @Nullable IllegalStateException incrementalProblem(HttpResponse<?> response, @Nullable Map<String, Object> body,
+                                                                      boolean failed) {
+        boolean graphQL = body != null && (failed ? isGraphQLResponse(body) : isIncremental(body) || isResult(body));
+        return graphQL ? null : notGraphQL(response, null);
     }
 
     /**
