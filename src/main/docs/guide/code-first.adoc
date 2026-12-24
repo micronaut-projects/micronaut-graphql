@@ -200,7 +200,7 @@ A scalar is wired when the schema declares a scalar of its name, as in `scalar Y
 | An `Int` or a `Float` of that sign
 |===
 
-A `RuntimeWiringConfigurer` or a `GraphQLScalarProvider` of your own replaces a scalar of the module.
+A `RuntimeWiringConfigurer`, or a `GraphQLScalarProvider` of your own whose order is not the lowest precedence, replaces a scalar of the module.
 Of two `@GraphQLScalars` classes that map the same Java type, the one whose class name sorts last wins without a message. So this module can replace a mapping of another library or of your own: keep yours with the processor option or `@GraphQLScalar`.
 
 A generated schema uses `Url`, `Duration`, `Period`, `Year`, `YearMonth`, `Currency` and `Locale` for the Java types of those scalars, which no built-in scalar covers. A `Locale` parameter of a resolver method is still the locale of the request, not an argument. An input field of one of these scalars cannot have a `@Bindable` default value, as for any custom scalar. The `graphql-generator` needs the Java types of these scalars in its own configuration.
