@@ -73,6 +73,7 @@ import java.util.Map;
 final class SchemaPrinter {
 
     private static final String INDENT = "  ";
+    private static final String BLOCK_QUOTES = "\"\"\"";
 
     private SchemaPrinter() {
     }
@@ -142,9 +143,9 @@ final class SchemaPrinter {
                 continue;
             }
             String indent = line.substring(0, line.length() - line.stripLeading().length());
-            expanded.append(indent).append("\"\"\"\n");
+            expanded.append(indent).append(BLOCK_QUOTES).append('\n');
             blockLines(block).forEach(text -> expanded.append(text.isEmpty() ? "" : indent + text).append('\n'));
-            expanded.append(indent).append("\"\"\"\n");
+            expanded.append(indent).append(BLOCK_QUOTES).append('\n');
         }
         return expanded.substring(0, expanded.length() - 1);
     }
@@ -154,16 +155,16 @@ final class SchemaPrinter {
      * quotes escaped and its blank lines empty
      */
     private static List<String> blockLines(String content) {
-        return content.replace("\"\"\"", "\\\"\"\"").lines().map(text -> text.isBlank() ? "" : text).toList();
+        return content.replace(BLOCK_QUOTES, "\\\"\"\"").lines().map(text -> text.isBlank() ? "" : text).toList();
     }
 
     /**
      * @return whether a description printed as a block string reads back as it is
      */
     private static boolean survivesBlockString(String content) {
-        StringBuilder block = new StringBuilder("\"\"\"\n");
+        StringBuilder block = new StringBuilder(BLOCK_QUOTES + "\n");
         blockLines(content).forEach(text -> block.append(text).append('\n'));
-        block.append("\"\"\"");
+        block.append(BLOCK_QUOTES);
         try {
             return Parser.parseValue(block.toString()) instanceof StringValue value && content.equals(value.getValue());
         } catch (InvalidSyntaxException e) {
