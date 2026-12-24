@@ -50,7 +50,7 @@ class ObservabilityTimeoutTest {
         ObservabilityTest.awaitRequests(registry, 1, 1);
         ObservabilityTest.SPANS.reset();
         registry.clear();
-        BookApi.HANGING.set(0);
+        BookApi.HANGING_CALLS.set(0);
     }
 
     @Test
@@ -59,7 +59,7 @@ class ObservabilityTimeoutTest {
 
         assertEquals("TIMEOUT", result.getErrors().get(0).getErrorType().toString());
         // timed out while the resolver hung, rather than before the operation started
-        assertEquals(1, BookApi.HANGING.get());
+        assertEquals(1, BookApi.HANGING_CALLS.get());
         ObservabilityTest.awaitRequests(registry, 1, 1);
         assertEquals(1, ObservabilityTest.requests(registry));
         assertNotNull(registry.find("graphql.request").tags("graphql.operation.type", "query", "graphql.outcome", "TIMEOUT").timer());
