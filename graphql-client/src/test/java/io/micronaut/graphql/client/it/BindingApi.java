@@ -40,6 +40,11 @@ class BindingApi {
         return Map.of("data", Map.of("seen", String.join(",", request.getHeaders().getAll("X-Binding").stream().sorted().toList())));
     }
 
+    @Post("/elsewhere/graphql")
+    Map<String, Object> elsewhere(HttpRequest<?> request) {
+        return Map.of("data", Map.of("seen", "elsewhere " + String.join(",", request.getHeaders().getAll("X-Binding"))));
+    }
+
     @Post(value = "/sse", produces = MediaType.TEXT_EVENT_STREAM)
     Publisher<Event<Map<String, Object>>> events(HttpRequest<?> request) {
         return Flux.just(Event.of(seen(request)).name("next"), Event.of(Map.<String, Object>of()).name("complete"));

@@ -42,6 +42,7 @@ import io.micronaut.graphql.client.transport.SubscriptionBuffer;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
+import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.json.JsonMapper;
@@ -102,7 +103,6 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private final BeanProvider<GraphQLWsConnectionParams> connectionParams;
     private final List<GraphQLClientHeaderProvider> headerProviders;
     private final Map<ExecutableMethod<?, ?>, Operation> operations = new ConcurrentHashMap<>();
-    private final Map<TransportKey, Transports> transports = new ConcurrentHashMap<>();
     private final Map<ServiceKey, Service> services = new ConcurrentHashMap<>();
 
     /**
@@ -149,7 +149,6 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             service.close();
         }
         services.clear();
-        transports.clear();
     }
 
     @Override
@@ -375,11 +374,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private Transports transports(Endpoint endpoint, AnnotationMetadata metadata) {
         // the registry gives one client per id, configuration and set of binding filter annotations
         HttpClient client = clientRegistry.getClient(metadata);
-        ServiceKey serviceKey = new ServiceKey(endpoint, metadata.stringValue(Client.class, "configuration").orElse(""));
-        return transports.computeIfAbsent(new TransportKey(serviceKey, client), key -> new Transports(
-            services.computeIfAbsent(serviceKey, ignored -> new Service(endpoint, client)),
+        ServiceKey serviceKey = new ServiceKey(endpoint, metadata.stringValue(Client.class, "configuration").orElse(""),
+            metadata.stringValue(Client.class, "path").orElse(""), HttpVersionSelection.forClientAnnotation(metadata));
+        return new Transports(services.computeIfAbsent(serviceKey, key -> new Service(endpoint, client)),
             new HttpGraphQLClientTransport(client, endpoint.path(), requestMapper,
-                configuration.getMaxEventSize(), configuration.getSseIdleTimeout())));
+                configuration.getMaxEventSize(), configuration.getSseIdleTimeout()));
     }
 
     private static @Nullable Object unwrapOptional(@Nullable Object value) {
@@ -625,16 +624,16 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     /**
-     * What the clients of an endpoint share, unless their configurations differ: filters do not
-     * make a difference to it, as none applies to a WebSocket.
+     * What the clients of an endpoint share, unless their HTTP clients are configured differently:
+     * filters do not make a difference to it, as none applies to a WebSocket.
      *
      * @param endpoint      the endpoint
      * @param configuration the name of the configuration class of the client, or empty
+     * @param basePath      the path of the {@code @Client} of the client, or empty
+     * @param httpVersions  the HTTP versions that the {@code @Client} selects, or null
      */
-    private record ServiceKey(Endpoint endpoint, String configuration) {
-    }
-
-    private record TransportKey(ServiceKey service, HttpClient client) {
+    private record ServiceKey(Endpoint endpoint, String configuration, String basePath,
+                              @Nullable HttpVersionSelection httpVersions) {
     }
 
     /**

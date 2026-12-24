@@ -18,6 +18,8 @@ package io.micronaut.graphql.processor
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.client.interceptor.PreparedOperation
+import io.micronaut.http.client.HttpVersionSelection
+import io.micronaut.http.client.annotation.Client
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ExecutableMethod
 import spock.lang.TempDir
@@ -172,6 +174,63 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         then:
         prepared(definition, "book").stringValue(PreparedOperation, "operationName").get() == "BookById"
         prepared(definition, "book").stringValue(PreparedOperation, "document").get().contains("fragment BookFields")
+    }
+
+    void "a @Client beside @GraphQLClient keeps its members and gets the id of @GraphQLClient: #id"() {
+        when:
+        BeanDefinition<?> definition = buildClient("@GraphQLClient($id, schema = \"\") @Client(path = \"/api\", plaintextMode = HttpVersionSelection.PlaintextMode.H2C, alpnModes = \"h2\")", "")
+
+        then:
+        [definition, definition.getRequiredMethod("books")].every {
+            it.stringValue(Client).get() == expected && it.stringValue(Client, "id").get() == expected
+                    && it.stringValue(Client, "path").get() == "/api"
+                    && it.enumValue(Client, "plaintextMode", HttpVersionSelection.PlaintextMode).get() == HttpVersionSelection.PlaintextMode.H2C
+                    && it.stringValues(Client, "alpnModes") == ["h2"] as String[]
+        }
+
+        where:
+        id                          || expected
+        'value = "library"'         || "library"
+        'id = "library"'            || "library"
+        'value = "\${library.url}"' || "\${library.url}"
+    }
+
+    void "a @Client that names the service of @GraphQLClient compiles"() {
+        expect:
+        buildClient('@GraphQLClient(value = "library", schema = "") @Client("library")', '@Client(id = "library", path = "/api")')
+                .getRequiredMethod("books").stringValue(Client, "path").get() == "/api"
+    }
+
+    void "a @Client that names another service than @GraphQLClient fails the build"() {
+        when:
+        buildClient('@GraphQLClient(value = "library", schema = "") ' + onInterface, onMethod)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@GraphQLClient sends the operations to library, but the @Client beside it names other")
+
+        where:
+        onInterface              | onMethod
+        '@Client(id = "other")'  | ""
+        '@Client("other")'       | ""
+        ""                       | '@Client("other")'
+    }
+
+    private BeanDefinition<?> buildClient(String onInterface, String onMethod) {
+        buildBeanDefinition('test.HttpLibraryClient$Intercepted', """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.http.client.HttpVersionSelection;
+            import io.micronaut.http.client.annotation.Client;
+
+            $onInterface
+            interface HttpLibraryClient {
+                $onMethod
+                @GraphQLOperation("{ books { title } }")
+                java.util.List<java.util.Map<String, Object>> books();
+            }
+            """)
     }
 
     void "a client without a schema checks the variables"() {

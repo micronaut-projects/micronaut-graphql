@@ -59,6 +59,15 @@ class GraphQLClientBindingSpec extends Specification {
         client.plain() == ""
     }
 
+    void "a @Client beside @GraphQLClient configures the HTTP client of the service that @GraphQLClient names"() {
+        given:
+        PrefixedClient client = context.getBean(PrefixedClient)
+
+        expect: "its path is a prefix, on the interface or on a method"
+        client.seen() == "first"
+        client.elsewhere() == "elsewhere first"
+    }
+
     void "the configuration class of a client configures its HTTP client"() {
         when:
         context.getBean(ImpatientClient).seen()

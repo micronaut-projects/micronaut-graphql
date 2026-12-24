@@ -46,7 +46,9 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * the handshake of a WebSocket.</p>
  *
  * <p>The annotation is a {@link Client}: a filter can be bound to one client, or to one of its
- * methods, with a binding annotation.</p>
+ * methods, with a binding annotation. For a member of {@code @Client} that this annotation lacks,
+ * such as {@code plaintextMode}, add a {@code @Client} without an id beside it: it configures the
+ * HTTP client of this service. One that names another id fails the build.</p>
  *
  * <pre>{@code
  * @GraphQLClient("https://example.com")
