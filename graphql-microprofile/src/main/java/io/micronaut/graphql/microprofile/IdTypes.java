@@ -21,6 +21,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Set;
 
@@ -83,7 +84,7 @@ final class IdTypes {
         if (!element.hasDeclaredAnnotation(ID)) {
             return true;
         }
-        ClassElement type = valueType(element);
+        @Nullable ClassElement type = valueType(element);
         if (type == null) {
             return true;
         }
@@ -99,9 +100,9 @@ final class IdTypes {
 
     /**
      * @return the type of the value the element stands for: the type of a field or a parameter, the
-     * return type of a method, or the parameter type of a setter
+     * return type of a method, or the parameter type of a setter; {@code null} for any other element
      */
-    private static ClassElement valueType(Element element) {
+    private static @Nullable ClassElement valueType(Element element) {
         if (element instanceof MethodElement method) {
             ParameterElement[] parameters = method.getParameters();
             if (parameters.length == 1 && "void".equals(method.getReturnType().getName())) {

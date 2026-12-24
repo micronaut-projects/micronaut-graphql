@@ -215,6 +215,42 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
         bindableDefault(introspection, "words") == null
     }
 
+    void "the default of an integer may have an exponent or a fraction of zero, and an omitted field and an explicit null take it: #type"() {
+        given:
+        String source = """
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Filter {
+                @DefaultValue(" $value ")
+                private $type limit;
+                public $type getLimit() { return limit; }
+                public void setLimit($type limit) { this.limit = limit; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public String limit(Filter filter) { return String.valueOf(filter.getLimit()); }
+            }
+            """
+
+        expect:
+        bindableDefault(buildBeanIntrospection("test.Filter", source), "limit") == bindable
+        query('{ omitted: limit(filter: {}) none: limit(filter: {limit: null}) }', compile("test.Api", source)) == [omitted: result, none: result]
+
+        where:
+        type                   | value   | bindable | result
+        "int"                  | "1.5e2" | "150"    | "150"
+        "Short"                | "12.0"  | "12"     | "12"
+        "long"                 | "1E3"   | "1000"   | "1000"
+        "java.math.BigInteger" | "1.5e2" | "150"    | "150"
+        "double"               | "1.5e2" | "1.5e2"  | "150.0"
+        "java.math.BigDecimal" | "1.50"  | "1.50"   | "1.50"
+    }
+
     void "a default of null, of a formatted value or of an Optional is carried by @GraphQLInputDefault, and binds"() {
         when:
         String source = '''

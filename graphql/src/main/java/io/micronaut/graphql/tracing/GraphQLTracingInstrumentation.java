@@ -113,15 +113,13 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         if (!(state instanceof State requestState)) {
             return null;
         }
-        GraphQLContext graphQLContext = parameters == null ? null : parameters.getGraphQLContext();
-        OperationSpan operation = graphQLContext == null ? null : graphQLContext.get(OperationSpan.class);
+        GraphQLContext graphQLContext = parameters.getGraphQLContext();
+        OperationSpan operation = graphQLContext.get(OperationSpan.class);
         // without the executor, which owns the span of the operation, its fields are children of the current span
         Context operationContext = operation != null ? operation.context : Context.current();
         requestState.span = operation != null ? operation.span : null;
         requestState.context = operationContext;
-        if (graphQLContext != null) {
-            graphQLContext.put(TRACE_CONTEXT_KEY, operationContext);
-        }
+        graphQLContext.put(TRACE_CONTEXT_KEY, operationContext);
         return SimpleInstrumentationContext.whenCompleted((result, error) -> finish(requestState));
     }
 
@@ -250,8 +248,10 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         }
 
         @Override
-        public void restoreThreadContext(Scope scope) {
-            scope.close();
+        public void restoreThreadContext(@Nullable Scope scope) {
+            if (scope != null) {
+                scope.close();
+            }
         }
     }
 
@@ -277,6 +277,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         }
     }
 
+    @SuppressWarnings("java:S3077") // volatile publishes the references, and what they refer to is safe to share
     private static final class State implements InstrumentationState {
         private final AtomicBoolean completed = new AtomicBoolean();
         private volatile @Nullable Span span;
