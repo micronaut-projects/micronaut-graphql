@@ -23,6 +23,44 @@ interface VolumeNumberContract<N> {
     fun volumeNumber(@Argument("number") number: N): Int
 }
 
+// kapt writes List<? extends T> here, and List<String> in a class that gives T a final type
+interface VolumeListContract<T> {
+    @Query
+    fun volumeList(@Argument("ids") ids: List<T>): String
+
+    @Query
+    fun volumeSet(@Argument("ids") ids: Set<T>): String
+
+    @Query
+    suspend fun volumeNested(@Argument("ids") ids: List<List<T?>>): String
+
+    @Query
+    fun volumeLabels(@ContextValue("labels") labels: Map<String, T>?): String
+}
+
+open class Shelf
+
+interface ShelfContract<T : Shelf> {
+    @Query
+    fun volumeShelves(@ContextValue("shelves") shelves: List<T>?): String
+}
+
+@GraphQLApi
+class VolumeListApi : VolumeListContract<String>, ShelfContract<Shelf> {
+    override fun volumeList(ids: List<String>): String = ids.joinToString()
+
+    // an overload, which takes nothing
+    fun volumeList(ids: Int): String = volumeList(listOf("$ids"))
+
+    override fun volumeSet(ids: Set<String>): String = ids.joinToString()
+
+    override suspend fun volumeNested(ids: List<List<String?>>): String = ids.flatten().joinToString()
+
+    override fun volumeLabels(labels: Map<String, String>?): String = "labels=$labels"
+
+    override fun volumeShelves(shelves: List<Shelf>?): String = "shelves=$shelves"
+}
+
 interface VolumeContract {
     @Query
     fun volumes(@Argument("first") limit: Int?): List<Volume>

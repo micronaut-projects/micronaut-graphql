@@ -9,6 +9,11 @@ extend type Query {
     volumeAge(years: Int!): Int!
     volumeNextAge(number: Int!): Int!
     volumePlace: String!
+    volumeList(ids: [String!]!): String!
+    volumeSet(ids: [String!]!): String!
+    volumeNested(ids: [[String]!]!): String!
+    volumeLabels: String!
+    volumeShelves: String!
 }
 
 extend type Changes {

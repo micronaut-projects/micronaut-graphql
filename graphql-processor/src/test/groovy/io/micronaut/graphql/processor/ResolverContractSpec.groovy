@@ -94,6 +94,33 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
                 alias: 'default', own: 'own', inherited: 'inherited']
     }
 
+    // the cases for which Kotlin writes a wildcard into the interface only: see ContractApi of the Kotlin suites
+    void "a contract with a type variable in a type argument binds, and an overload takes nothing"() {
+        expect:
+        execute('''
+            type Query { list(ids: [String!]!): String! set(ids: [String!]!): String! nested(ids: [[String!]!]!): String!
+                         labels: String! shelves: String! }
+            ''', '''
+            interface Contract<T, S> {
+                @Query String list(@Argument("ids") List<T> ids);
+                @Query String set(@Argument("ids") Set<T> ids);
+                @Query String nested(@Argument("ids") List<List<T>> ids);
+                @Query String labels(@ContextValue("labels") @Nullable Map<String, T> labels);
+                @Query String shelves(@ContextValue("shelves") @Nullable List<S> shelves);
+            }
+            class Shelf {}
+            @GraphQLApi class Api implements Contract<String, Shelf> {
+                public String list(List<String> ids) { return String.join(",", ids); }
+                public String list(Integer ids) { return "overload"; }
+                public String set(Set<String> ids) { return String.join(",", ids); }
+                public String nested(List<List<String>> ids) { return ids.toString(); }
+                public String labels(Map<String, String> labels) { return "labels=" + labels; }
+                public String shelves(List<Shelf> shelves) { return "shelves=" + shelves; }
+            }
+            ''', '{ list(ids: ["a", "b"]) set(ids: ["c"]) nested(ids: [["d"]]) labels shelves }') == [
+                list: 'a,b', set: 'c', nested: '[[d]]', labels: 'labels=null', shelves: 'shelves=null']
+    }
+
     void "a contract describes the schema of its implementation, and that of no other class"() {
         expect:
         sdl('''
