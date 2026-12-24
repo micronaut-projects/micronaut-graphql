@@ -80,6 +80,8 @@ class GraphQLStubServerSpec extends Specification {
         request.extensions() == [:]
         request.headers().get("content-type")[0].startsWith("application/json")
         request.headers().get("CONTENT-TYPE") == request.headers().get("content-type")
+        // toString leaves the headers, which may hold credentials, out
+        !request.toString().contains("application/json")
 
         when:
         request.variables().clear()
@@ -278,7 +280,16 @@ class GraphQLStubServerSpec extends Specification {
         stub.requests().empty
 
         where:
-        body << ["", "not json", "[]", '{"query":"{"}', '{"variables":1}', '{"documentId":1}']
+        body << ["", "not json", "[]", '{"query":"{"}', '{"variables":1}']
+    }
+
+    void "data is sent as it is written, with its numbers"() {
+        given:
+        String data = '{"price":1.10,"exact":0.1000000000000000000001,"huge":1e400}'
+        stub.on("Book").thenData(data)
+
+        expect:
+        send(post('{"operationName":"Book"}')).body() == '{"data":' + data + '}'
     }
 
     void "data that is not an object is refused when it is stubbed: #data"() {
@@ -289,51 +300,7 @@ class GraphQLStubServerSpec extends Specification {
         thrown(IllegalArgumentException)
 
         where:
-        data << ["[1]", '{"book":', "", "1"]
-    }
-
-    void "a request is recorded with its documentId, and answered by its operation name: #method"() {
-        given:
-        stub.on("Book").thenData(BOOK)
-        def builder = method == "POST"
-            ? HttpRequest.newBuilder(stub.uri())
-                .POST(HttpRequest.BodyPublishers.ofString('{"documentId":"abc","operationName":"Book"}'))
-            : HttpRequest.newBuilder(URI.create("${stub.uri()}/graphql?documentId=abc&operationName=Book"))
-                .GET()
-
-        when:
-        def response = send(builder.header("Authorization", "secret").build())
-        def request = stub.requests()[0]
-
-        then:
-        response.body() == '{"data":' + BOOK + '}'
-        request.documentId() == "abc"
-        request.query() == null
-        request.toString().contains("operationName=Book, documentId=abc")
-        !request.toString().contains("secret")
-
-        where:
-        method << ["POST", "GET"]
-    }
-
-    void "a request with only a documentId is unmatched, and the answer names it"() {
-        given:
-        stub.on("Book").thenData(BOOK)
-
-        when:
-        def response = send(post('{"documentId":"abc","extensions":{"persistedQuery":{}}}'))
-
-        then:
-        response.statusCode() == 200
-        response.body().contains("No stub for a request with the documentId abc and no operationName. Stubbed operations: Book")
-    }
-
-    void "an empty documentId is none"() {
-        when:
-        send(post('{"query":"{ a }","documentId":""}'))
-
-        then:
-        stub.requests()[0].documentId() == null
+        data << ["[1]", '{"book":', "", "1", '{"book":null}} trailing', '{} , "errors":[{"message":"smuggled"}]']
     }
 
     void "JSON after white space has the media type of a GraphQL response"() {

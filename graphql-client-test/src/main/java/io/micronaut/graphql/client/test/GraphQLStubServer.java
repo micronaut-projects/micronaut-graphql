@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -61,13 +62,11 @@ import java.util.concurrent.Executors;
  *
  * <p>The name is the {@code operationName} of the request, or else the name of the only operation of
  * its document. An anonymous operation cannot be stubbed. A request that matches no stub is
- * answered with a GraphQL error that names the stubbed operations. A request that names a persisted
- * document by a {@code documentId} has no document to take a name from, so it is answered only if it
- * gives an {@code operationName}.</p>
+ * answered with a GraphQL error that names the stubbed operations.</p>
  *
  * <p>The stub serves every path, takes {@code POST} and {@code GET} requests, and answers queries
  * and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
- * the hash of a persisted query with {@code PersistedQueryNotFound}, so that the client sends the
+ * the hash of a persisted query with {@code PersistedQueryNotFound} each time, so that the client sends the
  * document. It does not validate documents, variables or data against a schema.</p>
  *
  * @since 6.0.0
@@ -193,7 +192,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         exchange.getRequestHeaders().forEach((name, values) -> headers.put(name, List.copyOf(values)));
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-            Collections.unmodifiableMap(headers), query, operationName, documentId(body.get("documentId")),
+            Collections.unmodifiableMap(headers), query, operationName,
             object(body.get("variables")), object(body.get("extensions")));
         return new Request(recorded,
             operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION);
@@ -208,17 +207,6 @@ public final class GraphQLStubServer implements AutoCloseable {
             .filter(operation -> operationName.equals(operation.getName()))
             .findFirst()
             .orElse(null);
-    }
-
-    /**
-     * As the server of Micronaut GraphQL reads it: a string, of which an empty one is none.
-     */
-    private static @Nullable String documentId(@Nullable Object value) {
-        if (value != null && !(value instanceof String)) {
-            throw new IllegalArgumentException("its documentId must be a string");
-        }
-        String documentId = (String) value;
-        return documentId == null || documentId.isEmpty() ? null : documentId;
     }
 
     private static Map<String, @Nullable Object> object(@Nullable Object value) {
@@ -256,8 +244,7 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     private void answer(HttpExchange exchange, Request request) throws IOException {
         StubRequest received = request.recorded();
-        String documentId = received.documentId();
-        if (received.query() == null && documentId == null && received.extensions().containsKey("persistedQuery")) {
+        if (received.query() == null && received.extensions().containsKey("persistedQuery")) {
             respond(exchange, 200,
                 "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
             return;
@@ -270,21 +257,12 @@ public final class GraphQLStubServer implements AutoCloseable {
         Answer answer = name == null ? null : answers.get(name);
         if (answer == null) {
             refuse(exchange, 200, "No stub for "
-                + unmatched(name, documentId)
+                + (name == null ? "an anonymous operation" : "the operation " + name)
                 + ". Stubbed operations: "
                 + (answers.isEmpty() ? "none" : String.join(", ", new TreeSet<>(answers.keySet()))));
         } else {
             respond(exchange, answer.status(), answer.body());
         }
-    }
-
-    private static String unmatched(@Nullable String operationName, @Nullable String documentId) {
-        if (operationName != null) {
-            return "the operation " + operationName;
-        }
-        return documentId == null
-            ? "an anonymous operation"
-            : "a request with the documentId " + documentId + " and no operationName";
     }
 
     private void refuse(HttpExchange exchange, int status, String message) throws IOException {
@@ -315,11 +293,14 @@ public final class GraphQLStubServer implements AutoCloseable {
      * The body of a response with data, which must be an object or null.
      */
     private String data(String json) {
-        String body = "{\"data\":" + json + "}";
+        // a parser may ignore what follows a value, so an end that the data cannot guess must follow it
+        String end = UUID.randomUUID().toString();
         try {
-            JsonNode data = jsonMapper.readValue(body, TREE).get("data");
-            if (data != null && (data.isObject() || data.isNull())) {
-                return body;
+            JsonNode array = jsonMapper.readValue("[" + json + ",\"" + end + "\"]", TREE);
+            if (array.size() == 2 && array.get(1).isString() && end.equals(array.get(1).getStringValue())
+                && (array.get(0).isObject() || array.get(0).isNull())) {
+                // the text, not the parsed node, which would not keep every number
+                return "{\"data\":" + json + "}";
             }
         } catch (IOException e) {
             throw new IllegalArgumentException("The data of a GraphQL response is not JSON: " + json, e);
@@ -411,7 +392,6 @@ public final class GraphQLStubServer implements AutoCloseable {
         private final Map<String, List<String>> headers;
         private final @Nullable String query;
         private final @Nullable String operationName;
-        private final @Nullable String documentId;
         private final Map<String, @Nullable Object> variables;
         private final Map<String, @Nullable Object> extensions;
 
@@ -420,7 +400,6 @@ public final class GraphQLStubServer implements AutoCloseable {
                             Map<String, List<String>> headers,
                             @Nullable String query,
                             @Nullable String operationName,
-                            @Nullable String documentId,
                             Map<String, @Nullable Object> variables,
                             Map<String, @Nullable Object> extensions) {
             this.method = method;
@@ -428,7 +407,6 @@ public final class GraphQLStubServer implements AutoCloseable {
             this.headers = headers;
             this.query = query;
             this.operationName = operationName;
-            this.documentId = documentId;
             this.variables = variables;
             this.extensions = extensions;
         }
@@ -458,8 +436,8 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
 
         /**
-         * @return the document, or null if the request has none, as one that names a
-         * persisted document
+         * @return the document, or null if the request has none, as one that sends only the
+         * hash of a persisted query
          * @since 6.0.0
          */
         public @Nullable String query() {
@@ -476,15 +454,8 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
 
         /**
-         * @return the identifier of a persisted document, or null
-         * @since 6.0.0
-         */
-        public @Nullable String documentId() {
-            return documentId;
-        }
-
-        /**
-         * @return the variables, empty if the request has none
+         * @return the variables, empty if the request has none. A decimal number, such as a
+         * {@code BigDecimal} of {@code 1.10}, is recorded as the {@code Double} {@code 1.1}
          * @since 6.0.0
          */
         public Map<String, @Nullable Object> variables() {
@@ -505,7 +476,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         @Override
         public String toString() {
             return "StubRequest[method=" + method + ", path=" + path + ", operationName=" + operationName
-                + ", documentId=" + documentId + ", query=" + query + ", variables=" + variables
+                + ", query=" + query + ", variables=" + variables
                 + ", extensions=" + extensions + "]";
         }
     }
