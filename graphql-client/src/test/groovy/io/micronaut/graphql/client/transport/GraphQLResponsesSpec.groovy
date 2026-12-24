@@ -21,6 +21,7 @@ import io.micronaut.json.tree.JsonNode
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+import spock.lang.Timeout
 import spock.lang.Unroll
 
 class GraphQLResponsesSpec extends Specification {
@@ -140,8 +141,46 @@ class GraphQLResponsesSpec extends Specification {
         "4294967297"             | true
         "18446744073709551616"   | true
         "1.5"                    | false
+        "10000000000.5"          | false
+        "10000000000.0"          | true
         "-1"                     | false
         "-4294967295"            | false
+    }
+
+    @Unroll
+    @Timeout(2)
+    void "the index that the number #number gives is #index"() {
+        expect:
+        GraphQLResponses.exactIndex(number) == index
+
+        where:
+        number                                  | index
+        7                                       | 7
+        -7L                                     | -1
+        5_000_000_000L                          | 2147483648L
+        7.0d                                    | 7
+        7.5d                                    | -1
+        Double.POSITIVE_INFINITY                | -1
+        BigInteger.TWO                          | 2
+        BigInteger.TEN.pow(30)                  | 2147483648L
+        new BigDecimal("0")                     | 0
+        new BigDecimal("0e20000000")            | 0
+        new BigDecimal("7.000")                 | 7
+        new BigDecimal("7.001")                 | -1
+        new BigDecimal("0.7")                   | -1
+        new BigDecimal("-7")                    | -1
+        new BigDecimal("7e2")                   | 700
+        new BigDecimal("2147483647")            | 2147483647
+        new BigDecimal("2147483648")            | 2147483648L
+        new BigDecimal("9999999999")            | 2147483648L
+        new BigDecimal("10000000000.0")         | 2147483648L
+        new BigDecimal("10000000000.5")         | -1
+        new BigDecimal("1" * 300 + ".5")        | -1
+        new BigDecimal("-10000000000.5")        | -1
+        10000000000.5d                          | -1
+        new BigDecimal("1e20000000")            | 2147483648L
+        new BigDecimal("-1e20000000")           | -1
+        new BigDecimal("1e-20000000")           | -1
     }
 
     void "a @stream payload for a list in a list resolves the parent list"() {
