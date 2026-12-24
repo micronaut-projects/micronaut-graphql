@@ -18,6 +18,9 @@ interface EchoClient {
     @GraphQLOperation("query ($title: String, $count: Int = 10, $input: BookPatch) { value }")
     String send(InputValue<String> title, InputValue<Integer> count, InputValue<BookPatch> input);
 
+    @GraphQLOperation("{ book { title chapters { title pages } } }")
+    Book book();
+
     /**
      * An input object that tells the fields to leave as they are from those to clear.
      *
@@ -39,5 +42,27 @@ interface EchoClient {
     @Introspected
     @ReflectiveAccess
     record ChapterPatch(InputValue<String> title, InputValue<Integer> pages) {
+    }
+
+    /**
+     * A result.
+     *
+     * @param title    the title
+     * @param chapters a list of other results
+     */
+    @Introspected
+    @ReflectiveAccess
+    record Book(String title, List<Chapter> chapters) {
+    }
+
+    /**
+     * A result in another one.
+     *
+     * @param title the title
+     * @param pages the number of pages
+     */
+    @Introspected
+    @ReflectiveAccess
+    record Chapter(String title, int pages) {
     }
 }
