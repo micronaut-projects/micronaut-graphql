@@ -314,13 +314,18 @@ public final class GraphQLResponses {
         if (decimal.signum() <= 0) {
             return decimal.signum();
         }
-        // the digits before the decimal point, which tell the size without writing out the number
-        long digits = (long) decimal.precision() - decimal.scale();
-        if (digits > MAX_INDEX_DIGITS) {
+        long integerDigits = (long) decimal.precision() - decimal.scale();
+        if (integerDigits < 1) {
+            // less than one
+            return -1;
+        }
+        if (decimal.scale() < 0 && integerDigits > MAX_INDEX_DIGITS) {
+            // an integer, as it ends with zeros that are not among its digits
             return Integer.MAX_VALUE + 1L;
         }
         try {
-            return digits < 1 ? -1 : Math.min(decimal.longValueExact(), Integer.MAX_VALUE + 1L);
+            BigInteger integer = decimal.toBigIntegerExact();
+            return integer.bitLength() < Integer.SIZE ? integer.longValue() : Integer.MAX_VALUE + 1L;
         } catch (ArithmeticException e) {
             // not an integer
             return -1;
