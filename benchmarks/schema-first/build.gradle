@@ -1,6 +1,7 @@
 plugins {
     id 'io.micronaut.build.internal.graphql-base'
     id 'io.micronaut.library'
+    id 'io.micronaut.build.internal.graphql.no-native-tests'
 }
 
 // The API the benchmarks measure, schema first: the SDL is in src/main/resources/graphql, which the

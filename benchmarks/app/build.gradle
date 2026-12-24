@@ -1,6 +1,7 @@
 plugins {
     id 'io.micronaut.build.internal.graphql-base'
     id 'io.micronaut.application'
+    id 'io.micronaut.build.internal.graphql.no-native-tests'
 }
 
 // The application whose startup the startup harness measures, on the JVM or as a native image:

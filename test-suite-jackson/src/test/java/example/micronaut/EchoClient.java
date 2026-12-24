@@ -1,6 +1,7 @@
 package example.micronaut;
 
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.annotation.ReflectiveAccess;
 import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
@@ -8,7 +9,8 @@ import io.micronaut.graphql.client.annotation.GraphQLOperation;
 import java.util.List;
 
 /**
- * A client of the echo service, which answers with the JSON of the variables it is sent.
+ * A client of the echo service, which answers with the JSON of the variables it is sent. Its records
+ * are open to reflection, by which Jackson Databind reads the components of a record.
  */
 @GraphQLClient(value = "/", path = "/echo", schema = "")
 interface EchoClient {
@@ -24,6 +26,7 @@ interface EchoClient {
      * @param chapters a list of input objects
      */
     @Introspected
+    @ReflectiveAccess
     record BookPatch(InputValue<String> title, InputValue<List<String>> tags, InputValue<List<ChapterPatch>> chapters) {
     }
 
@@ -34,6 +37,7 @@ interface EchoClient {
      * @param pages the number of pages
      */
     @Introspected
+    @ReflectiveAccess
     record ChapterPatch(InputValue<String> title, InputValue<Integer> pages) {
     }
 }
