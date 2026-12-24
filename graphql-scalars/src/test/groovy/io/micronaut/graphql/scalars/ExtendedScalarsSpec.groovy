@@ -88,6 +88,7 @@ class ExtendedScalarsSpec extends Specification {
         scalar        | field         | input      | literal        | variableError                                     | literalError
         "Duration"    | "duration"    | "tomorrow" | '"tomorrow"'   | "Expected an ISO-8601 Duration but was tomorrow"  | variableError
         "Period"      | "period"      | 1          | "1"            | "Expected an ISO-8601 Period but was 1"           | "Expected an ISO-8601 Period but was IntValue"
+        "Period"      | "period"      | "P2147483647W" | '"P2147483647W"' | "Expected an ISO-8601 Period but was P2147483647W" | variableError
         "PositiveInt" | "positiveInt" | 0          | "0"            | "The value must be a positive integer"            | variableError
     }
 
@@ -139,6 +140,7 @@ class ExtendedScalarsSpec extends Specification {
         [a: [1, "two"], b: true] | '{a: [1, "two"], b: true}' | "map"     | "map"
         "text"                   | '"text"'                 | "String"  | "String"
         7                        | "7"                      | "Integer" | "BigInteger"
+        [1, null]                | "[1, null]"              | "ArrayList" | "ArrayList"
     }
 
     void "a JSON object reaches a Map parameter"() {

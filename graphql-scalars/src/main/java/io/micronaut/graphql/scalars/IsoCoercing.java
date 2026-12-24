@@ -35,7 +35,8 @@ import java.util.function.Function;
  *
  * @param name  the name of the scalar
  * @param type  the Java type
- * @param parse reads the string, and throws {@link DateTimeException} for one that is not valid
+ * @param parse reads the string, and throws {@link DateTimeException}, or {@link ArithmeticException}
+ *              for a number that overflows, for one that is not valid
  * @param print writes the string
  * @param <T>   the Java type
  */
@@ -92,7 +93,7 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
     private T read(String text, Function<String, RuntimeException> error) {
         try {
             return parse.apply(text);
-        } catch (DateTimeException e) {
+        } catch (DateTimeException | ArithmeticException e) {
             throw error.apply(expected(text));
         }
     }
