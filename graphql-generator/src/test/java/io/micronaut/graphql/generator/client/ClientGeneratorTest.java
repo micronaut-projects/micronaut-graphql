@@ -632,7 +632,7 @@ class ClientGeneratorTest {
         assertTrue(source.contains("@Nullable String price"), source);
         assertTrue(source.contains("@Nullable Long tax"), source);
 
-        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal")));
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", " ")));
         source = Fixtures.read(pkg.resolve("FragmentOnlyQuery.java"));
         assertTrue(source.contains("@Nullable BigDecimal price"), source);
     }

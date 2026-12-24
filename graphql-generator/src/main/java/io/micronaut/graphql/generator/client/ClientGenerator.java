@@ -685,7 +685,7 @@ public final class ClientGenerator {
      * when a fragment on one of its interfaces selects the field, and otherwise the type that the field is selected on
      */
     private String mappedTypeName(GraphQLNamedType recordType, GraphQLNamedType parentType, String fieldName) {
-        return recordType instanceof GraphQLObjectType && config.scalars().containsKey(recordType.getName() + "." + fieldName)
+        return recordType instanceof GraphQLObjectType && !config.scalars().getOrDefault(recordType.getName() + "." + fieldName, "").isBlank()
             ? recordType.getName() : parentType.getName();
     }
 
