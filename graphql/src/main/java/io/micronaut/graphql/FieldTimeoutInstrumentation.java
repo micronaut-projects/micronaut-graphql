@@ -21,6 +21,7 @@ import graphql.execution.ExecutionStepInfo;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
+import graphql.language.OperationDefinition;
 import graphql.language.SourceLocation;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -66,21 +67,39 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
     }
 
     /**
+     * @param schema     a schema
+     * @param coordinate a configured coordinate
+     * @return whether the schema has the field
+     */
+    static boolean hasField(GraphQLSchema schema, String coordinate) {
+        return container(schema, coordinate) != null;
+    }
+
+    /**
+     * @return the type of the field that a coordinate names, or {@code null} if the schema has no such field
+     */
+    private static @Nullable GraphQLFieldsContainer container(GraphQLSchema schema, String coordinate) {
+        int dot = coordinate.indexOf('.');
+        GraphQLType type = dot < 1 ? null : schema.getType(coordinate.substring(0, dot));
+        return type instanceof GraphQLFieldsContainer container
+                && container.getFieldDefinition(coordinate.substring(dot + 1)) != null ? container : null;
+    }
+
+    /**
      * Resolves the configured coordinates to fields of object types. A coordinate of an interface
-     * stands for the field of each type that implements it, unless the type has its own.
+     * stands for the field of each type that implements it, unless the type has its own. One that
+     * the schema does not have is of another schema, as {@link FieldTimeoutCheck} makes sure.
      */
     private static Map<String, Map<String, Duration>> timeouts(GraphQLSchema schema, Map<String, Duration> configured) {
         Map<String, Map<String, Duration>> own = new HashMap<>();
         Map<String, Map<String, Duration>> inherited = new HashMap<>();
         Set<FieldCoordinates> ambiguous = new LinkedHashSet<>();
         new TreeMap<>(configured).forEach((coordinate, timeout) -> {
-            int dot = coordinate.indexOf('.');
-            GraphQLType type = dot < 1 ? null : schema.getType(coordinate.substring(0, dot));
-            String field = coordinate.substring(dot + 1);
-            if (!(type instanceof GraphQLFieldsContainer container) || container.getFieldDefinition(field) == null) {
-                throw new ConfigurationException(KEY + " names " + coordinate + ", which is no field of the schema. "
-                        + "Name a field as Type.field, where Type is an object type or an interface; names are case-sensitive");
+            GraphQLFieldsContainer type = container(schema, coordinate);
+            if (type == null) {
+                return;
             }
+            String field = coordinate.substring(coordinate.indexOf('.') + 1);
             if (type == schema.getSubscriptionType()) {
                 throw new ConfigurationException(KEY + " names " + coordinate + ": the root field of a subscription has no timeout");
             }
@@ -93,7 +112,7 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
                     }
                 }
             } else {
-                own.computeIfAbsent(container.getName(), name -> new HashMap<>()).put(field, timeout);
+                own.computeIfAbsent(type.getName(), name -> new HashMap<>()).put(field, timeout);
             }
         });
         for (FieldCoordinates field : ambiguous) {
@@ -110,27 +129,44 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
                                                 @Nullable InstrumentationState state) {
+        // a trivial data fetcher, such as one that reads a property, does no I/O: asked first, as
+        // the step info builds the environment, which light data fetchers do without
+        if (parameters.isTrivialDataFetcher()) {
+            return dataFetcher;
+        }
         ExecutionStepInfo step = parameters.getExecutionStepInfo();
-        // a trivial data fetcher, such as one that reads a property, does no I/O, and the root
-        // field of a subscription gives the stream of events rather than a value
-        if (parameters.isTrivialDataFetcher()
-                || (step.getPath().getLevel() == 1 && parameters.getExecutionContext().isSubscriptionOperation())) {
+        boolean root = step.getPath().getLevel() == 1;
+        // the root field of a subscription gives the stream of events rather than a value
+        if (root && parameters.getExecutionContext().isSubscriptionOperation()) {
             return dataFetcher;
         }
         String type = step.getObjectType().getName();
         String field = step.getFieldDefinition().getName();
         Map<String, Duration> fields = timeouts.get(type);
-        Duration timeout = fields == null ? defaultTimeout : fields.getOrDefault(field, defaultTimeout);
-        if (timeout == null) {
+        Duration timeout = fields == null ? null : fields.get(field);
+        if (timeout == null && !(root && isMutation(parameters))) {
+            timeout = defaultTimeout;
+        }
+        if (timeout == null || timeout.isZero()) {
             return dataFetcher;
         }
+        Duration limit = timeout;
         return environment -> {
             FieldFetch fetch = new FieldFetch(environment);
             Object value = fetch.call(dataFetcher);
             return value instanceof CompletionStage<?> stage
-                    ? timed(stage, fetch, type + "." + field, timeout, environment)
+                    ? timed(stage, fetch, type + "." + field, limit, environment)
                     : value;
         };
+    }
+
+    /**
+     * The root fields of a mutation run one after the other. One that is answered while what it
+     * started still runs, such as a future, would let the next one overtake it, so only a timeout
+     * of its own applies to it.
+     */
+    private static boolean isMutation(InstrumentationFieldFetchParameters parameters) {
+        return parameters.getExecutionContext().getOperationDefinition().getOperation() == OperationDefinition.Operation.MUTATION;
     }
 
     private CompletionStage<?> timed(CompletionStage<?> stage, FieldFetch fetch, String coordinate, Duration timeout,

@@ -16,6 +16,7 @@
 package io.micronaut.graphql;
 
 import graphql.GraphQL;
+import graphql.schema.GraphQLSchema;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
@@ -24,12 +25,14 @@ import io.micronaut.core.naming.conventions.StringConvention;
 import io.micronaut.core.value.PropertyResolver;
 import jakarta.inject.Singleton;
 
+import java.util.List;
+import java.util.TreeSet;
+
 /**
  * Fails the startup of an application whose {@code graphql.execution.field-timeouts} name no field
  * of the schema, or have a value that is no duration, which binding the map would drop. When fields
  * are named, every {@code GraphQL} bean is built at startup, so that the names are checked then:
- * each bean must have all the fields named. A bean that is built again, such as a refreshable one,
- * is checked again when it is.
+ * the schema of at least one bean must have each field named.
  */
 @Singleton
 @RequiresGraphQL
@@ -51,12 +54,18 @@ final class FieldTimeoutCheck implements ApplicationEventListener<StartupEvent> 
     public void onApplicationEvent(StartupEvent event) {
         for (String coordinate : properties.getProperties(KEY, StringConvention.RAW).keySet()) {
             if (!configuration.getFieldTimeouts().containsKey(coordinate)) {
-                throw new ConfigurationException(KEY + "." + coordinate + " is not a duration, such as 500ms or 2s");
+                throw new ConfigurationException(KEY + "." + coordinate + " is not a duration, such as 500ms, or 0s for no timeout");
             }
         }
         if (!configuration.getFieldTimeouts().isEmpty()) {
             // asking for the schema builds a bean that is behind a proxy, such as a refreshable one
-            beanContext.getBeansOfType(GraphQL.class).forEach(GraphQL::getGraphQLSchema);
+            List<GraphQLSchema> schemas = beanContext.getBeansOfType(GraphQL.class).stream().map(GraphQL::getGraphQLSchema).toList();
+            for (String coordinate : new TreeSet<>(configuration.getFieldTimeouts().keySet())) {
+                if (!schemas.isEmpty() && schemas.stream().noneMatch(schema -> FieldTimeoutInstrumentation.hasField(schema, coordinate))) {
+                    throw new ConfigurationException(KEY + " names " + coordinate + ", which is no field of the schema. "
+                            + "Name a field as Type.field, where Type is an object type or an interface; names are case-sensitive");
+                }
+            }
         }
     }
 }

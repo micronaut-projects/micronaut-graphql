@@ -173,12 +173,16 @@ graphql:
       Node.history: 1s
 ----
 
-`field-timeouts` names fields by schema coordinate, `Type.field`, and `field-timeout` applies to every other field. The type is an object type or an interface, which stands for the types that implement it, unless one is named itself. The application does not start when the schema has no such field, when two interfaces give a field different timeouts and the type does not name it, or when a coordinate names the root field of a subscription, which `field-timeout` skips. With several `GraphQL` beans, each must have every named field. Coordinates are case-sensitive, so an environment variable cannot name one; use a placeholder, such as `Query.recommendations: ${RECOMMENDATIONS_TIMEOUT:500ms}`.
+`field-timeouts` names fields by schema coordinate, `Type.field`, and `field-timeout` applies to every other field, except the root fields of a subscription or a mutation. A timeout of `0s` exempts a field from `field-timeout`. The type is an object type or an interface, which stands for the types that implement it, unless one is named itself. The application does not start when no schema has such a field, when two interfaces give a field different timeouts and the type does not name it, or when a coordinate names the root field of a subscription. With several `GraphQL` beans, one that has the field is enough. Coordinates are case-sensitive, so an environment variable cannot name one; use a placeholder, such as `Query.recommendations: ${RECOMMENDATIONS_TIMEOUT:500ms}`.
+
+The root fields of a mutation run one after the other, and the next one starts once the one before is answered. If a timeout answered such a field while its future still ran, its change could take effect after that of the next field, so only a timeout that names the field, such as `Mutation.charge: 5s`, applies to it.
 
 Only a pending value can be timed out, such as that of a `CompletionStage`, a reactive type, a <<data-loaders, data loader>>, or a resolver method on the `blocking` executor. Time counts from the fetch of the field, and includes the wait in the executor's queue and for the data loader to be dispatched. When a field times out:
 
 * what was made for that field alone is cancelled: a resolver method on the `blocking` executor is interrupted, which stops it only in an interruptible call, the subscription to a reactive type such as a `Mono` is cancelled, and so is a suspend method;
 * any other value, such as a `CompletableFuture` or a `Deferred` that your method returns, on an executor or not, or the value of a data loader or a `@Batched` resolver, is left to complete, since others may share it.
+
+In a fragment with `@defer`, a field that times out is `null` in the payload of the fragment, with its error. If a non-null field that the fragment itself selects fails, for a timeout or any other reason, the `data` of the payload is `null`, and GraphQL Java reports only that the field gave a `null`, not the `TIMEOUT` or other error that caused it.
 
 The field is answered without waiting for the cancellation, which can run code of your own, such as a `doOnCancel` callback.
 

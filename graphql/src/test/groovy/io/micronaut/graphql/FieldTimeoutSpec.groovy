@@ -17,10 +17,12 @@ package io.micronaut.graphql
 
 import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.ExperimentalApi
 import graphql.GraphQL
 import graphql.execution.instrumentation.InstrumentationState
 import graphql.execution.instrumentation.SimplePerformantInstrumentation
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters
+import graphql.incremental.IncrementalExecutionResult
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -37,9 +39,11 @@ import reactor.core.publisher.Mono
 import io.micronaut.context.env.PropertySource
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.NonBlocking
+import io.micronaut.core.annotation.NonNull
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.binding.RuntimeWiringConfigurer
@@ -53,6 +57,7 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
@@ -205,6 +210,71 @@ class FieldTimeoutSpec extends Specification {
 
         then:
         answer.toCompletableFuture().get(20, TimeUnit.SECONDS).data == [async: "value"]
+    }
+
+    void "a field whose own timeout is zero is exempt from the default"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "graphql.execution.field-timeouts.Query.async": "0s")
+
+        when:
+        def answer = start('{ async }')
+        Thread.sleep(600)
+        pending.complete("value")
+
+        then:
+        answer.toCompletableFuture().get(20, TimeUnit.SECONDS).data == [async: "value"]
+    }
+
+    void "the default does not time a root field of a mutation, so that the next one waits for it"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms")
+
+        when:
+        def answer = start('mutation { charge ship }')
+
+        then:
+        started.await(10, TimeUnit.SECONDS)
+        !cancelled.await(600, TimeUnit.MILLISECONDS)
+
+        when:
+        pending.complete("charged")
+
+        then:
+        answer.toCompletableFuture().get(20, TimeUnit.SECONDS).data == [charge: "charged", ship: "shipped"]
+        cancelled.count == 0
+    }
+
+    void "a root field of a mutation that is named times out, and the default applies below the root"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "graphql.execution.field-timeouts.Mutation.charge": "200ms")
+
+        when:
+        def result = execute('mutation { charge item { echo } }')
+
+        then:
+        result.data == [charge: null, item: [echo: null]]
+        errors(result)*.get(0).sort() == ["charge", "item.echo"]
+    }
+
+    void "a deferred field that times out is null with its error, and a non-null one fails its fragment"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "graphql.execution.incremental.enabled": true)
+        def input = ExecutionInput.newExecutionInput("{ items { name ... @defer { $field } } }")
+                .graphQLContext([(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT): true])
+                .dataLoaderRegistry(new DataLoaderRegistry()).build()
+
+        when:
+        def result = context.getBean(GraphQL).execute(input) as IncrementalExecutionResult
+        def payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(20))*.incremental.flatten()
+
+        then:
+        payloads*.data == [data, data]
+        payloads.every { it.errors.size() == 1 && it.errors[0].message.contains(message) }
+
+        where:
+        field     || data            | message
+        "batched" || [batched: null] | "The field Item.batched did not complete within PT0.2S"
+        "must"    || null            | "was declared as a non null type"
     }
 
     void "a coordinate of an interface applies to the types that implement it"() {
@@ -451,23 +521,24 @@ class FieldTimeoutSpec extends Specification {
         result.data instanceof Publisher
     }
 
-    void "each of several GraphQL beans is checked at startup"() {
+    void "a field of one of several GraphQL beans can be named: #field"() {
         when:
-        run("graphql.execution.field-timeouts.Query.ok": "1s", "spec.several": true)
+        run(("graphql.execution.field-timeouts.Query." + field): "1s", "spec.several": true)
 
         then:
         context.getBeansOfType(GraphQL).size() == 2
 
+        where: "a field that both beans have, or only the one, or only the other"
+        field << ["ok", "onlyFirst", "onlySecond"]
+    }
+
+    void "a field that none of several GraphQL beans has stops the start"() {
         when:
-        context.close()
-        run(("graphql.execution.field-timeouts.Query." + field): "1s", "spec.several": true)
+        run("graphql.execution.field-timeouts.Query.nope": "1s", "spec.several": true)
 
         then:
         def e = thrown(Exception)
-        e.message.contains("names Query.$field, which is no field of the schema")
-
-        where: "a field that only the one bean has, or only the other"
-        field << ["onlyFirst", "onlySecond"]
+        e.message.contains("names Query.nope, which is no field of the schema")
     }
 
     @Factory
@@ -517,7 +588,8 @@ class FieldTimeoutSpec extends Specification {
                              cached: String, cachedLate: String, alsoCached: String }
                 interface Named { batched: String }
                 interface Other { batched: String }
-                type Item implements Named & Other { name: String, batched: String, echo: String }
+                type Item implements Named & Other { name: String, batched: String, echo: String, must: String! }
+                type Mutation { charge: String, ship: String, item: Item }
                 type Subscription { changes: String }
             '''))
         }
@@ -630,6 +702,27 @@ class FieldTimeoutSpec extends Specification {
             FieldTimeoutSpec.gate.complete(new Item())
             new CompletableFuture<String>()
         }
+
+        @Mutation
+        CompletionStage<String> charge() {
+            FieldTimeoutSpec.started.countDown()
+            FieldTimeoutSpec.pending
+        }
+
+        @Mutation
+        @NonBlocking
+        String ship() {
+            FieldTimeoutSpec.cancelled.countDown()
+            "shipped"
+        }
+
+        @Mutation
+        @NonBlocking
+        Item item() { new Item() }
+
+        @Field
+        @NonNull
+        CompletionStage<String> must(@Source Item item) { FieldTimeoutSpec.pending }
 
         @Field
         Mono<String> echo(@Source Item item) {

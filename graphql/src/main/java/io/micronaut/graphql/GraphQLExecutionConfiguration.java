@@ -94,14 +94,16 @@ public class GraphQLExecutionConfiguration {
      * error classified {@code TIMEOUT}, while the rest of the operation goes on. It applies to
      * every field whose data fetcher returns a {@code CompletionStage} and that
      * {@link #getFieldTimeouts()} does not name, so not to a property, nor to a data fetcher that
-     * returns its value from the calling thread. Default none.
+     * returns its value from the calling thread. It does not apply to the root fields of a
+     * mutation, which run in order: the next one would start while the one that timed out may
+     * still run. Default none.
      *
      * @param fieldTimeout the timeout
      * @since 6.0.0
      */
     public void setFieldTimeout(@Nullable Duration fieldTimeout) {
-        if (fieldTimeout != null) {
-            requirePositive(fieldTimeout, "field-timeout");
+        if (fieldTimeout != null && (fieldTimeout.isZero() || fieldTimeout.isNegative())) {
+            throw new IllegalArgumentException(PREFIX + ".field-timeout must be positive");
         }
         this.fieldTimeout = fieldTimeout;
     }
@@ -117,21 +119,20 @@ public class GraphQLExecutionConfiguration {
     /**
      * Sets the timeouts of single fields, keyed by schema coordinate, {@code Type.field}. The type
      * is an object type, or an interface, which stands for each type that implements it. The
-     * application does not start when the schema has no such field. Default none.
+     * application does not start when no schema has such a field. A timeout of zero exempts the
+     * field from {@link #getFieldTimeout()}. Default none.
      *
      * @param fieldTimeouts the timeouts
      * @since 6.0.0
      */
     public void setFieldTimeouts(@MapFormat(keyFormat = StringConvention.RAW, transformation = MapFormat.MapTransformation.FLAT)
                                  Map<String, Duration> fieldTimeouts) {
-        fieldTimeouts.forEach((coordinate, timeout) -> requirePositive(timeout, "field-timeouts." + coordinate));
+        fieldTimeouts.forEach((coordinate, timeout) -> {
+            if (timeout.isNegative()) {
+                throw new IllegalArgumentException(PREFIX + ".field-timeouts." + coordinate + " must not be negative");
+            }
+        });
         this.fieldTimeouts = Map.copyOf(fieldTimeouts);
-    }
-
-    private static void requirePositive(Duration timeout, String property) {
-        if (timeout.isZero() || timeout.isNegative()) {
-            throw new IllegalArgumentException(PREFIX + "." + property + " must be positive");
-        }
     }
 
     /**
