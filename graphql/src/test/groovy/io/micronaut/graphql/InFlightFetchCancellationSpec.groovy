@@ -194,15 +194,19 @@ class InFlightFetchCancellationSpec extends Specification {
      * before that, with nothing to cancel, and is executed again.
      */
     private CompletableFuture<ExecutionResult> executeUntilFetching(String document) {
-        for (int attempt = 0; attempt < 20; attempt++) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (System.nanoTime() < deadline) {
             CompletableFuture<ExecutionResult> result = execute(document)
-            while (!STARTED.await(10, TimeUnit.MILLISECONDS) && !result.done) {
+            while (!result.done && System.nanoTime() < deadline) {
+                if (STARTED.await(10, TimeUnit.MILLISECONDS)) {
+                    return result
+                }
             }
             if (STARTED.count == 0) {
                 return result
             }
         }
-        throw new IllegalStateException("Each request timed out before its data fetcher started")
+        throw new IllegalStateException("The data fetcher of $document did not start within 10 seconds")
     }
 
     private CompletableFuture<ExecutionResult> execute(String document) {
