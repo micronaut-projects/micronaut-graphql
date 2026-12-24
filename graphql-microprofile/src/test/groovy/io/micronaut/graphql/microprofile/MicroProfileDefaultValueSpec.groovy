@@ -470,6 +470,29 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         '@NumberFormat(value = "0.0", locale = "en") int' | '1.5'                   | "is not valid for parameter value: 1.5 is not an integer"
         '@NumberFormat("0") List<Short>' | '["1", 40000]'       | "has invalid JSON for parameter value: 40000 is out of the range of Short"
         '@NumberFormat(value = "#,##0", locale = "de") short' | '40.000' | "is not valid for parameter value: 40.000 is out of the range of short"
+        "java.math.BigDecimal"        | '1e1001'                | "is not valid for parameter value: 1e1001 has more than 1000 digits"
+    }
+
+    void "a formatted default of as many digits as the application reads is its value, and one of more fails the build: #type"() {
+        given:
+        String format = "@NumberFormat(value = \"0.#\", locale = \"en\") java.math.$type"
+
+        expect:
+        query("{ find }", compile("test.Api", api(format, most))) == [find: result]
+
+        when:
+        compile("test.Api", api(format, tooMany))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@DefaultValue of MicroProfile GraphQL is not valid for parameter value: " + message)
+
+        where:
+        type         | most                   | result     | tooMany                | message
+        "BigDecimal" | "1" * 1000             | "1" * 1000 | "1" * 1001             | "1" * 1001 + " has more than 1000 digits"
+        "BigDecimal" | "0." + "0" * 999 + "1" | "1E-1000"  | "0." + "0" * 1000 + "1" | "0." + "0" * 1000 + "1 has more than 1000 digits"
+        "BigInteger" | "1" * 1000             | "1" * 1000 | "0" * 1016 + "1"       | "a formatted number has 1016 characters at most"
+        "BigInteger" | "1." + "0" * 999       | "1"        | "1." + "0" * 1000      | "1." + "0" * 1000 + " has more than 1000 digits"
     }
 
     void "a default out of the range of the type of an input field fails the build"() {
@@ -542,6 +565,9 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         '@jakarta.json.bind.annotation.JsonbDateFormat("HH.mm") LocalTime' | '10:15' | "is not valid for parameter value: 10:15 does not parse as LocalTime in the format 'HH.mm'"
         '@jakarta.json.bind.annotation.JsonbDateFormat LocalDate' | '31.01.2020' | "is not valid for parameter value: 31.01.2020 is not an ISO-8601 LocalDate"
         '@NumberFormat(value = "0 pages", locale = "en") int' | '12'             | "is not valid for parameter value: 12 does not match the number format '0 pages'"
+        '@DateFormat(value = "yyyy-MM-dd", locale = "en") Date' | 'yesterday'    | "is not valid for parameter value: yesterday does not parse as Date in the format 'yyyy-MM-dd'"
+        '@DateFormat("yyyy-MM-dd") Date'                      | 'yesterday'      | "is not valid for parameter value: yesterday does not parse as Date in the format 'yyyy-MM-dd'"
+        '@DateFormat(value = "d MMMM yyyy", locale = "de") List<Date>' | '["31 January 2020"]' | "has invalid JSON for parameter value: 31 January 2020 does not parse as Date in the format 'd MMMM yyyy'"
     }
 
     void "a default of #type that parses is its value: #value"() {
@@ -562,6 +588,18 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         '@DateFormat(value = "d MMMM yyyy", locale = "de") LocalDate' | '31 Januar 2020' | "2020-01-31"
     }
 
+    void "a default of a Date that the application reads is its value: #value"() {
+        expect: "in the time zone of the application, which the text of a Date names"
+        (query("{ find }", compile("test.Api", api(type, value))).find as String).startsWith("Fri Jan 31 00:00:00 ")
+
+        where:
+        type                                                    | value
+        '@DateFormat(value = "yyyy-MM-dd", locale = "en") Date' | '2020-01-31'
+        // SimpleDateFormat, with which Micronaut parses a Date, reads the text up to the end of the date
+        '@DateFormat("yyyy-MM-dd") Date'                        | '2020-01-31, a Friday'
+        '@DateFormat(value = "d MMMM yyyy", locale = "de") Date' | '31 Januar 2020'
+    }
+
     void "a date that the application may read otherwise is left to it: #value for #type"() {
         when:
         Path api = compileWithOptions("test.Api", api(type, value), ["-Amicronaut.graphql.schema.scalars=java.time.LocalTime=Clock, java.net.URI=Url"])
@@ -575,6 +613,7 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         "LocalTime"                                                       | ' noon '      | '" noon "'
         "List<LocalTime>"                                                 | '["noon"]'    | '["noon"]'
         '@DateFormat("d MMMM yyyy") LocalDate'                            | '1 Mai 2020'  | '"1 Mai 2020"'
+        '@DateFormat("d MMMM yyyy") Date'                                 | '1 Mai 2020'  | '"1 Mai 2020"'
         '@NumberFormat("0 pages") int'                                    | '12'          | '"12"'
         "java.net.URI"                                                    | ' a b '       | '" a b "'
     }

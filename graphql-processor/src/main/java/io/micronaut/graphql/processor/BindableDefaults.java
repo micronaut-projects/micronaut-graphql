@@ -107,6 +107,7 @@ final class BindableDefaults {
      * @return the constant GraphQL value
      * @throws IllegalArgumentException if the value is not one of the type, with the reason
      */
+    @SuppressWarnings("java:S1452") // the kind of the value depends on the type
     static Value<?> toGraphQLValue(String raw, ClassElement declared, Type<?> graphQLType) {
         Type<?> type = graphQLType instanceof NonNullType nonNull ? nonNull.getType() : graphQLType;
         if (!(type instanceof TypeName named)) {

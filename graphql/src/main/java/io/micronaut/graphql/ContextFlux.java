@@ -171,7 +171,7 @@ public final class ContextFlux<T> extends Flux<T> {
             ended = true;
             Subscription source = Objects.requireNonNull(subscription, "subscription");
             try {
-                run(context, source::cancel);
+                ContextCleanup.run(context, source::cancel);
             } catch (Throwable e) {
                 LOG.warn("The source of a stream could not be cancelled", e);
             }

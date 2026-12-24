@@ -139,7 +139,7 @@ final class InheritedAccess {
         Class<?>[] parameters = candidate.getParameterTypes();
         Class<?>[] arguments = method.getArgumentTypes();
         if (!candidate.getName().equals(method.getMethodName()) || parameters.length != arguments.length
-                || Modifier.isStatic(candidate.getModifiers()) || Modifier.isPrivate(candidate.getModifiers())) {
+                || Modifier.isStatic(candidate.getModifiers()) || !isInheritable(candidate, method.getDeclaringType())) {
             return false;
         }
         if (Arrays.equals(parameters, arguments)) {
@@ -159,5 +159,34 @@ final class InheritedAccess {
             }
         }
         return false;
+    }
+
+    /**
+     * @param candidate a method of a supertype of a class
+     * @param type      the class
+     * @return whether a method of the class with the same signature overrides it: a method without a
+     * modifier is overridden within its package only, or by way of a method there that is
+     */
+    private static boolean isInheritable(Method candidate, Class<?> type) {
+        int modifiers = candidate.getModifiers();
+        if (Modifier.isPublic(modifiers) || Modifier.isProtected(modifiers)) {
+            return true;
+        }
+        Class<?> declaring = candidate.getDeclaringClass();
+        if (Modifier.isPrivate(modifiers) || isSamePackage(declaring, type)) {
+            return !Modifier.isPrivate(modifiers);
+        }
+        for (Class<?> between = type.getSuperclass(); between != null && between != declaring; between = between.getSuperclass()) {
+            Method overriding = isSamePackage(declaring, between)
+                    ? ReflectionUtils.getDeclaredMethod(between, candidate.getName(), candidate.getParameterTypes()).orElse(null) : null;
+            if (overriding != null && isInheritable(overriding, type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSamePackage(Class<?> one, Class<?> other) {
+        return one.getPackageName().equals(other.getPackageName()) && one.getClassLoader() == other.getClassLoader();
     }
 }

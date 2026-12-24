@@ -40,5 +40,6 @@ public interface GraphQLFieldDecorator extends Ordered {
      * @param dataFetcher the underlying data fetcher
      * @return the decorated (or original) data fetcher
      */
+    @SuppressWarnings("java:S1452") // the type of the value is that of the resolver method
     DataFetcher<?> decorate(GraphQLFieldDescriptor field, DataFetcher<?> dataFetcher);
 }
