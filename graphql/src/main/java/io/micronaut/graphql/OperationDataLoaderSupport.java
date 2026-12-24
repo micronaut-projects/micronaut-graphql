@@ -99,9 +99,7 @@ final class OperationDataLoaderSupport {
         return new OperationRegistry(registration.bean(), () -> {
             if (released.compareAndSet(false, true)) {
                 try {
-                    context.propagate(() -> {
-                        beanContext.destroyBean(registration);
-                    });
+                    ContextCleanup.run(context, () -> beanContext.destroyBean(registration));
                 } catch (RuntimeException e) {
                     LOG.warn("The data loader registry of an operation could not be destroyed", e);
                 }
