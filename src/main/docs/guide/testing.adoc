@@ -69,7 +69,7 @@ snippet::io.micronaut.graphql.docs.LibraryClientStubTest[project-base="docs-exam
 <1> The server listens on a free port of the loopback interface, and is closed with the test.
 <2> The URL of the client's service id is that of the stub. The stub serves every path.
 <3> The answer to the operation named `BookById`: the `data` of its response, as JSON.
-<4> The requests that the stub received, with their method, path, headers, document, operation name, variables and extensions. The `headers()` are a `Map<String, List<String>>` whose names match in any case.
+<4> The `GET` and `POST` requests that the stub could read, with their method, path, headers, document, operation name, variables and extensions. A WebSocket handshake is not among them. The `headers()` are a `Map<String, List<String>>` whose names match in any case.
 
 A request is answered by the name of its operation: the `operationName` it gives, or else the name of the only operation of its document. An anonymous operation, such as `{ books { id } }`, cannot be stubbed, so name the operations that a test stubs. A request that matches no stub is answered with a GraphQL error that names the stubbed operations. The last stub of a name replaces those before it.
 
