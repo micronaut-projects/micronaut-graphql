@@ -46,6 +46,20 @@ class LibraryClientTest {
     }
 // end::clazz[]
 
+    @Inject
+    BranchLibraryClient branchClient;
+
+    @Inject
+    BranchFilter branchFilter;
+
+    @Test
+    void filterOfOneClient() {
+        int before = branchFilter.requests.get();
+        client.books();
+        branchClient.books();
+        assertEquals(before + 1, branchFilter.requests.get());
+    }
+
     @Test
     void bookById() {
         assertEquals("Excession", client.bookById("1").title());

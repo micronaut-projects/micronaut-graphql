@@ -12,7 +12,7 @@ dependency:micronaut-graphql-client[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
-Because `micronaut-graphql-client` depends only on the HTTP client API, your application also needs a Micronaut HTTP client implementation (such as Netty) and a `JsonMapper` (such as Micronaut Serialization):
+Because `micronaut-graphql-client` depends only on the HTTP client API, `micronaut-http-client-core`, which it exposes as an `api` dependency since its annotation names types of it, your application also needs a Micronaut HTTP client implementation (such as Netty) and a `JsonMapper` (such as Micronaut Serialization):
 
 dependency:micronaut-http-client[groupId="io.micronaut"]
 
@@ -135,6 +135,21 @@ The records of the <<build-plugins, build plugins>> declare both when they are g
 Static and dynamic HTTP headers are supported through standard `@Header` annotations on the client interface, operation methods, or method parameters (`@Header("X-Tenant") String tenant`), as well as api:graphql.client.GraphQLClientHeaderProvider[] beans applied to both HTTP requests and WebSocket handshakes. Parameter-level `@Header` arguments are automatically excluded from GraphQL variable binding.
 
 Query operations can also be sent over HTTP `GET` — useful for CDN or HTTP caching — either globally via `graphql.client.use-get-for-queries: true` or per operation with `@GraphQLOperation(value = "...", useGet = true)`. Mutations and subscriptions always use `POST` or streaming transports; setting `useGet = true` on a mutation or subscription fails compilation.
+
+== HTTP client filters and configuration
+
+api:graphql.client.annotation.GraphQLClient[] is built on the `@Client` annotation of the Micronaut HTTP client. A https://docs.micronaut.io/latest/guide/#clientFilter[client filter] can therefore be bound to one client with an annotation:
+
+snippet::io.micronaut.graphql.docs.Branch,io.micronaut.graphql.docs.BranchFilter[project-base="docs-examples/client", tags="clazz"]
+<1> `@FilterMatcher` makes `@Branch` a binding annotation, which the filter declares.
+
+The `configuration` member names a bean that configures the HTTP client of the interface, instead of the settings of `micronaut.http.services.<id>`. The URL of the service still comes from `micronaut.http.services.<id>`:
+
+snippet::io.micronaut.graphql.docs.BranchClientConfiguration,io.micronaut.graphql.docs.BranchLibraryClient[project-base="docs-examples/client", tags="clazz"]
+<1> Applies the filter to this client, and to no other. On a method, it applies to that operation alone.
+<2> The configuration of the HTTP client.
+
+Filters apply to queries, mutations and subscriptions over Server-Sent Events. They do not apply to the handshake of a WebSocket, so a subscription over `graphql-transport-ws`, the default, gets none of them, bound or not. To add a header to the handshake, use `@Header` or a api:graphql.client.GraphQLClientHeaderProvider[] bean.
 
 == Automatic Persisted Queries
 

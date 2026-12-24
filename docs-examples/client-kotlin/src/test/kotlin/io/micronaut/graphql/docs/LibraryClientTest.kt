@@ -43,6 +43,20 @@ class LibraryClientTest {
     }
 // end::clazz[]
 
+    @Inject
+    lateinit var branchClient: BranchLibraryClient
+
+    @Inject
+    lateinit var branchFilter: BranchFilter
+
+    @Test
+    fun filterOfOneClient() {
+        val before = branchFilter.requests.get()
+        client.books()
+        branchClient.books()
+        assertEquals(before + 1, branchFilter.requests.get())
+    }
+
     @Test
     fun bookById() {
         assertEquals("Excession", client.bookById("1")?.title)

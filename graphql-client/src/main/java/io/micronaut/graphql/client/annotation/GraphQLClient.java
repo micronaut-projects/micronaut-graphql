@@ -17,6 +17,8 @@ package io.micronaut.graphql.client.annotation;
 
 import io.micronaut.aop.Introduction;
 import io.micronaut.context.annotation.AliasFor;
+import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.annotation.Client;
 import jakarta.inject.Singleton;
 
 import java.lang.annotation.Documented;
@@ -40,7 +42,11 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * specification describes, through the Micronaut HTTP client of the service: its configuration
  * under {@code micronaut.http.services.<id>}, service discovery and client filters apply.
  * Subscriptions are run over a WebSocket with the {@code graphql-transport-ws} protocol, or
- * over server-sent events, see {@link #subscriptionTransport()}.</p>
+ * over server-sent events, see {@link #subscriptionTransport()}. Client filters do not apply to
+ * the handshake of a WebSocket.</p>
+ *
+ * <p>The annotation is a {@link Client}: a filter can be bound to one client, or to one of its
+ * methods, with a binding annotation.</p>
  *
  * <pre>{@code
  * @GraphQLClient("https://example.com")
@@ -57,19 +63,29 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 @Target({ElementType.TYPE, ElementType.ANNOTATION_TYPE})
 @Introduction
 @Singleton
+@Client
 public @interface GraphQLClient {
 
     /**
      * @return the URL of the service, or its service id, as for the Micronaut HTTP client
      */
     @AliasFor(member = "id")
+    @AliasFor(annotation = Client.class, member = "id")
     String value() default "";
 
     /**
      * @return the URL of the service, or its service id, as for the Micronaut HTTP client
      */
     @AliasFor(member = "value")
+    @AliasFor(annotation = Client.class, member = "id")
     String id() default "";
+
+    /**
+     * @return the class of the bean that configures the HTTP client of this interface, instead of
+     * the configuration of the service
+     */
+    @AliasFor(annotation = Client.class, member = "configuration")
+    Class<? extends HttpClientConfiguration> configuration() default HttpClientConfiguration.class;
 
     /**
      * @return the path of the GraphQL endpoint, below the URL of the service

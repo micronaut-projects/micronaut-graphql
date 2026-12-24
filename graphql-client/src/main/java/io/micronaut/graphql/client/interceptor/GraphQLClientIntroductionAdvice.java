@@ -42,7 +42,6 @@ import io.micronaut.graphql.client.transport.SubscriptionBuffer;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
-import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
@@ -102,7 +101,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private final BeanProvider<GraphQLWsConnectionParams> connectionParams;
     private final List<GraphQLClientHeaderProvider> headerProviders;
     private final Map<ExecutableMethod<?, ?>, Operation> operations = new ConcurrentHashMap<>();
-    private final Map<Endpoint, Transports> transports = new ConcurrentHashMap<>();
+    private final Map<TransportKey, Transports> transports = new ConcurrentHashMap<>();
 
     /**
      * @param clientRegistry    gives the HTTP client of each service
@@ -358,14 +357,15 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             metadata.booleanValue(PreparedOperation.class, "streamsElements").orElse(false),
             Map.copyOf(headers),
             List.of(metadata.stringValues(PreparedOperation.class, "headerParameters")),
-            transports.computeIfAbsent(endpoint, this::transports));
+            transports(endpoint, metadata));
     }
 
-    private Transports transports(Endpoint endpoint) {
-        HttpClient client = clientRegistry.getClient(HttpVersionSelection.forClientAnnotation(AnnotationMetadata.EMPTY_METADATA),
-            endpoint.id(), null);
-        return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), requestMapper,
-            configuration.getMaxEventSize(), configuration.getSseIdleTimeout()));
+    private Transports transports(Endpoint endpoint, AnnotationMetadata metadata) {
+        // the registry gives one client per id, configuration and set of binding filter annotations
+        HttpClient client = clientRegistry.getClient(metadata);
+        return transports.computeIfAbsent(new TransportKey(endpoint, client), key -> new Transports(endpoint, client,
+            new HttpGraphQLClientTransport(client, endpoint.path(), requestMapper,
+                configuration.getMaxEventSize(), configuration.getSseIdleTimeout())));
     }
 
     private static @Nullable Object unwrapOptional(@Nullable Object value) {
@@ -608,6 +608,9 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * @param subscriptionTransport how subscriptions are run
      */
     private record Endpoint(String id, String path, String webSocketPath, GraphQLClient.SubscriptionTransport subscriptionTransport) {
+    }
+
+    private record TransportKey(Endpoint endpoint, HttpClient client) {
     }
 
     /**
