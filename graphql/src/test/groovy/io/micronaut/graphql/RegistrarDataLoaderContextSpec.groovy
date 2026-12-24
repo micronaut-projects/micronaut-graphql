@@ -17,6 +17,7 @@ package io.micronaut.graphql
 
 import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.GraphQL
 import groovy.transform.CompileStatic
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
@@ -86,13 +87,13 @@ class RegistrarDataLoaderContextSpec extends Specification {
     @AutoCleanup
     ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
 
-    void "each kind of batch function of a registrar runs in the context of the request"() {
+    void "each kind of batch function of a registrar runs in the context of the request with #mode dispatching"() {
         given:
         Schema schema = context.getBean(Schema)
         Registrar registrar = context.getBean(Registrar)
 
         when: "the level is completed by a thread outside the request, once execute has returned"
-        CompletableFuture<ExecutionResult> pending = execute("{ item { ${KINDS.join(' ')} primed } }")
+        CompletableFuture<ExecutionResult> pending = execute("{ item { ${KINDS.join(' ')} primed } }", mode)
         schema.complete()
         ExecutionResult result = pending.get(10, TimeUnit.SECONDS)
 
@@ -100,6 +101,9 @@ class RegistrarDataLoaderContextSpec extends Specification {
         result.errors.isEmpty()
         result.<Map<String, Map<String, String>>> getData().item == KINDS.collectEntries { [(it): "alice"] } + [primed: "primed"]
         registrar.threads.toSet() == ["completer"] as Set
+
+        where:
+        mode << ["level", "chaining", "exhausted"]
     }
 
     void "a key that a registrar loaded, or loads with a loader it kept, is dispatched"() {
@@ -124,40 +128,20 @@ class RegistrarDataLoaderContextSpec extends Specification {
         result.<Map<String, Map<String, String>>> getData().item == [delegating: "own key"]
     }
 
-    void "a key that is yet to be dispatched is not put in the batch again when the caches are emptied"() {
-        given:
-        List<List<String>> batches = []
-        def loaders = new RegistrarDataLoaders(null)
-        loaders.register("values", DataLoaderFactory.newDataLoader({ keys ->
-            batches.add(keys)
-            CompletableFuture.completedFuture(keys)
-        } as BatchLoader))
-        loaders.adopt()
-        DataLoader<String, String> values = loaders.getDataLoader("values")
-
-        when:
-        def first = values.load("a")
-        loaders.clearCaches()
-        def second = values.load("a")
-        loaders.dispatchAll()
-
-        then:
-        batches == [["a"]]
-        first.join() == "a"
-        second.join() == "a"
-
-        when:
-        loaders.clearCaches()
-        values.load("a")
-        loaders.dispatchAll()
-
-        then:
-        batches == [["a"], ["a"]]
-    }
-
-    private CompletableFuture<ExecutionResult> execute(String query) {
+    private CompletableFuture<ExecutionResult> execute(String query, String mode = "level") {
+        GraphQLRequest request = GraphQLRequest.builder(query).build()
+        if (mode != "level") {
+            request.configureExecutionInput { input ->
+                def config = GraphQL.unusualConfiguration(input).dataloaderConfig()
+                if (mode == "chaining") {
+                    config.enableDataLoaderChaining(true)
+                } else {
+                    config.enableDataLoaderExhaustedDispatching(true)
+                }
+            }
+        }
         PropagatedContext.getOrEmpty().plus(new User("alice"))
-                .propagate({ context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()) } as java.util.function.Supplier)
+                .propagate({ context.getBean(GraphQLExecutor).execute(request) } as java.util.function.Supplier)
                 .toCompletableFuture()
     }
 

@@ -45,6 +45,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -91,6 +92,53 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         items*.kept == [10, 10, 10]
 
         cleanup:
+        context.close()
+    }
+
+    void "an event loads afresh while an earlier one has a key that is yet to be dispatched"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        Registrar registrar = context.getBean(Registrar)
+        Api api = context.getBean(Api)
+        BlockingQueue<ExecutionResult> received = new LinkedBlockingQueue<>()
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("subscription { item { price gate { stock } } }").build())
+                .toCompletableFuture().join()
+        def subscription = Flux.from((Publisher<ExecutionResult>) result.getData()).subscribe { received.add(it) }
+
+        when: "the first event loads its price, then another thread loads its stock, which stays undispatched while the resolver runs"
+        registrar.price = 20
+        def gate = new CompletableFuture<Item>()
+        api.gate.put("1", gate)
+        api.events.tryEmitNext(new Item("1")).orThrow()
+        def level = new Thread({ gate.complete(new Item("1")) })
+        level.start()
+
+        then:
+        api.blocked.await(5, TimeUnit.SECONDS)
+        registrar.batches == [["price"]]
+
+        when: "the second event arrives"
+        registrar.price = 30
+        api.events.tryEmitNext(new Item("2")).orThrow()
+        ExecutionResult second = received.poll(5, TimeUnit.SECONDS)
+
+        then:
+        second.errors.isEmpty()
+        second.<Map<String, Map<String, Object>>> getData().item.price == 30
+
+        when:
+        api.release.countDown()
+        ExecutionResult first = received.poll(5, TimeUnit.SECONDS)
+
+        then:
+        first.errors.isEmpty()
+        first.<Map<String, Map<String, Object>>> getData().item.price == 20
+
+        cleanup:
+        api.release.countDown()
+        level?.join()
+        subscription?.dispose()
         context.close()
     }
 
@@ -162,7 +210,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
             registry.merge(new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { item: Item }
-                type Item { price: Int, stock: Int, cached: Int, kept: Int }
+                type Item { price: Int, stock: Int, cached: Int, kept: Int, gate: Item }
             """))
         }
     }
@@ -171,6 +219,9 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
     @Requires(property = "spec.name", value = SPEC)
     static class Api {
         volatile Sinks.Many<Item> events
+        final Map<String, CompletableFuture<Item>> gate = new ConcurrentHashMap<>()
+        final CountDownLatch blocked = new CountDownLatch(1)
+        final CountDownLatch release = new CountDownLatch(1)
 
         @Query
         String hello() {
@@ -184,13 +235,23 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         }
 
         @Field
+        CompletionStage<Item> gate(@Source Item item) {
+            return gate.getOrDefault(item.id(), CompletableFuture.completedFuture(item))
+        }
+
+        @Field
         CompletionStage<Integer> price(@Source Item item, DataLoader<String, Integer> values) {
             return values.load("price")
         }
 
         @Field
         CompletionStage<Integer> stock(@Source Item item, DataLoader<String, Integer> values) {
-            return values.load("stock")
+            CompletionStage<Integer> stock = values.load("stock")
+            if (item.id() == "1" && !gate.isEmpty()) {
+                blocked.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            return stock
         }
 
         @Field

@@ -67,15 +67,15 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
 
     /**
      * Empties the caches of the loaders of the registrars, so that what is loaded from now on is
-     * loaded afresh. The cache of a loader with keys that are yet to be dispatched is kept: a key
-     * loaded again would be twice in its batch, when the events of a subscription overlap. A key
-     * that another thread loads at this very moment can still be. A
+     * loaded afresh. So it is while keys are yet to be dispatched, as they can be when the events
+     * of a subscription overlap: a key loaded again is then twice in its batch, which is better
+     * than a later event getting an earlier value. A
      * {@code CacheMap} that a registrar chose, which may be shared, is left as it is, as is a
      * {@link org.dataloader.ValueCache}, unlike by {@link DataLoader#clearAll()}.
      */
     void clearCaches() {
         for (DataLoader<?, ?> loader : registrarLoaders) {
-            if (loader.getOptions().cacheMap().isEmpty() && loader.dispatchDepth() == 0) {
+            if (loader.getOptions().cacheMap().isEmpty()) {
                 loader.getCacheMap().clear();
             }
         }
