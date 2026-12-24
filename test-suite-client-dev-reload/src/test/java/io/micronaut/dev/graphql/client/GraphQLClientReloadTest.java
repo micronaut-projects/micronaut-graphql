@@ -212,13 +212,95 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void aSchemaFileOfAnyExtensionThatAClientNamesIsFollowed() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource("graphql-client/service.sdl", SCHEMA);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            startSources(harness, "service.sdl");
+            assertEquals("first", title(harness));
+
+            // a file of the same directory and extension that no client names is not one of the client
+            harness.resource("graphql-client/other.sdl", "type Query { other: String }");
+            harness.reload();
+            assertTrue(appender.list.isEmpty(), "The reloader compiles for a file that no client names");
+
+            harness.resource("graphql-client/service.sdl", "type Query { book: Book } type Book { name: String }");
+            harness.reload();
+            await("The document does not compile", () -> harness.runtime().lastFailure().isPresent());
+            assertTrue(harness.runtime().lastFailure().orElseThrow().describe().contains("is not valid against the schema of the service"));
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
+    void aDocumentOutsideTheDirectoryThatAnOperationNamesIsFollowed() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource(SCHEMA_FILE, SCHEMA);
+            harness.resource("shared/book.graphql", DOCUMENT);
+            startSources(harness, "schema.graphqls", CLIENT.replace("\"book\"", "\"../shared/book\""));
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource("shared/book.graphql", CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("changed", title(harness));
+        }
+    }
+
+    @Test
+    void theDeveloperIsToldOfEveryDocumentThatWasNotCompiledAndOfNoHiddenOne() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            // the files are compiled from another directory than those the runtime watches, as when the build tool does
+            Path compiled = Files.createDirectories(project.resolve("compiled/graphql-client"));
+            Files.writeString(compiled.resolve("schema.graphqls"), SCHEMA);
+            Files.writeString(compiled.resolve("book.graphql"), DOCUMENT);
+            Files.writeString(compiled.resolve("second.graphql"), DOCUMENT);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=" + compiled);
+            // a second resource root, of another kind: a change of files in both reaches the reloader in two parts, and
+            // the second part while the compilation that the first asked for waits for the runtime
+            Path other = Files.createDirectories(project.resolve("src/main/other/graphql-client"));
+            harness.manifest("resources.other", other.getParent().toString());
+            Path second = Files.writeString(other.resolve("second.graphql"), DOCUMENT);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            // the processor reads book.graphql, not this one
+            harness.resource("graphql-client/book.gql", DOCUMENT);
+            startSources(harness, "schema.graphqls", CLIENT.replace("Book book();", """
+                Book book();
+
+                    @GraphQLOperation(documentName = "second")
+                    Book second();"""));
+            assertEquals("first", title(harness));
+
+            Path resources = project.resolve("src/main/resources/graphql-client");
+            Path document = Files.writeString(resources.resolve("book.graphql"), CHANGED_DOCUMENT);
+            Path hidden = Files.writeString(resources.resolve("book.gql"), CHANGED_DOCUMENT);
+            Files.writeString(second, CHANGED_DOCUMENT);
+            harness.runtime().changed(Set.of(document, hidden, second), Set.of());
+            await("The reloader warns of both documents", () -> warned(appender, "book.graphql") && warned(appender, "second.graphql"));
+            assertFalse(warned(appender, "book.gql"), "The reloader warns of a document that another hides");
+
+            // changed alone, the hidden one is compiled for, as it may be the one read next, but there is nothing to warn of
+            appender.list.clear();
+            Files.writeString(document, DOCUMENT);
+            harness.runtime().changed(Set.of(document), Set.of());
+            Files.writeString(hidden, DOCUMENT + " ");
+            harness.runtime().changed(Set.of(hidden), Set.of());
+            Files.writeString(second, CHANGED_DOCUMENT + " ");
+            harness.runtime().changed(Set.of(second), Set.of());
+            await("The reloader warns of the last document", () -> warned(appender, "second.graphql"));
+            assertFalse(warned(appender, "book.gql"), "The reloader warns of a document that another hides");
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
     void theDeveloperIsToldToCompileTheModuleWhenTheDevelopmentRuntimeDoesNot() throws Exception {
-        Logger logger = (Logger) LoggerFactory.getLogger(RELOADER);
-        // written by the thread that compiles the files, and read by the test
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.list = new CopyOnWriteArrayList<>();
-        appender.start();
-        logger.addAppender(appender);
+        ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             // the processor reads the files from another directory than the one the runtime watches, as when the build
             // tool compiles the module: compiling the sources again changes no class
@@ -232,12 +314,11 @@ class GraphQLClientReloadTest {
             int generation = harness.generation();
             harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
             harness.reload();
-            await("The reloader warns that the module must be compiled", () -> appender.list.stream().anyMatch(event ->
-                event.getLevel() == Level.WARN && event.getFormattedMessage().contains("Compile the module with the build tool")));
+            await("The reloader warns that the module must be compiled", () -> warned(appender, "Compile the module with the build tool"));
             assertEquals(generation, harness.generation());
             assertEquals("first", title(harness));
         } finally {
-            logger.detachAppender(appender);
+            detachAppender(appender);
         }
     }
 
@@ -257,15 +338,36 @@ class GraphQLClientReloadTest {
     }
 
     private void startSources(ReloadHarness harness, String schema) {
+        startSources(harness, schema, CLIENT);
+    }
+
+    private void startSources(ReloadHarness harness, String schema, String client) {
         harness.property("micronaut.server.port", "-1");
         harness.source("example.Book", BOOK);
-        harness.source("example.BookClient", CLIENT.formatted("http://localhost:" + service.getAddress().getPort(), schema));
+        harness.source("example.BookClient", client.formatted("http://localhost:" + service.getAddress().getPort(), schema));
         harness.source("example.Caller", CALLER);
         harness.start();
     }
 
     private static String title(ReloadHarness harness) {
         return (String) harness.context().getBean(Supplier.class).get();
+    }
+
+    private static ListAppender<ILoggingEvent> attachAppender() {
+        // written by the thread that compiles the files, and read by the test
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(RELOADER)).addAppender(appender);
+        return appender;
+    }
+
+    private static void detachAppender(ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(RELOADER)).detachAppender(appender);
+    }
+
+    private static boolean warned(ListAppender<ILoggingEvent> appender, String message) {
+        return appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN && event.getFormattedMessage().contains(message));
     }
 
     private static void await(String what, BooleanSupplier condition) throws InterruptedException {

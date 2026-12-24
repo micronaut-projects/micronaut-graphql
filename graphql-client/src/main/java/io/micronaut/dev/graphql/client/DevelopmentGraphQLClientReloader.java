@@ -32,6 +32,7 @@ import io.micronaut.graphql.client.interceptor.PreparedOperation;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,8 +46,8 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -72,14 +73,15 @@ final class DevelopmentGraphQLClientReloader {
     private static final Logger LOG = LoggerFactory.getLogger(DevelopmentGraphQLClientReloader.class);
 
     /**
-     * The extensions of the schemas and documents of a client.
-     */
-    private static final String[] CLIENT_FILES = {"**/*.graphql", "**/*.gql", "**/*.graphqls", "**/*.gqls"};
-
-    /**
      * The extensions of a document, in the order in which the annotation processor looks for its file.
      */
     private static final List<String> DOCUMENT_EXTENSIONS = List.of(".graphql", ".gql");
+
+    /**
+     * The extensions of the schema files that the annotation processor reads of a directory: a schema file that a client
+     * names may have any other.
+     */
+    private static final List<String> SCHEMA_EXTENSIONS = List.of(".graphqls", ".gqls");
 
     /**
      * The directory of the GraphQL client files in a resource root, which the annotation processor reads by default.
@@ -97,6 +99,14 @@ final class DevelopmentGraphQLClientReloader {
      * Whether a compilation is asked for that has not started, which takes every file changed until it does.
      */
     private final AtomicBoolean requested = new AtomicBoolean();
+    /**
+     * The resource roots of every kind, as the watches tell them.
+     */
+    private final Set<Path> roots = ConcurrentHashMap.newKeySet();
+    /**
+     * The files changed that no compilation took yet: those of every change that shares the one asked for.
+     */
+    private final Set<Path> changed = ConcurrentHashMap.newKeySet();
 
     /**
      * @param beanContext The context, watched when it can be
@@ -106,13 +116,15 @@ final class DevelopmentGraphQLClientReloader {
         this.beanContext = beanContext;
         this.runtime = runtime;
         if (beanContext instanceof WatchableBeanContext watchable) {
-            for (ResourceKind kind : List.of(ResourceKind.CONFIG, ResourceKind.OTHER)) {
-                watchable.resources(kind).include(CLIENT_FILES).watch(this::onChange);
+            // every file, as a client may name a schema of any extension, in a resource root of any kind
+            for (ResourceKind kind : ResourceKind.values()) {
+                watchable.resources(kind).watch(this::onChange);
             }
         }
     }
 
     private void onChange(ResourceChange change) {
+        roots.addAll(change.roots());
         if (change.initial() || change.isEmpty()) {
             return;
         }
@@ -120,13 +132,14 @@ final class DevelopmentGraphQLClientReloader {
         if (clients.isEmpty()) {
             return;
         }
-        Set<Path> directories = directories(change.roots());
+        Set<Path> directories = directories();
         List<Path> files = Stream.concat(change.changed().stream(), change.removed().stream())
             .filter(file -> isClientFile(file, directories, clients))
             .toList();
         if (!files.isEmpty()) {
             LOG.info("Compiling the application again for the GraphQL client files {}, which are compiled into its clients", files);
-            compile(context -> warnIfStale(files, directories, clients(context)));
+            changed.addAll(files);
+            compile();
         }
     }
 
@@ -135,10 +148,9 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     /**
-     * @param roots The resource roots that a change is in
      * @return The directories that the annotation processor may have read the files of the clients from
      */
-    private Set<Path> directories(List<Path> roots) {
+    private Set<Path> directories() {
         Set<Path> directories = new LinkedHashSet<>();
         DevManifest manifest = runtime.manifest();
         for (SourceKind kind : SourceKind.values()) {
@@ -148,19 +160,23 @@ final class DevelopmentGraphQLClientReloader {
                 }
             }
         }
-        roots.forEach(root -> directories.add(root.resolve(DEFAULT_DIRECTORY)));
+        // of every root, not only those of the file that changed: a client may name a file of another root
+        roots.forEach(root -> directories.add(root.resolve(DEFAULT_DIRECTORY).normalize()));
         return directories;
     }
 
+    /**
+     * @return Whether the annotation processor reads the file for a client: a file of the directory of the client files,
+     * or one outside it, or of another extension, that a client names
+     */
     private static boolean isClientFile(Path file, Set<Path> directories, Collection<BeanDefinition<Object>> clients) {
         for (Path directory : directories) {
-            if (file.startsWith(directory)) {
+            if (file.startsWith(directory) && (hasExtension(file, DOCUMENT_EXTENSIONS) || hasExtension(file, SCHEMA_EXTENSIONS))) {
                 return true;
             }
             for (BeanDefinition<Object> client : clients) {
-                // a client may name a schema outside the directory, such as that of the server in the same application
-                String schema = client.stringValue(GraphQLClient.class, "schema").orElse("").strip();
-                if (!schema.isEmpty() && file.startsWith(directory.resolve(schema).normalize())) {
+                if (isSchema(file, directory, client) || client.getExecutableMethods().stream()
+                        .anyMatch(method -> isDocument(file, directory, documentName(method)))) {
                     return true;
                 }
             }
@@ -168,22 +184,44 @@ final class DevelopmentGraphQLClientReloader {
         return false;
     }
 
+    private static boolean isSchema(Path file, Path directory, BeanDefinition<Object> client) {
+        String name = client.stringValue(GraphQLClient.class, "schema").orElse("").strip();
+        if (name.isEmpty()) {
+            return false;
+        }
+        Path schema = directory.resolve(name).normalize();
+        // the schema of a client is a file, or the schema files of a directory
+        return file.equals(schema) || file.startsWith(schema) && hasExtension(file, SCHEMA_EXTENSIONS);
+    }
+
+    private static boolean hasExtension(Path file, List<String> extensions) {
+        String name = file.getFileName().toString();
+        return extensions.stream().anyMatch(name::endsWith);
+    }
+
     /**
      * Compiles every source once the runtime applied the change it is applying now, even when that restarted the
      * application: a source saved together with the file is compiled alone, unless it is a client that the file is
      * compiled into. It waits for the runtime on a thread of its own: a watch runs on the thread that applies the changes.
-     *
-     * @param compiled Given the context that runs once the sources compiled
      */
-    private void compile(Consumer<BeanContext> compiled) {
+    private void compile() {
         if (!requested.compareAndSet(false, true)) {
             return;
         }
         runtime.whenReady().thenRunAsync(() -> {
+            // a file changed from now on asks for another compilation, which takes it
             requested.set(false);
+            List<Path> files = List.copyOf(changed);
+            files.forEach(changed::remove);
             runtime.reload();
             if (runtime.lastFailure().isEmpty()) {
-                runtime.context().filter(BeanContext::isRunning).ifPresent(compiled);
+                // a file that changed again meanwhile is checked once the compilation asked for it has run
+                List<Path> compiled = files.stream().filter(file -> !changed.contains(file)).toList();
+                runtime.context().filter(BeanContext::isRunning)
+                    .ifPresent(context -> warnIfStale(compiled, directories(), clients(context)));
+            } else {
+                // none was compiled: the compilation that succeeds takes them
+                changed.addAll(files);
             }
         }, task -> Thread.ofVirtual().name("graphql-client-compiler").start(task)).exceptionally(e -> {
             LOG.warn("Could not compile the changed GraphQL client files: {}", e.getMessage(), e);
@@ -202,15 +240,18 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     /**
-     * @return Whether the file is a document that an operation was compiled with, whose content changed since
+     * @return Whether the file decides the document of an operation, and that is not the one the operation was compiled
+     * with. A file that another hides does not: the annotation processor reads {@code book.graphql} rather than
+     * {@code book.gql}
      */
     private static boolean isStale(Path file, Set<Path> directories, Collection<BeanDefinition<Object>> clients) {
         for (BeanDefinition<Object> client : clients) {
             for (ExecutableMethod<Object, ?> method : client.getExecutableMethods()) {
-                String name = method.stringValue(GraphQLOperation.class, "documentName").orElse("").strip();
+                String name = documentName(method);
                 String compiled = method.stringValue(PreparedOperation.class, "sha256").orElse("");
-                if (!name.isEmpty() && !compiled.isEmpty()
-                        && directories.stream().anyMatch(directory -> isDocument(file, directory, name)) && !compiled.equals(sha256(file))) {
+                if (!compiled.isEmpty() && directories.stream()
+                        .anyMatch(directory -> isDocument(file, directory, name) && !isHidden(file, directory, name)
+                            && !compiled.equals(sha256(document(directory, name))))) {
                     return true;
                 }
             }
@@ -218,15 +259,41 @@ final class DevelopmentGraphQLClientReloader {
         return false;
     }
 
-    private static boolean isDocument(Path file, Path directory, String name) {
-        return DOCUMENT_EXTENSIONS.stream().anyMatch(extension -> file.equals(directory.resolve(name + extension).normalize()));
+    /**
+     * @return The name of the document file of an operation, or an empty string if it gives its document inline
+     */
+    private static String documentName(ExecutableMethod<Object, ?> method) {
+        return method.stringValue(GraphQLOperation.class, "documentName").orElse("").strip();
     }
 
-    private static String sha256(Path file) {
+    private static boolean isDocument(Path file, Path directory, String name) {
+        return !name.isEmpty() && documents(directory, name).anyMatch(file::equals);
+    }
+
+    private static boolean isHidden(Path file, Path directory, String name) {
+        return documents(directory, name).takeWhile(document -> !document.equals(file)).anyMatch(Files::isRegularFile);
+    }
+
+    /**
+     * @return The file that the annotation processor reads the document from, or null if there is none
+     */
+    private static @Nullable Path document(Path directory, String name) {
+        return documents(directory, name).filter(Files::isRegularFile).findFirst().orElse(null);
+    }
+
+    private static Stream<Path> documents(Path directory, String name) {
+        return DOCUMENT_EXTENSIONS.stream().map(extension -> directory.resolve(name + extension).normalize());
+    }
+
+    private static String sha256(@Nullable Path file) {
+        if (file == null) {
+            // deleted: not the document that was compiled
+            return "";
+        }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
         } catch (IOException e) {
-            // deleted: not the document that was compiled
+            // deleted since it was found
             return "";
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);

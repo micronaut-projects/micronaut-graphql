@@ -562,11 +562,13 @@ class GraphQLReloadTest {
             assertTrue(get(harness, "/gql/schema", 200).contains("type Book"));
             get(harness, "/graphql/schema", 404);
 
-            // the executor and the controller copy the limits when they are created
-            harness.resource("application.properties", "micronaut.server.port=-1\ngraphql.execution.limits.max-document-length=5\n");
+            // the executor and the controller copy the limits when they are created: nothing else changes here, so only
+            // the limit asks for the restart
+            harness.resource("application.properties", "micronaut.server.port=-1\ngraphql.schema.printer.enabled=true\ngraphql.path=/gql\n"
+                + "graphql.execution.limits.max-document-length=5\n");
             harness.reload();
             assertEquals(generation + 1, harness.generation());
-            assertFalse(post(harness, "/graphql", "{ book { title } }").body().contains("\"title\":\"one\""));
+            assertTrue(post(harness, "/gql", "{ book { title } }").body().contains("The document is longer than the maximum of 5 characters"));
         }
     }
 
