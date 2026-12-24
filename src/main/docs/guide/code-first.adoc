@@ -10,11 +10,6 @@ Here is the input type for `addBook`:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
-[.multi-language-text.lang-scala]
---
-NOTE: The processor does not accept a Scala `enum` as an argument or an input field yet, because its class is abstract. That is why the Scala versions of `BookInput` and of the `books` method have no `genre`, and neither do the `books` field and the `BookInput` type of their schema. A Scala `enum` works in the types that resolvers return, as in `Book`.
---
-
 A value is nullable unless its type is primitive, it is annotated non-null, as with `@NonNull` above, or it is in a class or package annotated with JSpecify `@NullMarked`. To annotate only what can be `null`, mark the package:
 
 .src/main/java/example/package-info.java

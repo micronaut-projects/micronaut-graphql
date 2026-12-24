@@ -16,9 +16,10 @@ import scala.jdk.OptionConverters.*
 class CatalogApi(bookRepository: BookRepository):
 
   @Query
-  @GraphQLDescription("Lists the books")
+  @GraphQLDescription("Lists the books, of one genre if given")
   @NonNull
-  def books(): java.util.List[Book @NonNull] = bookRepository.findAll().asJava
+  def books(@Nullable genre: Genre): java.util.List[Book @NonNull] =
+    bookRepository.findAll().filter(book => genre == null || book.genre == genre).asJava
 
   @Query
   def book(@GraphQLId @NonNull id: String): Optional[Book] = bookRepository.findById(id).toJava
@@ -33,7 +34,7 @@ class CatalogApi(bookRepository: BookRepository):
 
   @Mutation
   @NonNull
-  def addBook(@NonNull input: BookInput): Book = bookRepository.save(input.title, genre = null)
+  def addBook(@NonNull input: BookInput): Book = bookRepository.save(input.title, input.genre)
 
   @Field
   @NonNull

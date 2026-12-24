@@ -16,14 +16,15 @@ class CatalogApiTest @Inject() (tester: GraphQLTester):
     assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl)
     assertTrue(sdl.contains("""recentBooks(limit: Int! = 2): [Book!]! @deprecated(reason: "Use books instead")"""), sdl)
     assertTrue(sdl.contains("\"A published book\"\ntype Book {"), sdl)
-    assertTrue(sdl.contains("genre: Genre\n"), sdl)
+    assertTrue(sdl.contains("books(genre: Genre): [Book!]!"), sdl)
+    assertTrue(sdl.contains("input BookInput {\n  title: String!\n  genre: Genre\n}"), sdl)
     assertTrue(sdl.contains("enum Genre {"), sdl)
 
   @Test
   def theMethodsResolveTheSchema(): Unit =
-    val books = tester.document("{ books { title genre summary label } }").execute()
-    books.path("books[2].summary").entity(classOf[String]).isEqualTo("Ancillary Justice (300000 sold)")
-    books.path("books[2].genre").entity(classOf[String]).isEqualTo("SCIENCE_FICTION")
+    val books = tester.document("{ books(genre: SCIENCE_FICTION) { title genre summary label } }").execute()
+    books.path("books[1].summary").entity(classOf[String]).isEqualTo("Ancillary Justice (300000 sold)")
+    books.path("books[1].genre").entity(classOf[String]).isEqualTo("SCIENCE_FICTION")
 
     tester.document("{ recentBooks { title } }")
       .execute()
@@ -38,9 +39,9 @@ class CatalogApiTest @Inject() (tester: GraphQLTester):
       .execute()
       .path("bookPage.edges[0].node.title").entity(classOf[String]).isEqualTo("Excession")
 
-    tester.document("""mutation { addBook(input: {title: "Provenance"}) { id title } }""")
+    tester.document("""mutation { addBook(input: {title: "Provenance", genre: SCIENCE_FICTION}) { id genre } }""")
       .execute()
-      .path("addBook.title").entity(classOf[String]).isEqualTo("Provenance")
+      .path("addBook.genre").entity(classOf[String]).isEqualTo("SCIENCE_FICTION")
 
   @Test
   def aBatchedFieldResolvesTheBooksOfASelectionAtOnce(): Unit =
