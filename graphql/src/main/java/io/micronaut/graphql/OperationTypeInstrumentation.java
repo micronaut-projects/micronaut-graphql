@@ -63,6 +63,12 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
      */
     static final String ALLOWED_OPERATIONS_KEY = OperationTypeInstrumentation.class.getName() + ".allowedOperations";
 
+    /**
+     * The {@link graphql.GraphQLContext} key under which the environment of the field of a
+     * subscription is held, which an error of its source is reported with.
+     */
+    static final String SUBSCRIPTION_FIELD_KEY = OperationTypeInstrumentation.class.getName() + ".subscriptionField";
+
     private static final OperationTypeInstrumentation INSTANCE = new OperationTypeInstrumentation();
 
     private OperationTypeInstrumentation() {
@@ -113,6 +119,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                            @Nullable InstrumentationState state) {
+        // the events of a subscription do not fetch its root field again
+        if (parameters.getExecutionContext().isSubscriptionOperation() && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+            parameters.getExecutionContext().getGraphQLContext().put(SUBSCRIPTION_FIELD_KEY, parameters.getEnvironment());
+        }
         FetchEnvironments environments = state instanceof FetchState fetchState ? fetchState.environments() : null;
         if (environments != null) {
             return new RecordingContext(environments, parameters.getEnvironment());
