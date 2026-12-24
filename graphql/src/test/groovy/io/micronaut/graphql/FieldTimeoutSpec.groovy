@@ -26,6 +26,7 @@ import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
+import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Factory
 import io.micronaut.inject.qualifiers.Qualifiers
@@ -41,7 +42,9 @@ import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
+import io.micronaut.graphql.binding.RuntimeWiringConfigurer
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import io.micronaut.scheduling.annotation.ExecuteOn
 import jakarta.inject.Singleton
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
@@ -67,6 +70,9 @@ class FieldTimeoutSpec extends Specification {
     static volatile CompletableFuture<List<String>> batch
     static volatile CountDownLatch cancelled
     static volatile CompletableFuture<Publisher<String>> events
+    static volatile CountDownLatch release
+    static volatile CountDownLatch ended
+    static volatile CompletableFuture<Item> gate
 
     @AutoCleanup
     ApplicationContext context
@@ -78,11 +84,15 @@ class FieldTimeoutSpec extends Specification {
         batch = new CompletableFuture<>()
         cancelled = new CountDownLatch(1)
         events = new CompletableFuture<>()
+        release = new CountDownLatch(1)
+        ended = new CountDownLatch(1)
+        gate = new CompletableFuture<>()
     }
 
     def cleanup() {
         pending.complete("released")
         batch.complete(["released"])
+        release.countDown()
     }
 
     private void run(Map<String, Object> configuration) {
@@ -322,16 +332,95 @@ class FieldTimeoutSpec extends Specification {
         thrown(Exception)
     }
 
-    void "the publisher that the library made a future of is cancelled"() {
+    void "the publisher that the library made a future of is cancelled: #field"() {
         given:
-        run("graphql.execution.field-timeouts.Query.mono": "200ms")
+        run(("graphql.execution.field-timeouts.Query." + field): "200ms")
 
         when:
-        def result = execute('{ mono ok }')
+        def result = execute("{ $field ok }")
 
         then:
-        result.data == [mono: null, ok: "ok"]
+        result.data == [(field): null, ok: "ok"]
+        errors(result) == [[field, "TIMEOUT", timedOut("Query." + field)]]
         cancelled.await(10, TimeUnit.SECONDS)
+
+        where: "a resolver method, one on an executor, and a data fetcher of the application's own"
+        field << ["mono", "offloadedMono", "raw"]
+    }
+
+    void "a future that a resolver on an executor gave is left alone, since another field shares it: #field"() {
+        given:
+        run(("graphql.execution.field-timeouts.Query." + field): "200ms", "spec.wrapping": true)
+        def other = start("{ alsoCached }").toCompletableFuture()
+
+        when:
+        def result = execute("{ $field }")
+
+        then: "the field's own part of the work ends"
+        errors(result) == [[field, "TIMEOUT", timedOut("Query." + field)]]
+        ended.await(10, TimeUnit.SECONDS)
+
+        when: "whatever else ends with it has the time to"
+        if (field == "cachedLate") {
+            assert interrupted.await(10, TimeUnit.SECONDS)
+        }
+        Thread.sleep(300)
+
+        then:
+        !pending.done
+        !other.done
+
+        when:
+        pending.complete("value")
+
+        then:
+        other.get(20, TimeUnit.SECONDS).data == [alsoCached: "value"]
+
+        where: "the resolver gave it before the timeout, or once it was interrupted"
+        field << ["cached", "cachedLate"]
+    }
+
+    void "a field that is fetched while another is being fetched is not cancelled with it"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.opensGate": "200ms")
+
+        when: "opensGate completes the parent of echo, which is so fetched within its call"
+        def answer = start("{ gated { echo } opensGate }").toCompletableFuture()
+
+        then:
+        !cancelled.await(600, TimeUnit.MILLISECONDS)
+
+        when:
+        pending.complete("value")
+        def result = answer.get(20, TimeUnit.SECONDS)
+
+        then:
+        result.data == [gated: [echo: "value"], opensGate: null]
+        errors(result) == [["opensGate", "TIMEOUT", timedOut("Query.opensGate")]]
+    }
+
+    void "a field is answered though what its cancellation calls blocks, when #reason"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.stuck": timeout)
+        def answer = start("{ stuck ok }").toCompletableFuture()
+
+        when:
+        if (closing) {
+            assert started.await(10, TimeUnit.SECONDS)
+            context.close()
+        }
+        def result = answer.get(20, TimeUnit.SECONDS)
+
+        then:
+        result.data == [stuck: null, ok: "ok"]
+        errors(result)*.get(1) == [type]
+        cancelled.await(10, TimeUnit.SECONDS)
+        release.count == 1
+
+        where:
+        reason                      | timeout | closing || type
+        "it times out"              | "200ms" | false   || "TIMEOUT"
+        "the application shuts down" | "1h"   | true    || "UNAVAILABLE"
     }
 
     void "a resolver is interrupted though an instrumentation wraps its value"() {
@@ -371,11 +460,14 @@ class FieldTimeoutSpec extends Specification {
 
         when:
         context.close()
-        run("graphql.execution.field-timeouts.Query.nope": "1s", "spec.several": true)
+        run(("graphql.execution.field-timeouts.Query." + field): "1s", "spec.several": true)
 
         then:
         def e = thrown(Exception)
-        e.message.contains("names Query.nope, which is no field of the schema")
+        e.message.contains("names Query.$field, which is no field of the schema")
+
+        where: "a field that only the one bean has, or only the other"
+        field << ["onlyFirst", "onlySecond"]
     }
 
     @Factory
@@ -383,14 +475,14 @@ class FieldTimeoutSpec extends Specification {
     static class SeveralBeans {
         @Singleton
         @Named("first")
-        GraphQL first() { graphQL() }
+        GraphQL first() { graphQL("onlyFirst") }
 
         @Singleton
         @Named("second")
-        GraphQL second() { graphQL() }
+        GraphQL second() { graphQL("onlySecond") }
 
-        private static GraphQL graphQL() {
-            def registry = new SchemaParser().parse('type Query { ok: String } type Subscription { changes: String }')
+        private static GraphQL graphQL(String own) {
+            def registry = new SchemaParser().parse("type Query { ok: String, $own: String } type Subscription { changes: String }")
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type("Subscription") { it.dataFetcher("changes", { environment -> FieldTimeoutSpec.events } as DataFetcher) }
                     .build()
@@ -406,7 +498,9 @@ class FieldTimeoutSpec extends Specification {
                                              InstrumentationState state) {
             return { environment ->
                 def value = dataFetcher.get(environment)
-                value instanceof CompletionStage ? value.thenApply { it } : value
+                value instanceof CompletionStage
+                        ? value.whenComplete { result, error -> FieldTimeoutSpec.ended.countDown() }
+                        : value
             } as DataFetcher
         }
     }
@@ -418,10 +512,12 @@ class FieldTimeoutSpec extends Specification {
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse('''
                 type Query { ok: String, blocking: String, async: String, mono: String, required: String!, onCallingThread: String,
-                             loaded: String, alsoLoaded: String, items: [Item] }
+                             loaded: String, alsoLoaded: String, items: [Item],
+                             offloadedMono: String, raw: String, stuck: String, gated: Item, opensGate: String,
+                             cached: String, cachedLate: String, alsoCached: String }
                 interface Named { batched: String }
                 interface Other { batched: String }
-                type Item implements Named & Other { name: String, batched: String }
+                type Item implements Named & Other { name: String, batched: String, echo: String }
                 type Subscription { changes: String }
             '''))
         }
@@ -434,6 +530,19 @@ class FieldTimeoutSpec extends Specification {
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
             registry.register("values", DataLoaderFactory.newDataLoader({ List<String> keys -> FieldTimeoutSpec.batch }))
         }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "FieldTimeoutSpec")
+    static class Wiring implements RuntimeWiringConfigurer {
+        @Override
+        void configure(RuntimeWiring.Builder builder) {
+            builder.type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("raw", { environment -> untilCancelled() } as DataFetcher))
+        }
+    }
+
+    private static Mono<String> untilCancelled() {
+        Mono.<String> never().doOnCancel { cancelled.countDown() }
     }
 
     static class Item {
@@ -483,7 +592,49 @@ class FieldTimeoutSpec extends Specification {
         CompletionStage<String> alsoLoaded(DataLoader<String, String> values) { values.load("key") }
 
         @Query
-        Mono<String> mono() { Mono.<String> never().doOnCancel { FieldTimeoutSpec.cancelled.countDown() } }
+        Mono<String> mono() { untilCancelled() }
+
+        @Query
+        @ExecuteOn("io")
+        Mono<String> offloadedMono() { untilCancelled() }
+
+        @Query
+        Mono<String> stuck() {
+            FieldTimeoutSpec.started.countDown()
+            Mono.<String> never().doOnCancel {
+                FieldTimeoutSpec.cancelled.countDown()
+                FieldTimeoutSpec.release.await()
+            }
+        }
+
+        @Query
+        @ExecuteOn("io")
+        CompletionStage<String> cached() { FieldTimeoutSpec.pending }
+
+        @Query
+        @ExecuteOn("io")
+        CompletionStage<String> cachedLate() {
+            block()
+            FieldTimeoutSpec.pending
+        }
+
+        @Query
+        @ExecuteOn("io")
+        CompletionStage<String> alsoCached() { FieldTimeoutSpec.pending }
+
+        @Query
+        CompletionStage<Item> gated() { FieldTimeoutSpec.gate }
+
+        @Query
+        CompletionStage<String> opensGate() {
+            FieldTimeoutSpec.gate.complete(new Item())
+            new CompletableFuture<String>()
+        }
+
+        @Field
+        Mono<String> echo(@Source Item item) {
+            Mono.fromFuture(FieldTimeoutSpec.pending, true).doOnCancel { FieldTimeoutSpec.cancelled.countDown() }
+        }
 
         @Query
         @NonBlocking

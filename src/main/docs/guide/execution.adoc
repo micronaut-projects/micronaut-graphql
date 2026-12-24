@@ -177,8 +177,10 @@ graphql:
 
 Only a pending value can be timed out, such as that of a `CompletionStage`, a reactive type, a <<data-loaders, data loader>>, or a resolver method on the `blocking` executor. Time counts from the fetch of the field, and includes the wait in the executor's queue and for the data loader to be dispatched. When a field times out:
 
-* what was made for that field alone is cancelled: a resolver method on the `blocking` executor is interrupted, which stops it only in an interruptible call, the subscription to a reactive type such as a `Mono` is cancelled, and so is a suspend method or a `Deferred`. As when an operation is cancelled, return a copy of a `Deferred` that is shared;
-* any other value, such as a `CompletableFuture` of your own or the value of a data loader or a `@Batched` resolver, is left to complete, since others may share it.
+* what was made for that field alone is cancelled: a resolver method on the `blocking` executor is interrupted, which stops it only in an interruptible call, the subscription to a reactive type such as a `Mono` is cancelled, and so is a suspend method;
+* any other value, such as a `CompletableFuture` or a `Deferred` that your method returns, on an executor or not, or the value of a data loader or a `@Batched` resolver, is left to complete, since others may share it.
+
+The field is answered without waiting for the cancellation, which can run code of your own, such as a `doOnCancel` callback.
 
 A resolver that returns its value on the calling thread, such as a `@NonBlocking` method, *cannot* be timed, and simple property fields are not. Nor is a raw `Publisher` that a `DataFetcher` of your own returns, when you call the `GraphQL` bean yourself; api:graphql.GraphQLExecutor[] turns it into a timed value. Use `graphql.execution.timeout` to bound the whole operation.
 

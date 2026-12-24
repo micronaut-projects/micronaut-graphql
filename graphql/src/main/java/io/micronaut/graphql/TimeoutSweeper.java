@@ -350,12 +350,15 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param timeout the timeout
      * @param expire  ends the value, given {@link GraphQLErrorType#TIMEOUT}, or
      *                {@link GraphQLErrorType#UNAVAILABLE} when the sweeper closes first
+     * @param stop    stops what still works on the value, on the stopper, so that ending the value
+     *                does not wait for it, or once the value is ended if the stopper cannot run it
      * @return the entry of the value
      */
-    Entry watch(CompletableFuture<?> value, Duration timeout, Consumer<GraphQLErrorType> expire) {
+    Entry watch(CompletableFuture<?> value, Duration timeout, Consumer<GraphQLErrorType> expire, Runnable stop) {
         long needed = tick(nanos(timeout));
         Entry entry = new Entry(deadlineNanos(timeout), needed, timeout, value, null);
         entry.expire = expire;
+        entry.stop = stop;
         return add(entry, needed);
     }
 
@@ -728,8 +731,7 @@ final class TimeoutSweeper implements AutoCloseable {
         }
         Consumer<GraphQLErrorType> expire = entry.expire;
         if (expire != null) {
-            entry.done();
-            return () -> expire.accept(GraphQLErrorType.UNAVAILABLE);
+            return expiry(entry, expire, GraphQLErrorType.UNAVAILABLE);
         }
         CompletableFuture<ExecutionResult> future = entry.operation();
         ExecutionInput input = entry.input;
@@ -743,17 +745,41 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     /**
-     * Has the stopper stop an operation that the sweeper ends, if it has what stops it.
+     * Lets go of a pending value that the sweeper claimed, and has the stopper stop what works on it.
+     *
+     * @return what ends the value, and then stops what works on it if the stopper could not
      */
-    private void stopOperation(@Nullable Runnable stop) {
+    private Runnable expiry(Entry entry, Consumer<GraphQLErrorType> expire, GraphQLErrorType type) {
+        Runnable stop = entry.stop;
+        entry.done();
+        if (stop == null || stopOperation(stop)) {
+            return () -> expire.accept(type);
+        }
+        return () -> {
+            try {
+                expire.accept(type);
+            } finally {
+                stop.run();
+            }
+        };
+    }
+
+    /**
+     * Has the stopper stop an operation that the sweeper ends, if it has what stops it.
+     *
+     * @return whether the stopper took it
+     */
+    private boolean stopOperation(@Nullable Runnable stop) {
         if (stop == null) {
-            return;
+            return false;
         }
         try {
             stopper.execute(stop);
+            return true;
         } catch (RuntimeException | Error e) {
             // such as a thread that could not be created: the completion stops it too
             LOG.warn("An operation that the sweeper ended could not be stopped on a thread of its own", e);
+            return false;
         }
     }
 
@@ -791,8 +817,7 @@ final class TimeoutSweeper implements AutoCloseable {
         GraphQLErrorType type = outcome == Entry.SHUT_DOWN ? GraphQLErrorType.UNAVAILABLE : GraphQLErrorType.TIMEOUT;
         Consumer<GraphQLErrorType> expire = entry.expire;
         if (expire != null) {
-            entry.done();
-            complete(() -> expire.accept(type));
+            complete(expiry(entry, expire, type));
             return;
         }
         // only the claim's owner reads the result and the input, which only the completion of

@@ -125,8 +125,8 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
             return dataFetcher;
         }
         return environment -> {
-            FieldFetch fetch = new FieldFetch();
-            Object value = fetch.call(dataFetcher, environment);
+            FieldFetch fetch = new FieldFetch(environment);
+            Object value = fetch.call(dataFetcher);
             return value instanceof CompletionStage<?> stage
                     ? timed(stage, fetch, type + "." + field, timeout, environment)
                     : value;
@@ -144,16 +144,10 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
             RuntimeException failure = reason == GraphQLErrorType.TIMEOUT
                     ? new GraphQLFieldTimeoutException(coordinate, timeout)
                     : new Stopped(coordinate);
-            try {
-                OperationPropagatedContext.of(environment.getGraphQlContext()).propagate(() -> {
-                    fetch.cancel();
-                    result.completeExceptionally(failure);
-                });
-            } finally {
-                // does nothing, unless cancelling or restoring the context failed
-                result.completeExceptionally(failure);
-            }
-        });
+            ContextCleanup.run(OperationPropagatedContext.of(environment.getGraphQlContext()),
+                    () -> result.completeExceptionally(failure));
+            // on a thread of its own: cancelling runs code of the application, which may block
+        }, () -> ContextCleanup.run(OperationPropagatedContext.of(environment.getGraphQlContext()), fetch::cancel));
         source.whenComplete((value, error) -> {
             // once the sweeper claims the field, what its value then ends with, such as the
             // cancellation of a resolver, is dropped
