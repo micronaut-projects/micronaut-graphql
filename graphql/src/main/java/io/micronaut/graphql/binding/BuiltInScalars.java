@@ -52,7 +52,7 @@ import java.util.function.Function;
  * not cover, among them {@link GraphQLUploadScalar#UPLOAD} for the files of multipart requests.
  * Each is wired when the schema declares a scalar of its name, unless a
  * {@link RuntimeWiringConfigurer} wires its own. Numbers are written as JSON numbers, and dates
- * and times as ISO-8601 strings.
+ * and times as ISO-8601 strings, with the seconds also when they are zero, as RFC 3339 asks.
  *
  * @since 6.0.0
  */
@@ -66,13 +66,14 @@ final class BuiltInScalars {
             "Long", number("Long", "A 64-bit integer", BuiltInScalars::toLong, false),
             "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger, false),
             "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal, true),
-            "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse, LocalDate.class),
+            "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", DateTimeFormatter.ISO_LOCAL_DATE, LocalDate::parse,
+                    LocalDate.class),
             "Time", temporal("Time", "An ISO-8601 time, with an offset, such as 10:15:30Z, or without one, such as 10:15:30",
-                    text -> DateTimeFormatter.ISO_TIME.parseBest(text, OffsetTime::from, LocalTime::from), LocalTime.class, OffsetTime.class),
+                    DateTimeFormatter.ISO_TIME, text -> DateTimeFormatter.ISO_TIME.parseBest(text, OffsetTime::from, LocalTime::from), LocalTime.class, OffsetTime.class),
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
-                    LocalDateTime::parse, LocalDateTime.class),
+                    DateTimeFormatter.ISO_LOCAL_DATE_TIME, LocalDateTime::parse, LocalDateTime.class),
             "DateTime", temporal("DateTime", "An ISO-8601 date and time with an offset, such as 2026-12-11T10:15:30Z",
-                    OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class),
+                    DateTimeFormatter.ISO_OFFSET_DATE_TIME, OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class),
             GraphQLUploadScalar.NAME, GraphQLUploadScalar.UPLOAD);
 
     /**
@@ -100,12 +101,12 @@ final class BuiltInScalars {
                 .build();
     }
 
-    private static GraphQLScalarType temporal(String name, String description, Function<String, TemporalAccessor> parse,
-                                              Class<?>... types) {
+    private static GraphQLScalarType temporal(String name, String description, DateTimeFormatter format,
+                                              Function<String, TemporalAccessor> parse, Class<?>... types) {
         return GraphQLScalarType.newScalar()
                 .name(name)
                 .description(description)
-                .coercing(new TemporalCoercing(name, parse, types))
+                .coercing(new TemporalCoercing(name, format, parse, types))
                 .build();
     }
 
@@ -253,11 +254,13 @@ final class BuiltInScalars {
     private static final class TemporalCoercing implements Coercing<Object, String> {
 
         private final String name;
+        private final DateTimeFormatter format;
         private final Function<String, TemporalAccessor> parser;
         private final Class<?>[] types;
 
-        private TemporalCoercing(String name, Function<String, TemporalAccessor> parser, Class<?>[] types) {
+        private TemporalCoercing(String name, DateTimeFormatter format, Function<String, TemporalAccessor> parser, Class<?>[] types) {
             this.name = name;
+            this.format = format;
             this.parser = parser;
             this.types = types;
         }
@@ -265,11 +268,12 @@ final class BuiltInScalars {
         @Override
         public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             if (isTemporal(dataFetcherResult)) {
-                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
-                return value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime().toString() : value.toString();
+                TemporalAccessor value = dataFetcherResult instanceof Instant instant
+                        ? instant.atOffset(ZoneOffset.UTC) : (TemporalAccessor) dataFetcherResult;
+                return format.format(value);
             }
             if (dataFetcherResult instanceof String string) {
-                return parse(string, CoercingSerializeException::new).toString();
+                return format.format(parse(string, CoercingSerializeException::new));
             }
             throw new CoercingSerializeException(expected(name, dataFetcherResult));
         }

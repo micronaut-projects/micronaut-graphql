@@ -129,7 +129,7 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         query('{ count(count: 9007199254740993) total(total: -5) maybe counts(counts: [1, 2]) }', api) ==
                 [count: 9007199254740993G, total: -5G, maybe: 7G, counts: [1G, 2G]]
         query('{ at(at: "2020-01-12T10:00:00") offset(offset: "2020-01-12T10:00:00Z") }', api) ==
-                [at: "2020-01-12T10:00", offset: "2020-01-12T10:00Z"]
+                [at: "2020-01-12T10:00:00", offset: "2020-01-12T10:00:00Z"]
         query('{ event(event: {id: "3", count: 4, total: 5, at: "2019-10-23T11:46:34.263", counts: [6], times: ["2019-10-23T11:46:34"]}) { id count total at counts times } }', api) ==
                 [event: [id: "3", count: 4G, total: 5G, at: "2019-10-23T11:46:34.263", counts: [6G], times: ["2019-10-23T11:46:34"]]]
 
@@ -251,7 +251,7 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         !Files.exists(api.resolve(MicroProfileScalarsConfigurer.RESOURCE))
 
         expect:
-        query('{ count(count: 9007199254740993) at(at: "2020-01-12T10:00:00") }', api) == [count: 9007199254740993L, at: "2020-01-12T10:00"]
+        query('{ count(count: 9007199254740993) at(at: "2020-01-12T10:00:00") }', api) == [count: 9007199254740993L, at: "2020-01-12T10:00:00"]
 
         and: "the DateTime scalar still takes an offset only"
         execute('{ offset(offset: "2020-01-12T10:00:00") }', api).errors*.message ==
@@ -309,7 +309,7 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         where:
         value                                 | data                       | errors
         "2020-01-12T10:00:30"                 | [at: "2020-01-12T10:00:30"] | []
-        LocalDateTime.parse("2020-01-12T10:00") | [at: "2020-01-12T10:00"]    | []
+        LocalDateTime.parse("2020-01-12T10:00") | [at: "2020-01-12T10:00:00"]    | []
         5                                     | null                       | ["Variable 'at' has an invalid value: Expected a DateTime string but was Integer 5"]
         "Today"                               | null                       | ["Variable 'at' has an invalid value: Expected an ISO-8601 DateTime but was Today"]
     }
@@ -400,9 +400,9 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         AstPrinter.printAst(input.inputValueDefinitions.find { it.name == "end" }.defaultValue) == '"18:00+01:00"'
 
         expect:
-        query('{ at local(local: "10:15:30") }', api) == [at: "09:00Z", local: "10:15:30"]
+        query('{ at local(local: "10:15:30") }', api) == [at: "09:00:00Z", local: "10:15:30"]
         query('{ at(at: "10:15:30+02:00") patrol(patrol: {start: "08:00Z", breaks: ["12:00Z"]}) { start end breaks } }', api) ==
-                [at: "10:15:30+02:00", patrol: [start: "08:00Z", end: "18:00+01:00", breaks: ["12:00Z"]]]
+                [at: "10:15:30+02:00", patrol: [start: "08:00:00Z", end: "18:00:00+01:00", breaks: ["12:00:00Z"]]]
 
         and: "a value without the offset, or with one that is not kept, is an error of its argument"
         execute('{ at(at: "10:15:30") }', api).errors*.message == ["Exception while fetching data (/at) : Invalid value for at: expected OffsetTime"]

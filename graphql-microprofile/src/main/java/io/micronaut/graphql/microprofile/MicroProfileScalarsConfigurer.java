@@ -36,7 +36,9 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.TemporalAccessor;
 import java.util.Locale;
 import java.util.function.Function;
 
@@ -74,11 +76,16 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
             @Override
             public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
                 return switch (dataFetcherResult) {
-                    case OffsetDateTime dateTime -> dateTime.toString();
-                    case ZonedDateTime dateTime -> dateTime.toOffsetDateTime().toString();
-                    case Instant instant -> instant.atOffset(ZoneOffset.UTC).toString();
-                    case LocalDateTime dateTime -> dateTime.toString();
-                    case String text -> parse(text, CoercingSerializeException::new).toString();
+                    case OffsetDateTime dateTime -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(dateTime);
+                    case ZonedDateTime dateTime -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(dateTime);
+                    case Instant instant -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(instant.atOffset(ZoneOffset.UTC));
+                    case LocalDateTime dateTime -> DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(dateTime);
+                    case String text -> {
+                        TemporalAccessor parsed = parse(text, CoercingSerializeException::new);
+                        yield parsed instanceof OffsetDateTime
+                            ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(parsed)
+                            : DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(parsed);
+                    }
                     default -> throw new CoercingSerializeException("Expected a DateTime but was " + describe(dataFetcherResult));
                 };
             }
@@ -127,7 +134,7 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
      * @return the date and time with an offset, or else without one, as MicroProfile GraphQL maps
      * both to {@code DateTime}
      */
-    private static Object parse(String value, Function<String, RuntimeException> error) {
+    private static TemporalAccessor parse(String value, Function<String, RuntimeException> error) {
         try {
             return OffsetDateTime.parse(value);
         } catch (DateTimeParseException withoutOffset) {

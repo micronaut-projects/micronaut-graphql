@@ -33,6 +33,7 @@ import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.OffsetTime
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 
 class BuiltInScalarsSpec extends Specification {
 
@@ -97,6 +98,16 @@ class BuiltInScalarsSpec extends Specification {
         'LocalDateTime' | LocalDateTime.of(2026, 12, 11, 10, 15, 30)             | '2026-12-11T10:15:30'
         'DateTime'      | OffsetDateTime.of(2026, 12, 11, 10, 15, 30, 0, ZoneOffset.UTC) | '2026-12-11T10:15:30Z'
         'DateTime'      | Instant.parse('2026-12-11T10:15:30Z')                  | '2026-12-11T10:15:30Z'
+        'DateTime'      | Instant.parse('2026-12-11T10:15:00Z')                  | '2026-12-11T10:15:00Z'
+        'DateTime'      | OffsetDateTime.parse('2026-12-11T00:00+01:00')         | '2026-12-11T00:00:00+01:00'
+        'DateTime'      | ZonedDateTime.parse('2026-12-11T10:15+01:00[Europe/Paris]') | '2026-12-11T10:15:00+01:00'
+        'DateTime'      | Instant.parse('2026-12-11T10:15:00.500Z')              | '2026-12-11T10:15:00.5Z'
+        'DateTime'      | '2026-12-11T10:15Z'                                    | '2026-12-11T10:15:00Z'
+        'LocalDateTime' | LocalDateTime.of(2026, 12, 11, 10, 15)                 | '2026-12-11T10:15:00'
+        'LocalDateTime' | '2026-12-11T10:15'                                     | '2026-12-11T10:15:00'
+        'Time'          | LocalTime.of(10, 15)                                   | '10:15:00'
+        'Time'          | OffsetTime.parse('10:15Z')                             | '10:15:00Z'
+        'Time'          | '10:15'                                                | '10:15:00'
         'DateTime'      | OffsetDateTime.parse('2026-12-11T10:15:30+01:00').toZonedDateTime() | '2026-12-11T10:15:30+01:00'
         'Date'          | '2026-12-11'                                           | '2026-12-11'
     }
@@ -280,6 +291,6 @@ class BuiltInScalarsSpec extends Specification {
         'BigInteger' | '7'                         | new IntValue(7G)
         'BigDecimal' | 7                           | new FloatValue(new BigDecimal('7'))
         'Date'       | LocalDate.of(2026, 12, 11)  | new StringValue('2026-12-11')
-        'DateTime'   | Instant.EPOCH               | new StringValue('1970-01-01T00:00Z')
+        'DateTime'   | Instant.EPOCH               | new StringValue('1970-01-01T00:00:00Z')
     }
 }
