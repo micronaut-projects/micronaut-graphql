@@ -71,7 +71,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
 
     @Override
     public InstrumentationContext<ExecutionResult> beginExecuteOperation(InstrumentationExecuteOperationParameters parameters,
-                                                                         InstrumentationState state) {
+                                                                         @Nullable InstrumentationState state) {
         GraphQLProtectionMeasurement measurement = measure(parameters.getExecutionContext());
         for (GraphQLProtectionListener listener : listeners) {
             report(listener, measurement);

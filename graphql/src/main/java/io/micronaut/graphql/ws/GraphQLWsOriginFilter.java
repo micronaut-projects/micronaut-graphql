@@ -99,6 +99,7 @@ final class GraphQLWsOriginFilter implements Ordered {
      * @return {@code 403 Forbidden} if the request is refused, otherwise {@code null}
      */
     @RequestFilter
+    @SuppressWarnings("java:S1452") // a filter's response has any body
     @Nullable HttpResponse<?> checkOrigin(HttpRequest<?> request) {
         if (anyOrigin || !"websocket".equalsIgnoreCase(request.getHeaders().get(HttpHeaders.UPGRADE))) {
             return null;
@@ -134,7 +135,7 @@ final class GraphQLWsOriginFilter implements Ordered {
         }
         String forwardedProto = request.getHeaders().get(X_FORWARDED_PROTO);
         if (forwardedProto != null) {
-            return firstValue(forwardedProto).equalsIgnoreCase("https") || firstValue(forwardedProto).equalsIgnoreCase("wss");
+            return isSecureScheme(firstValue(forwardedProto));
         }
         String forwarded = request.getHeaders().get(HttpHeaders.FORWARDED);
         if (forwarded != null) {
@@ -142,11 +143,15 @@ final class GraphQLWsOriginFilter implements Ordered {
                 int equals = pair.indexOf('=');
                 if (equals > 0 && pair.substring(0, equals).trim().equalsIgnoreCase("proto")) {
                     String proto = pair.substring(equals + 1).trim().replace("\"", "");
-                    return proto.equalsIgnoreCase("https") || proto.equalsIgnoreCase("wss");
+                    return isSecureScheme(proto);
                 }
             }
         }
         return false;
+    }
+
+    private static boolean isSecureScheme(String scheme) {
+        return "https".equalsIgnoreCase(scheme) || "wss".equalsIgnoreCase(scheme);
     }
 
     private static String firstValue(String header) {
