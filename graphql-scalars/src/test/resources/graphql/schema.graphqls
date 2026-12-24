@@ -1,0 +1,55 @@
+scalar Instant
+scalar LocalDate
+scalar LocalTime
+scalar OffsetTime
+scalar OffsetDateTime
+scalar ZonedDateTime
+scalar YearMonth
+scalar Year
+scalar Duration
+scalar Period
+scalar Url
+scalar UUID
+scalar Locale
+scalar Currency
+scalar PositiveInt
+scalar NegativeInt
+scalar NonPositiveInt
+scalar NonNegativeInt
+scalar PositiveFloat
+scalar NegativeFloat
+scalar NonPositiveFloat
+scalar NonNegativeFloat
+scalar JSON
+
+type Query {
+    instant(value: Instant!): Instant!
+    localDate(value: LocalDate!): LocalDate!
+    localTime(value: LocalTime!): LocalTime!
+    offsetTime(value: OffsetTime!): OffsetTime!
+    offsetDateTime(value: OffsetDateTime!): OffsetDateTime!
+    zonedDateTime(value: ZonedDateTime!): ZonedDateTime!
+    yearMonth(value: YearMonth!): YearMonth!
+    year(value: Year!): Year!
+    duration(value: Duration!): Duration!
+    period(value: Period!): Period!
+    url(value: Url!): Url!
+    uuid(value: UUID!): UUID!
+    currency(value: Currency!): Currency!
+    positiveInt(value: PositiveInt!): PositiveInt!
+    negativeInt(value: NegativeInt!): NegativeInt!
+    nonPositiveInt(value: NonPositiveInt!): NonPositiveInt!
+    nonNegativeInt(value: NonNegativeInt!): NonNegativeInt!
+    positiveFloat(value: PositiveFloat!): PositiveFloat!
+    negativeFloat(value: NegativeFloat!): NegativeFloat!
+    nonPositiveFloat(value: NonPositiveFloat!): NonPositiveFloat!
+    nonNegativeFloat(value: NonNegativeFloat!): NonNegativeFloat!
+    locale(value: Locale!): Locale!
+    "a JSON value of any shape, as a resolver receives it in an Object parameter"
+    json(value: JSON): JSON
+    "the class of what a resolver receives in an Object parameter"
+    jsonClass(value: JSON!): String!
+    jsonObject(value: JSON!): JSON!
+    "an Instant for a field of the scalar that an alias renames DateTime to"
+    stamp: OffsetDateTime!
+}

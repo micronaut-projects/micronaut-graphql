@@ -37,13 +37,20 @@ import java.util.TreeMap;
  * Discovers compile-time scalar mappings from {@link GraphQLScalars}-annotated descriptors on the
  * compile classpath and {@value #RESOURCE_PATH} descriptors on the processor classpath.
  *
- * <p>Mappings from {@link GraphQLScalars} are loaded first (sorted by class name), followed by
+ * <p>Mappings from {@link GraphQLScalars} are loaded first (that of {@code micronaut-graphql-scalars},
+ * then the others sorted by class name), followed by
  * {@value #RESOURCE_PATH} entries (sorted by URL), so resource descriptors override compile-time
  * class descriptors.</p>
  */
 final class ScalarDescriptors {
 
     static final String RESOURCE_PATH = "META-INF/micronaut/graphql/scalars.properties";
+
+    /**
+     * The descriptor of the {@code micronaut-graphql-scalars} module, which gives way to every
+     * other one, so that adding the module renames no scalar.
+     */
+    private static final String EXTENDED_SCALARS_DESCRIPTOR = "io.micronaut.graphql.scalars.ExtendedScalarsDescriptor";
 
     private ScalarDescriptors() {
     }
@@ -72,7 +79,8 @@ final class ScalarDescriptors {
     static void loadAnnotations(VisitorContext context, Map<String, String> target) {
         List<ClassElement> descriptors = new ArrayList<>(
                 List.of(context.getClassElements(GraphQLScalars.PACKAGE, GraphQLScalars.class.getName())));
-        descriptors.sort(Comparator.comparing(ClassElement::getName));
+        descriptors.sort(Comparator.comparing((ClassElement descriptor) -> !descriptor.getName().equals(EXTENDED_SCALARS_DESCRIPTOR))
+                .thenComparing(ClassElement::getName));
         for (ClassElement descriptor : descriptors) {
             String[] entries = descriptor.stringValues(GraphQLScalars.class);
             for (int i = 0; i < entries.length; i++) {

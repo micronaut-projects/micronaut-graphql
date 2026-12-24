@@ -174,6 +174,43 @@ Language notes:
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables, wildcards without an upper bound such as `?` or `? super Book`), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
 
+[[extended-scalars]]
+== Extended scalars
+
+The `micronaut-graphql-scalars` module provides scalars beyond the built-in ones, so that an application need not write a `GraphQLScalarProvider` for them:
+
+dependency:micronaut-graphql-scalars[groupId="io.micronaut.graphql"]
+
+A scalar is wired when the schema declares a scalar of its name, as in `scalar YearMonth`:
+
+[cols="2,3"]
+|===
+| Scalars | Values
+
+| `Instant`, `LocalDate`, `LocalTime`, `OffsetTime`, `OffsetDateTime`, `ZonedDateTime`, `YearMonth`, `Year`, `Duration`, `Period`
+| The `java.time` type of the same name, as an ISO-8601 string
+
+| `JSON`
+| Any JSON value. An argument or input field of an `Object` or `Map<String, Object>` type receives it as maps, lists, strings, numbers and booleans. Only a schema-first module can use an `Object` type
+
+| `Url`, `UUID`, `Locale`, `Currency`
+| `java.net.URL`, `java.util.UUID`, `java.util.Locale`, `java.util.Currency`
+
+| `PositiveInt`, `NegativeInt`, `NonPositiveInt`, `NonNegativeInt`, `PositiveFloat`, `NegativeFloat`, `NonPositiveFloat`, `NonNegativeFloat`
+| An `Int` or a `Float` of that sign
+|===
+
+A `GraphQLScalarProvider` or `RuntimeWiringConfigurer` of the application that supplies a scalar of one of these names replaces the one of the module. A built-in scalar that `graphql.schema.scalars.aliases` renames to one of these names stays the built-in scalar.
+
+A generated schema uses `Url`, `Duration`, `Period`, `Year`, `YearMonth`, `Currency` and `Locale` for the Java types of those scalars, which no built-in scalar covers. A `Locale` parameter of a resolver method is still the locale of the request, not an argument. Adding the module renames no scalar: `LocalDate` stays `Date`, `Instant` stays `DateTime` and `UUID` stays `ID`. To give the `java.time` types the names of the module instead, set the option of the annotation processor:
+
+[source]
+----
+-Amicronaut.graphql.schema.scalars=java.time.Instant=Instant,java.time.LocalDate=LocalDate,java.time.LocalTime=LocalTime,java.time.OffsetTime=OffsetTime,java.time.OffsetDateTime=OffsetDateTime,java.time.ZonedDateTime=ZonedDateTime
+----
+
+This changes the schema that clients see. An input field of one of these scalars cannot have a `@Bindable` default value, as for any custom scalar. The `graphql-generator` needs the Java types of these scalars in its own configuration.
+
 == Names, descriptions, defaults, and directives
 
 * api:graphql.annotation.GraphQLName[] renames a type, field, argument, or enum value (renamed enum values are mapped bidirectionally at runtime in both code-first and schema-first modes). Use `input = ...` on classes or properties to give the input type or input field a separate name.

@@ -1,0 +1,161 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.scalars
+
+import graphql.GraphQL
+import io.micronaut.context.ApplicationContext
+import io.micronaut.graphql.GraphQLExecutor
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.json.JsonMapper
+import spock.lang.AutoCleanup
+import spock.lang.Shared
+import spock.lang.Specification
+
+/**
+ * A schema-first application whose SDL declares every scalar of the module.
+ */
+class ExtendedScalarsSpec extends Specification {
+
+    @Shared
+    @AutoCleanup
+    ApplicationContext context = ApplicationContext.run(["spec.name": "ExtendedScalarsSpec"])
+
+    void "#scalar takes a variable and a literal, and writes the value back"() {
+        given:
+        String literal = written instanceof String ? "\"$written\"" : written.toString()
+
+        when:
+        def variable = execute(context, "query(\$value: $scalar!) { $field(value: \$value) }", [value: written])
+        def inline = execute(context, "{ $field(value: $literal) }")
+
+        then:
+        variable.errors == []
+        inline.errors == []
+        variable.data == [(field): written]
+        inline.data == [(field): written]
+
+        where:
+        scalar             | written
+        "Instant"          | "2026-12-11T10:15:30.123456789Z"
+        "LocalDate"        | "2026-12-11"
+        "LocalTime"        | "10:15:00"
+        "OffsetTime"       | "10:15:00+01:00"
+        "OffsetDateTime"   | "2026-12-11T10:15:00.123456+01:00"
+        "ZonedDateTime"    | "2026-12-11T10:15:00+01:00[Europe/Paris]"
+        "YearMonth"        | "2026-12"
+        "Year"             | "0999"
+        "Duration"         | "PT1H30M"
+        "Period"           | "P1Y2M3D"
+        "Url"              | "https://micronaut.io/docs"
+        "UUID"             | "3f2b8c1e-9d4a-4e57-8a31-6c0f5b7d2e90"
+        "Locale"           | "de-DE"
+        "Currency"         | "EUR"
+        "PositiveInt"      | 1
+        "NegativeInt"      | -1
+        "NonPositiveInt"   | 0
+        "NonNegativeInt"   | 0
+        "PositiveFloat"    | 1.5d
+        "NegativeFloat"    | -1.5d
+        "NonPositiveFloat" | 0.0d
+        "NonNegativeFloat" | 0.0d
+        // UUID is the one name that does not start with a single capital
+        field = scalar == "UUID" ? "uuid" : scalar.uncapitalize()
+    }
+
+    void "#scalar rejects #input"() {
+        when:
+        def result = execute(context, "query(\$value: $scalar!) { $field(value: \$value) }", [value: input])
+
+        then:
+        result.errors.size() == 1
+        result.errors[0].message.contains("value")
+
+        where:
+        scalar        | field         | input
+        "LocalDate"   | "localDate"   | "tomorrow"
+        "Instant"     | "instant"     | 1
+        "PositiveInt" | "positiveInt" | 0
+    }
+
+    void "a JSON argument reaches an Object parameter as #javaClass"() {
+        when:
+        def variable = execute(context, 'query($value: JSON!) { json(value: $value) jsonClass(value: $value) }', [value: value])
+        def inline = execute(context, "{ json(value: $literal) jsonClass(value: $literal) }")
+
+        then:
+        variable.errors == []
+        inline.errors == []
+        variable.data.json == value
+        variable.data.jsonClass == javaClass
+        inline.data.jsonClass == inlineClass
+        inline.data.json == value
+
+        where:
+        value                    | literal                  | javaClass | inlineClass
+        [a: [1, "two"], b: true] | '{a: [1, "two"], b: true}' | "map"     | "map"
+        "text"                   | '"text"'                 | "String"  | "String"
+        7                        | "7"                      | "Integer" | "BigInteger"
+    }
+
+    void "a JSON object reaches a Map parameter"() {
+        when:
+        def result = execute(context, 'query($value: JSON!) { jsonObject(value: $value) }', [value: [a: [b: "c"]]])
+
+        then:
+        result.errors == []
+        result.data == [jsonObject: [a: [b: "c"]]]
+    }
+
+    void "a provider of the application wins over the module's"() {
+        given:
+        ApplicationContext app = ApplicationContext.run(["spec.name": "ExtendedScalarsSpec", "spec.user-url": "true"])
+
+        expect:
+        app.getBean(GraphQL).graphQLSchema.getType("Url").description == "the application's Url"
+        app.getBean(GraphQL).graphQLSchema.getType("UUID").description != null
+
+        cleanup:
+        app.close()
+    }
+
+    void "a built-in scalar that an alias gives the name of one of the module stays that scalar"() {
+        given:
+        ApplicationContext app = ApplicationContext.run([
+                "spec.name"                            : "ExtendedScalarsSpec",
+                "graphql.schema.scalars.aliases.DateTime": "OffsetDateTime"
+        ])
+
+        when: "a field of it is given an Instant, which DateTime writes and OffsetDateTime of the module does not"
+        def result = execute(app, "{ stamp }")
+
+        then:
+        result.errors == []
+        result.data == [stamp: "2026-12-11T10:15:30Z"]
+
+        cleanup:
+        app.close()
+    }
+
+    private static Map execute(ApplicationContext context, String query, Map<String, Object> variables = [:]) {
+        def result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder(query).variables(variables).build())
+                .toCompletableFuture()
+                .join()
+        // as a client receives it
+        JsonMapper mapper = context.getBean(JsonMapper)
+        [errors: result.errors, data: result.data == null ? null : mapper.readValue(mapper.writeValueAsBytes(result.data), Map)]
+    }
+}
