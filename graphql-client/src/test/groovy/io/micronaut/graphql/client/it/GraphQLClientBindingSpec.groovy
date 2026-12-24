@@ -67,6 +67,11 @@ class GraphQLClientBindingSpec extends Specification {
         thrown(ReadTimeoutException)
     }
 
+    void "a filter bound to a client applies to its subscriptions over server-sent events"() {
+        expect:
+        context.getBean(BoundSseClient).seen().collectList().block(Duration.ofSeconds(10)) == ["first"]
+    }
+
     void "a filter bound to one method keeps the subscriptions of a client on one connection"() {
         given:
         SharedSocketClient client = context.getBean(SharedSocketClient)

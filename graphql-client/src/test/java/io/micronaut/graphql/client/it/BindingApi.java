@@ -17,10 +17,14 @@ package io.micronaut.graphql.client.it;
 
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
+import io.micronaut.http.sse.Event;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.Map;
 
@@ -34,6 +38,11 @@ class BindingApi {
     @Post("/graphql")
     Map<String, Object> seen(HttpRequest<?> request) {
         return Map.of("data", Map.of("seen", String.join(",", request.getHeaders().getAll("X-Binding").stream().sorted().toList())));
+    }
+
+    @Post(value = "/sse", produces = MediaType.TEXT_EVENT_STREAM)
+    Publisher<Event<Map<String, Object>>> events(HttpRequest<?> request) {
+        return Flux.just(Event.of(seen(request)).name("next"), Event.of(Map.<String, Object>of()).name("complete"));
     }
 
     @ExecuteOn(TaskExecutors.BLOCKING)
