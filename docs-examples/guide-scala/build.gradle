@@ -3,8 +3,8 @@ plugins {
 }
 
 dependencies {
-    testCompileOnly(projects.micronautGraphqlProcessor)
-    testCompileOnly(mnSerde.micronaut.serde.processor)
+    testScalaAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testScalaAnnotationProcessor(mnSerde.micronaut.serde.processor)
 
     implementation(mnSerde.micronaut.serde.jackson)
 

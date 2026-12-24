@@ -1,38 +1,16 @@
 plugins {
     id 'micronaut-graphql.docs-examples-conventions'
-    id 'scala'
+    id 'io.micronaut.build.internal.scala'
 }
 
 def catalog = extensions.getByType(VersionCatalogsExtension).named('libs')
-def scalaVersion = catalog.findVersion('scala').get().requiredVersion
-def micronautScalaVersion = catalog.findVersion('micronaut-scala').get().requiredVersion
 
 micronaut {
     version.set(catalog.findVersion('micronaut-platform').get().requiredVersion)
     testRuntime 'junit5'
 }
 
-dependencies {
-    // The compiler plugin does the work of the annotation processor. It is published once per full Scala version.
-    scalaCompilerPlugins "io.micronaut.scala:micronaut-inject-scala_${scalaVersion}:${micronautScalaVersion}"
-
-    implementation catalog.findLibrary('scala3-library').get()
-    testRuntimeOnly catalog.findLibrary('micronaut-runtime-scala').get()
-}
-
-// The compiler plugin runs processors from the compile classpath, so they need their runtime dependencies there, and
-// jars rather than classes directories, because they are found through META-INF/services
-configurations.named('testCompileClasspath') {
-    attributes {
-        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
-        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
-    }
-}
-
 tasks.withType(ScalaCompile).configureEach {
-    // Without this Gradle asks for Java 8 bytecode, which Scala 3.9 rejects
-    scalaCompileOptions.additionalParameters.add('-release:25')
-    scalaCompileOptions.forkOptions.jvmArgs.add('--add-modules=java.compiler')
     // The GraphQL processor needs all the @GraphQLApi classes at once, and Scala recompiles only those that changed
     doFirst { it.destinationDirectory.get().asFile.deleteDir() }
 }
