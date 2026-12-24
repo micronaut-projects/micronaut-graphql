@@ -118,7 +118,7 @@ public abstract class AbstractGraphQLTask extends DefaultTask {
             });
     }
 
-    static Path path(FileSystemLocation location) {
+    private static Path path(FileSystemLocation location) {
         return location.getAsFile().toPath().toAbsolutePath().normalize();
     }
 }

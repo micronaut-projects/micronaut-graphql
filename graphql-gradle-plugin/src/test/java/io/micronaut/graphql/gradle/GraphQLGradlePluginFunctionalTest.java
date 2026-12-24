@@ -526,6 +526,25 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void rejectsAnOutputDirectoryThatOverlapsTheSourcesThroughASymbolicLink() throws IOException {
+        write("sources/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("sources/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        Files.createDirectories(projectDir.resolve("sources/generated"));
+        Files.createSymbolicLink(projectDir.resolve("src"), projectDir.resolve("sources"));
+        Files.createSymbolicLink(projectDir.resolve("link"), projectDir.resolve("src/generated"));
+
+        // the second does not exist yet
+        for (String directory : List.of("sources/generated", "sources/other/java", "link")) {
+            write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; outputDirectory = layout.projectDirectory.dir('"
+                + directory + "') } }\n");
+            BuildResult result = runAndFail("graphqlGenerateClient");
+            assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+            assertTrue(result.getOutput().contains("must not overlap the source directory"), result.getOutput());
+            assertFalse(Files.exists(projectDir.resolve(directory + "/example")));
+        }
+    }
+
+    @Test
     void nullabilityNoneCompilesWithoutJspecifyAndSupportsTypeFieldScalarOverride() {
         String noJspecifyDeps = "\ndependencies {\n    graphqlGenerator files(" + String.join(", ",
             Arrays.stream(System.getProperty("graphql.generator.classpath").split(File.pathSeparator))
