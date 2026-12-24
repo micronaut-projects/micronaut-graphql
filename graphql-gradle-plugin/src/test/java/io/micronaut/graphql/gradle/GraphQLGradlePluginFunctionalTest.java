@@ -544,8 +544,12 @@ class GraphQLGradlePluginFunctionalTest {
         Files.createDirectories(projectDir.resolve("shared/generated"));
         Files.createSymbolicLink(projectDir.resolve("src/main/java"), projectDir.resolve("shared"));
         Files.createSymbolicLink(projectDir.resolve("link"), projectDir.resolve("src/main/java/generated"));
+        // a package, whose link is not looked for: only the path through src is refused
+        Files.createDirectories(projectDir.resolve("src/main/kotlin/example"));
+        Files.createSymbolicLink(projectDir.resolve("src/main/kotlin/example/shared"), Files.createDirectories(projectDir.resolve("package")));
 
-        assertOutputDirectoriesOverlapTheSources("src/main/java/generated", "src/main/java/other", "shared/generated", "link");
+        assertOutputDirectoriesOverlapTheSources("src/main/java/generated", "src/main/java/other", "shared/generated", "link",
+            "src/main/kotlin/example/shared/generated");
     }
 
     private void assertOutputDirectoriesOverlapTheSources(String... directories) {
