@@ -59,6 +59,7 @@ public interface GeneratedGraphQLModule {
      * @return the definitions of each SDL file, in the order of {@link #files()} and, in each
      * file, in the order of the file
      */
+    @SuppressWarnings("java:S1452") // the definitions are of different kinds
     SDLDefinition<?>[][] definitions();
 
     /**
