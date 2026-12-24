@@ -108,6 +108,8 @@ final class ClientOperationChecker {
     private final Map<String, Deque<Integer>> activeInputs = new HashMap<>();
     // by package
     private final Map<String, List<AnnotationValue<Annotation>>> serdeImportsOf = new HashMap<>();
+    // by package
+    private final Map<String, List<ClassElement>> classesOf = new HashMap<>();
     private final ClientSelectionChecker selectionChecker;
     private boolean failed;
 
@@ -571,8 +573,8 @@ final class ClientOperationChecker {
     /**
      * @return the classes in the package of a type
      */
-    Stream<ClassElement> packageClasses(ClassElement type) {
-        return Stream.of(context.getClassElements(type.getPackageName(), "*"));
+    List<ClassElement> packageClasses(ClassElement type) {
+        return classesOf.computeIfAbsent(type.getPackageName(), name -> List.of(context.getClassElements(name, "*")));
     }
 
     Optional<ClassElement> classElement(String name) {
