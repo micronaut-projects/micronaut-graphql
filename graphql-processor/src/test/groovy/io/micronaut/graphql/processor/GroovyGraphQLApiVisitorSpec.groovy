@@ -468,6 +468,49 @@ type Shelf {
         definition != null
     }
 
+    void "a Groovy module warns about a type of an interface that it finds no class for, as a renamed class of the compilation is"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            ''')
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = Files.createDirectory(schemaDir.resolve("classes")).toFile()
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("Api.groovy", '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            interface Node { String getId() }
+
+            @Introspected
+            @GraphQLName("Book")
+            class BookImpl implements Node { String id }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Node> search() { [] }
+            }
+            ''')
+
+        when: "the compiler prints its warnings, rather than collecting them"
+        PrintStream err = System.err
+        ByteArrayOutputStream printed = new ByteArrayOutputStream()
+        System.err = new PrintStream(printed, true)
+        try {
+            unit.compile()
+        } finally {
+            System.err = err
+        }
+
+        then:
+        printed.toString().contains("No class that is a test.Node was found for Book, so")
+    }
+
     void "a Groovy resolver that does not match the schema fails the compilation"() {
         when:
         buildBeanDefinition('test.GroovyApi', '''
