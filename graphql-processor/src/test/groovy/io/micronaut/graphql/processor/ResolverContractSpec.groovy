@@ -22,6 +22,7 @@ import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import spock.lang.TempDir
 
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
 import java.nio.file.Files
@@ -50,6 +51,11 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
 
     @TempDir
     Path tempDir
+
+    /**
+     * The parser of the last compilation, whose diagnostics hold its warnings.
+     */
+    private JavaParser lastParser
 
     void "a contract gives its implementation the annotations of its methods and their parameters"() {
         expect:
@@ -142,6 +148,64 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
         '@Mutation public String hello(String z)'              | 'type Query { other: String } type Mutation { hello(z: String): String }'
         'public String hello(@Argument("mine") String z)'      | 'type Query { other: String }'
         '@GraphQLDescription("Mine.") public String hello(String z)' | 'type Query { other: String }'
+    }
+
+    void "a method with annotations that make it no resolver warns that it takes nothing: #own"() {
+        when:
+        sdl("""
+            interface Contract { @Query String hello(@Argument("n") String z); }
+            @GraphQLApi class Api implements Contract {
+                $own { return z; }
+                @Query public String other() { return ""; }
+            }
+            """)
+
+        then:
+        warnings().findAll { it.contains('test.Contract') } == [
+                'test.Api.hello takes nothing from test.Contract.hello, as none of its annotations makes it a resolver method.'
+                        + ' Repeat the annotations of this library that the latter and its parameters have']
+
+        where:
+        own << ['public String hello(@Argument("mine") String z)',
+                '@GraphQLDescription("Mine.") public String hello(String z)']
+    }
+
+    void "an interface that overrides a resolver method with such annotations warns: #why"() {
+        when:
+        sdl("""
+            interface Contract { @Query String hello(@Argument("n") String z); }
+            interface Child extends Contract { @Override $declaration }
+            @GraphQLApi class Api implements Child { $implementation
+                @Query public String other() { return ""; }
+            }
+            """)
+
+        then:
+        warnings().findAll { it.contains('test.Contract') } == [
+                'test.Child.hello takes nothing from test.Contract.hello, as none of its annotations makes it a resolver method.'
+                        + ' Repeat the annotations of this library that the latter and its parameters have']
+
+        where:
+        why                    | declaration                                                       | implementation
+        'implemented'          | '@GraphQLDescription("Child.") String hello(String z);'           | 'public String hello(String z) { return z; }'
+        'inherited as default' | 'default String hello(@Argument("child") String z) { return z; }' | ''
+    }
+
+    void "no warning for a method that takes its contract, decides itself or is left to a bean superclass: #why"() {
+        when:
+        sdl("""
+            interface Contract { @Query String hello(); }
+            $types
+            """)
+
+        then:
+        warnings().every { !it.contains('takes nothing') }
+
+        where:
+        why          | types
+        'taken'      | '@GraphQLApi class Api implements Contract { public String hello() { return ""; } }'
+        'its own'    | '@GraphQLApi class Api implements Contract { @Query @GraphQLDescription("A.") public String hello() { return ""; } }'
+        'superclass' | '@GraphQLApi class A implements Contract { public String hello() { return ""; } } @GraphQLApi class Api extends A { @Override @GraphQLDescription("A.") public String hello() { return ""; } }'
     }
 
     void "a method takes no annotations from a superclass: #own"() {
@@ -246,12 +310,21 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
         !message.contains('No resolver method')
     }
 
+    void "a parameter with the name that @GraphQLName gives another argument fails the build"() {
+        expect:
+        failure(TRANSFER, '''
+            interface Contract { @Query String transfer(@GraphQLName("from") String source, @GraphQLName("to") String target); }
+            @GraphQLApi class Api implements Contract { public String transfer(String to, String from) { return from + to; } }
+            ''').contains('The parameter to of test.Api.transfer gets the argument from of test.Contract')
+    }
+
     void "a parameter takes the argument of its position if #why"() {
         expect:
         execute(TRANSFER, """
             interface Contract { $TRANSFER_CONTRACT }
             interface Crossed { @Query String transfer(@Argument("from") String to, @Argument("to") String from); }
             interface Unnamed { @Query String transfer(String from, String to); }
+            interface Renamed { @Query String transfer(@GraphQLName("from") String to, @GraphQLName("to") String from); }
             @GraphQLApi class Api $api { return "from " + $values; } }
             """, '{ transfer(from: "a", to: "b") }') == [transfer: 'from a to b']
 
@@ -260,6 +333,7 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
         'its name is that of the argument'  | 'implements Contract { public String transfer(String from, String to)'                                | 'from + " to " + to'
         'its name is that of no argument'   | 'implements Contract { public String transfer(String a, String b)'                                    | 'a + " to " + b'
         'the contract has the same names'   | 'implements Crossed { public String transfer(String to, String from)'                                 | 'to + " to " + from'
+        '@GraphQLName has the same names'   | 'implements Renamed { public String transfer(String to, String from)'                                 | 'to + " to " + from'
         'the class uses no contract'        | 'implements Contract { @Query public String transfer(@Argument("from") String to, @Argument("to") String from)' | 'to + " to " + from'
         'the contract names no argument, so the class does' | 'implements Unnamed { public String transfer(String to, String from)'                 | 'from + " to " + to'
     }
@@ -343,6 +417,12 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
             ''') == ''
     }
 
+    private List<String> warnings() {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
     private String sdl(String source) {
         return Files.readString(compile(Files.createTempDirectory(tempDir, "graphql"), HEAD + source)
                 .resolve('META-INF/micronaut/graphql/generated/test/schema.graphqls'))
@@ -391,7 +471,7 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
     private Path compile(Path schemaDir, String source) {
         Path output = Files.createTempDirectory(tempDir, "classes")
         String dir = schemaDir.toString()
-        JavaParser parser = new JavaParser() {
+        lastParser = new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
@@ -403,7 +483,7 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
                 return options
             }
         }
-        parser.withCloseable {
+        lastParser.withCloseable { parser ->
             for (JavaFileObject file : parser.generate('test.Api', source)) {
                 String path = file.toUri().path.replaceFirst('^/[A-Z_]+/', '')
                 InputStream content

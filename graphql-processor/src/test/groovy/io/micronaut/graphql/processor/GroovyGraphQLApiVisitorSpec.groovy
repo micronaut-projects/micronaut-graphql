@@ -947,4 +947,58 @@ type Shelf {
         'String to, String from' | 'The parameter to of test.GroovyApi.transfer gets the argument from'
         'String from'            | "the method 'java.lang.String transfer(java.lang.String, java.lang.String)' must be implemented"
     }
+
+    void "a property that implements a contract method fails the build: #property"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), 'type Query { prop: String }')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.graphql.annotation.*
+
+            interface Contract {
+                @Query("prop") String getProp()
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Contract {
+                $property
+            }
+            """)
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains('Write the getter getProp')
+
+        where:
+        property << ['String prop = "p"', 'final String prop = "p"']
+    }
+
+    void "a property with a written getter implements a contract method"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), 'type Query { prop: String }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.graphql.annotation.*
+
+            interface Contract {
+                @Query("prop") String getProp()
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Contract {
+                private String prop = "p"
+
+                @Override String getProp() { prop }
+            }
+            ''')
+
+        then:
+        definition.executableMethods.find { it.name == 'getProp' } != null
+    }
 }

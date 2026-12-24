@@ -24,6 +24,7 @@ import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -65,7 +66,13 @@ final class ResolverContracts {
      * @param reporter what a problem is reported to
      */
     static void apply(MethodElement method, VisitorContext context, ResolverMethodBinder.Reporter reporter) {
-        if (elements(method).anyMatch(element -> !names(element.getDeclaredMetadata()).isEmpty())) {
+        // a Groovy property: its accessor overrides nothing yet, and takes no annotations
+        if (method.isSynthetic() && isDeclaredByContract(method)) {
+            reporter.fail(method.getOwningType().getName() + " implements " + method.getName() + " of an interface with a property,"
+                    + " which takes no annotations from it. Write the getter " + method.getName() + " instead", method.getOwningType());
+            return;
+        }
+        if (isAnnotated(method)) {
             return;
         }
         List<MethodElement> contracts = contracts(method);
@@ -87,6 +94,30 @@ final class ResolverContracts {
     }
 
     /**
+     * Warns of a method with annotations of this library, none of which makes it a resolver, where
+     * a contract declares one: the method of the class, or one of an interface that overrides the
+     * contract.
+     *
+     * @param method  a method of a {@link GraphQLApi} class
+     * @param context the visitor context
+     */
+    static void warn(MethodElement method, VisitorContext context) {
+        List<MethodElement> contracts = contracts(method);
+        if (contracts.isEmpty() || isInherited(method)) {
+            return;
+        }
+        MethodElement contract = contracts.get(0);
+        String type = contract.getDeclaringType().getName();
+        Stream.concat(Stream.of(method), method.getOverriddenMethods().stream()
+                        .filter(other -> other.getDeclaringType().isInterface() && other.getDeclaringType().isAssignable(type)))
+                .filter(other -> isAnnotated(other) && KINDS.stream().noneMatch(other::hasStereotype))
+                .findFirst()
+                .ifPresent(other -> context.warn(other.getDeclaringType().getName() + "." + method.getName() + " takes nothing from "
+                        + type + "." + method.getName() + ", as none of its annotations makes it a resolver method. Repeat the"
+                        + " annotations of this library that the latter and its parameters have", method));
+    }
+
+    /**
      * Fails for a parameter with the name of another argument than the one that the contract gives
      * it, as when the arguments of a contract changed their order and the parameters of its
      * implementation did not. The contract may name its own parameter so too.
@@ -94,14 +125,32 @@ final class ResolverContracts {
     private static void checkOrder(MethodElement method, ParameterElement parameter, ParameterElement[] declared, int index,
                                    VisitorContext context, ResolverMethodBinder.Reporter reporter) {
         String name = parameter.getName();
-        String argument = declared[index].stringValue(Argument.class).orElse("");
+        String argument = argumentName(declared[index]);
         if (!argument.isEmpty() && !argument.equals(name) && !declared[index].getName().equals(name)
                 && ParameterNames.problem(declared[index], index, context) == null
-                && Arrays.stream(declared).anyMatch(other -> other.stringValue(Argument.class).orElse("").equals(name))) {
+                && Arrays.stream(declared).anyMatch(other -> argumentName(other).equals(name))) {
             reporter.fail("The parameter " + name + " of " + method.getOwningType().getName() + "." + method.getName() + " gets the argument "
                     + argument + " of " + declared[index].getMethodElement().getDeclaringType().getName() + ", which gives the argument "
                     + name + " to another parameter. Put the parameters in the order of the interface, or rename this one", parameter);
         }
+    }
+
+    /**
+     * @return the name that the annotations of a parameter give its argument, or an empty string
+     */
+    private static String argumentName(ParameterElement parameter) {
+        return parameter.stringValue(Argument.class).filter(s -> !s.isEmpty()).orElseGet(() -> JavaTypes.graphQLName(parameter, ""));
+    }
+
+    private static boolean isDeclaredByContract(MethodElement method) {
+        for (ClassElement type = method.getOwningType(); type != null; type = type.getSuperType().orElse(null)) {
+            if (type.getInterfaces().stream()
+                    .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.named(method.getName())).stream())
+                    .anyMatch(declared -> declared.getParameters().length == method.getParameters().length && isContract(declared))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -135,6 +184,13 @@ final class ResolverContracts {
             }
         }
         return false;
+    }
+
+    /**
+     * @return whether the method, or one of its parameters, has an annotation that {@link #names} gives
+     */
+    private static boolean isAnnotated(MethodElement method) {
+        return elements(method).anyMatch(element -> !names(element.getDeclaredMetadata()).isEmpty());
     }
 
     private static void copy(Element from, Element to) {
