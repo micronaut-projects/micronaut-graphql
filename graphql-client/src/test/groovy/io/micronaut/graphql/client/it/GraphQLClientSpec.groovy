@@ -429,6 +429,27 @@ class GraphQLClientSpec extends Specification {
     }
 
     @Unroll
+    void "a payload that cannot be read fails the response with an error that describes it: #kind"() {
+        when:
+        Flux<?> payloads = kind.startsWith("defer")
+            ? server.applicationContext.getBean(CannedClient).deferred(kind)
+            : server.applicationContext.getBean(CannedClient.Sse).values(kind)
+        payloads.collectList().block(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == message
+        causes(e).every { !it.message.contains("sample") }
+
+        where:
+        kind                              | message
+        "event-that-is-not-json"          | "An event of the GraphQL subscription is not JSON"
+        "defer-sse-not-json"              | "A payload of the incremental GraphQL response is not JSON"
+        "defer-multipart-not-json"        | "A payload of the incremental GraphQL response is not JSON"
+        "defer-multipart-without-headers" | "The incremental GraphQL multipart response is malformed: it ends early, or has a delimiter or a header that is not valid"
+    }
+
+    @Unroll
     void "a message over a WebSocket that is not a GraphQL response fails the subscription: #kind"() {
         when:
         server.applicationContext.getBean(CannedClient.WebSocket).values(kind).collectList().block(Duration.ofSeconds(10))
@@ -924,8 +945,8 @@ class GraphQLClientSpec extends Specification {
         signals[0].get() == new CannedClient.DeferredBook("1", "Initial", null)
         signals[1].isOnError()
         signals[1].throwable instanceof IllegalStateException
-        signals[1].throwable.message.startsWith("The incremental GraphQL multipart response is malformed: ")
-        signals[1].throwable.cause instanceof io.micronaut.http.form.MalformedMultipartException
+        signals[1].throwable.message == "The incremental GraphQL multipart response is malformed: it ends early," +
+            " or has a delimiter or a header that is not valid"
     }
 
     void "an incremental response that ends properly although its last payload announced another fails: #kind"() {

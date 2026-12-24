@@ -414,8 +414,10 @@ public final class HttpGraphQLClientTransport {
             sink.error(new IllegalStateException("An incremental GraphQL multipart part exceeds " + maxEventSize
                 + " bytes, the maximum that graphql.client.max-event-size sets", e));
         } catch (MalformedMultipartException e) {
-            // such as a response that ends within a part, before its closing delimiter
-            sink.error(new IllegalStateException("The incremental GraphQL multipart response is malformed: " + e.getMessage(), e));
+            // such as a response that ends within a part, before its closing delimiter; describes the
+            // response, rather than quoting it as the error of the reader does
+            sink.error(new IllegalStateException("The incremental GraphQL multipart response is malformed: it ends early,"
+                + " or has a delimiter or a header that is not valid"));
         } catch (IOException e) {
             // the stream of the body wraps the failure of the HTTP client, such as a read timeout
             sink.error(e.getCause() instanceof HttpClientException failure ? failure : new UncheckedIOException(e));
@@ -454,16 +456,16 @@ public final class HttpGraphQLClientTransport {
     }
 
     private JsonNode read(String json, boolean incremental) {
+        String what = incremental ? "A payload of the incremental GraphQL response" : "An event of the GraphQL subscription";
         JsonNode response;
         try {
             response = jsonMapper.readValue(json, RESPONSE);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (IOException | RuntimeException e) {
+            // describes the payload, rather than quoting it as the error of the parser does
+            throw new IllegalStateException(what + " is not JSON");
         }
         if (incremental ? !GraphQLResponses.isIncrementalPayload(response) : !GraphQLResponses.isResponse(response)) {
-            throw new IllegalStateException((incremental ? "A payload of the incremental GraphQL response" : "An event of the GraphQL subscription")
-                + " is not a GraphQL response: "
-                + GraphQLResponses.REQUIREMENTS);
+            throw new IllegalStateException(what + " is not a GraphQL response: " + GraphQLResponses.REQUIREMENTS);
         }
         return response;
     }
