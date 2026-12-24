@@ -28,24 +28,12 @@ public interface GraphQLProtectionListener {
 
     /**
      * Called once per operation after depth and complexity are measured and before enforcing
-     * configured limits.
-     *
-     * @param measurement the operation's depth and complexity measurement
-     */
-    void onMeasured(GraphQLProtectionMeasurement measurement);
-
-    /**
-     * Called by the library once per operation, at the time described for
-     * {@link #onMeasured(GraphQLProtectionMeasurement)}, which the default implementation calls.
-     * Override it to see which request was measured: the {@code GraphQLContext} of the input holds
-     * the {@link GraphQLRequest} and, for a request over HTTP or WebSocket, the
+     * configured limits. The {@code GraphQLContext} of the input tells which request was measured:
+     * it holds the {@link GraphQLRequest} and, for a request over HTTP or WebSocket, the
      * {@code HttpRequest}.
      *
      * @param measurement    the operation's depth and complexity measurement
      * @param executionInput the input of the measured execution
-     * @since 6.0.0
      */
-    default void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
-        onMeasured(measurement);
-    }
+    void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput);
 }

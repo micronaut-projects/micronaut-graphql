@@ -26,6 +26,9 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
 import spock.lang.Specification
 
@@ -391,25 +394,41 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
 
         then:
         result.errors.isEmpty()
-        recorder.requests == [Named: request]
+        recorder.inputs.Named.graphQLContext.get(GraphQLRequest).is(request)
 
         cleanup:
         context.close()
     }
 
+    void "over HTTP the input of a listener holds the HTTP request"() {
+        given:
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+        HttpClient client = server.applicationContext.createBean(HttpClient, server.URL)
+
+        when:
+        client.toBlocking().retrieve(HttpRequest.POST("/graphql", [query: "query Named { node { id } }"])
+            .header("X-Client", "books"))
+
+        then:
+        server.applicationContext.getBean(RequestRecorder).inputs.Named.graphQLContext.get(HttpRequest)
+            .headers.get("X-Client") == "books"
+
+        cleanup:
+        client.close()
+        server.close()
+    }
+
     @Singleton
     @Requires(property = "spec.request-recorder", value = "true")
     static class RequestRecorder implements GraphQLProtectionListener {
-        final Map<String, GraphQLRequest> requests = [:]
-
-        @Override
-        void onMeasured(GraphQLProtectionMeasurement measurement) {
-            throw new AssertionError("the library passes the input")
-        }
+        final Map<String, ExecutionInput> inputs = [:]
 
         @Override
         void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
-            requests[measurement.operationName()] = executionInput.graphQLContext.get(GraphQLRequest)
+            inputs[measurement.operationName()] = executionInput
         }
     }
 
@@ -419,7 +438,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         final List<GraphQLProtectionMeasurement> measurements = []
 
         @Override
-        void onMeasured(GraphQLProtectionMeasurement measurement) {
+        void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
             measurements << measurement
         }
     }
