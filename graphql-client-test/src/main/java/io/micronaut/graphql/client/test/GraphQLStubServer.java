@@ -21,13 +21,13 @@ import graphql.language.Document;
 import graphql.language.OperationDefinition;
 import graphql.parser.InvalidSyntaxException;
 import graphql.parser.Parser;
+import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -44,7 +44,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -66,24 +65,23 @@ import java.util.concurrent.Executors;
  * document by a {@code documentId} has no document to take a name from, so it is answered only if it
  * gives an {@code operationName}.</p>
  *
- * <p>The stub serves every path, takes {@code POST} and {@code GET} requests, and runs
- * subscriptions over server-sent events. It has no WebSocket. It answers a request that sends only
+ * <p>The stub serves every path, takes {@code POST} and {@code GET} requests, and answers queries
+ * and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
  * the hash of a persisted query with {@code PersistedQueryNotFound}, so that the client sends the
  * document. It does not validate documents, variables or data against a schema.</p>
  *
  * @since 6.0.0
  */
+@Experimental
 public final class GraphQLStubServer implements AutoCloseable {
 
     private static final String GRAPHQL_RESPONSE = "application/graphql-response+json";
-    private static final String EVENT_STREAM = "text/event-stream";
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
     private static final Argument<JsonNode> TREE = Argument.of(JsonNode.class);
 
     private final JsonMapper jsonMapper = JsonMapper.createDefault();
     private final Map<String, Answer> answers = new ConcurrentHashMap<>();
     private final List<StubRequest> requests = new CopyOnWriteArrayList<>();
-    private final CountDownLatch closed = new CountDownLatch(1);
     private final HttpServer server;
     private final ExecutorService executor;
     private final URI uri;
@@ -146,14 +144,12 @@ public final class GraphQLStubServer implements AutoCloseable {
     }
 
     /**
-     * Stops the server: its connections are closed, open event streams included, and its threads
-     * end.
+     * Stops the server: its connections are closed and its threads end.
      */
     @Override
     public void close() {
-        // the connections first, so that no open stream ends as a whole response does
+        // the connections first, which ends a handler that still waits for its request
         server.stop(0);
-        closed.countDown();
         executor.close();
     }
 
@@ -162,7 +158,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             String method = exchange.getRequestMethod();
             // not every Upgrade: an HTTP client may offer HTTP/2 on any request
             if ("websocket".equalsIgnoreCase(exchange.getRequestHeaders().getFirst("Upgrade"))) {
-                refuse(exchange, 501, "The GraphQL stub server has no WebSocket: subscribe over server-sent events");
+                refuse(exchange, 501, "The GraphQL stub server has no WebSocket: it answers queries and mutations only");
                 return;
             }
             Request request;
@@ -266,21 +262,19 @@ public final class GraphQLStubServer implements AutoCloseable {
                 "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
             return;
         }
+        if (request.subscription()) {
+            refuse(exchange, 200, "The GraphQL stub server answers queries and mutations only, not subscriptions");
+            return;
+        }
         String name = received.operationName();
-        switch (name == null ? null : answers.get(name)) {
-            case null -> refuse(exchange, 200, "No stub for "
+        Answer answer = name == null ? null : answers.get(name);
+        if (answer == null) {
+            refuse(exchange, 200, "No stub for "
                 + unmatched(name, documentId)
                 + ". Stubbed operations: "
                 + (answers.isEmpty() ? "none" : String.join(", ", new TreeSet<>(answers.keySet()))));
-            // a subscription takes a response that is not an event stream only for its errors
-            case Answer.Data data when request.subscription() -> stream(exchange, List.of(data.body()), true);
-            case Answer.Data data -> respond(exchange, 200, data.body());
-            case Answer.Response response -> respond(exchange, response.status(), response.body());
-            // without a document, only the stub tells that the operation is a subscription
-            case Answer.Events events when request.subscription() || documentId != null && received.query() == null ->
-                stream(exchange, events.bodies(), events.complete());
-            case Answer.Events events -> refuse(exchange, 200,
-                "The operation " + name + " is stubbed with events, but it is not a subscription");
+        } else {
+            respond(exchange, answer.status(), answer.body());
         }
     }
 
@@ -291,29 +285,6 @@ public final class GraphQLStubServer implements AutoCloseable {
         return documentId == null
             ? "an anonymous operation"
             : "a request with the documentId " + documentId + " and no operationName";
-    }
-
-    private void stream(HttpExchange exchange, List<String> bodies, boolean complete) throws IOException {
-        exchange.getResponseHeaders().set("Content-Type", EVENT_STREAM);
-        exchange.sendResponseHeaders(200, 0);
-        OutputStream out = exchange.getResponseBody();
-        // the headers are sent with the first bytes, which a stream with no event yet would not write
-        out.flush();
-        for (String body : bodies) {
-            StringBuilder event = new StringBuilder("event: next\n");
-            body.lines().forEach(line -> event.append("data: ").append(line).append('\n'));
-            out.write(event.append('\n').toString().getBytes(StandardCharsets.UTF_8));
-            out.flush();
-        }
-        if (complete) {
-            out.write("event: complete\ndata:\n\n".getBytes(StandardCharsets.UTF_8));
-        } else {
-            try {
-                closed.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
     }
 
     private void refuse(HttpExchange exchange, int status, String message) throws IOException {
@@ -357,21 +328,6 @@ public final class GraphQLStubServer implements AutoCloseable {
     }
 
     /**
-     * A response body given whole, which must be a JSON object.
-     */
-    private String response(String json) {
-        try {
-            JsonNode response = jsonMapper.readValue(json, TREE);
-            if (response != null && response.isObject()) {
-                return json;
-            }
-        } catch (IOException e) {
-            throw new IllegalArgumentException("A GraphQL response is not JSON: " + json, e);
-        }
-        throw new IllegalArgumentException("A GraphQL response must be a JSON object: " + json);
-    }
-
-    /**
      * What the server answers an operation with. Each method stubs the operation and gives the
      * server back.
      *
@@ -386,7 +342,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
 
         /**
-         * Answers with data. A subscription gets it as its one event, and completes.
+         * Answers with data.
          *
          * @param data the {@code data} of the response, as JSON: an object or {@code null}
          * @return the server
@@ -394,7 +350,7 @@ public final class GraphQLStubServer implements AutoCloseable {
          * @since 6.0.0
          */
         public GraphQLStubServer thenData(String data) {
-            return put(new Answer.Data(data(data)));
+            return put(new Answer(200, data(data)));
         }
 
         /**
@@ -411,12 +367,14 @@ public final class GraphQLStubServer implements AutoCloseable {
             List<String> all = new ArrayList<>();
             all.add(message);
             Collections.addAll(all, messages);
-            return put(new Answer.Response(200, errors(all)));
+            return put(new Answer(200, errors(all)));
         }
 
         /**
          * Answers with a status and a body, sent as it is: for an HTTP failure, or a response that
-         * the other methods cannot write, such as one with both data and errors.
+         * the other methods cannot write, such as one with both data and errors. The content type is
+         * {@code application/graphql-response+json} for a body that starts with <code>{</code>, and
+         * {@code text/plain} for another one.
          *
          * @param status the HTTP status, from 200 to 599
          * @param body   the body, empty for status {@code 204} or {@code 304}
@@ -432,57 +390,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             if ((status == 204 || status == 304) && !body.isEmpty()) {
                 throw new IllegalArgumentException("A response with status " + status + " has no body: stub it with \"\"");
             }
-            return put(new Answer.Response(status, body));
-        }
-
-        /**
-         * Answers a subscription with an event of each data, and completes it.
-         *
-         * @param data the {@code data} of each event, as JSON
-         * @return the server
-         * @throws IllegalArgumentException if a data is not a JSON object or {@code null}
-         * @since 6.0.0
-         */
-        public GraphQLStubServer thenEvents(String... data) {
-            return events(true, data);
-        }
-
-        /**
-         * Answers a subscription with an event of each response, sent as it is, and completes it: for
-         * events that the other methods cannot write, such as one with {@code errors}.
-         *
-         * @param responses the whole body of each event, as a JSON object
-         * @return the server
-         * @throws IllegalArgumentException if a response is not a JSON object
-         * @since 6.0.0
-         */
-        public GraphQLStubServer thenEventResponses(String... responses) {
-            List<String> bodies = new ArrayList<>(responses.length);
-            for (String json : responses) {
-                bodies.add(response(json));
-            }
-            return put(new Answer.Events(List.copyOf(bodies), true));
-        }
-
-        /**
-         * Answers a subscription with an event of each data, and leaves its stream open, until the
-         * server is closed, which the client sees as a stream that was cut off.
-         *
-         * @param data the {@code data} of each event, as JSON
-         * @return the server
-         * @throws IllegalArgumentException if a data is not a JSON object or {@code null}
-         * @since 6.0.0
-         */
-        public GraphQLStubServer thenOpenStream(String... data) {
-            return events(false, data);
-        }
-
-        private GraphQLStubServer events(boolean complete, String[] data) {
-            List<String> bodies = new ArrayList<>(data.length);
-            for (String json : data) {
-                bodies.add(data(json));
-            }
-            return put(new Answer.Events(List.copyOf(bodies), complete));
+            return put(new Answer(status, body));
         }
 
         private GraphQLStubServer put(Answer answer) {
@@ -605,15 +513,6 @@ public final class GraphQLStubServer implements AutoCloseable {
     private record Request(StubRequest recorded, boolean subscription) {
     }
 
-    private sealed interface Answer {
-
-        record Data(String body) implements Answer {
-        }
-
-        record Response(int status, String body) implements Answer {
-        }
-
-        record Events(List<String> bodies, boolean complete) implements Answer {
-        }
+    private record Answer(int status, String body) {
     }
 }

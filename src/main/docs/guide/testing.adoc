@@ -69,37 +69,11 @@ snippet::io.micronaut.graphql.docs.LibraryClientStubTest[project-base="docs-exam
 <1> The server listens on a free port of the loopback interface, and is closed with the test.
 <2> The URL of the client's service id is that of the stub. The stub serves every path.
 <3> The answer to the operation named `BookById`: the `data` of its response, as JSON.
-<4> The requests that the stub received, with their method, path, headers, document, operation name, document identifier, variables and extensions.
-
-The `headers()` of a request are a `Map<String, List<String>>` whose names match in any case, so compare a header with a list, such as `List.of("Bearer token")`.
+<4> The requests that the stub received, with their method, path, headers, document, operation name, document identifier, variables and extensions. The `headers()` are a `Map<String, List<String>>` whose names match in any case.
 
 A request is answered by the name of its operation: the `operationName` it gives, or else the name of the only operation of its document. An anonymous operation, such as `{ books { id } }`, cannot be stubbed, so name the operations that a test stubs. A request that matches no stub is answered with a GraphQL error that names the stubbed operations. The last stub of a name replaces those before it. A request that names a persisted document by a `documentId` is answered by its `operationName`, and matches no stub without one.
 
 A client method that returns the value of the field throws for a response with errors. One that returns `GraphQLResponse<T>` does not, so the answer to an unmatched request reaches the test as a response: assert its `errors()` too.
 
-|===
-|Method |Answer
-
-|`thenData(json)`
-|A response with that `data`. A subscription receives it as its one event.
-
-|`thenErrors(message, ...)`
-|A response with errors of those messages, and no data, with status `200`. A real server may answer such a result with a 4xx status, see <<http-status-codes, Status codes>>: stub that with `thenStatus`.
-
-|`thenStatus(status, body)`
-|That HTTP status, from 200 to 599, and body, as they are: an HTTP failure, or a response with both data and errors. Status 204 and 304 take an empty body.
-
-|`thenEvents(json, ...)`
-|For a subscription, an event of each `data` over server-sent events, then the end of the stream.
-
-|`thenEventResponses(json, ...)`
-|The same, but each event is a whole response body, so that it can have `errors`.
-
-|`thenOpenStream(json, ...)`
-|As `thenEvents`, but the stream stays open until the stub is closed, which cuts it off.
-|===
-
-With `graphql.client.automatic-persisted-queries`, the client first sends the hash of the document of a query or a mutation alone. The stub answers `PersistedQueryNotFound`, and the client sends the document, so `requests()` has both requests.
-
-The stub has no WebSocket, and cannot test a subscription of a client that uses one, which is the default. A client whose subscriptions use WebSocket needs a second client for the stub, declared with `subscriptionTransport = SSE` and the same documents. The stub does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
+The stub answers queries and mutations only, not subscriptions. It does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
 

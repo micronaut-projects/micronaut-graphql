@@ -27,8 +27,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 /**
  * The stub server, driven by the declarative client.
@@ -209,54 +207,22 @@ class GraphQLStubServerSpec extends Specification {
         persisted.close()
     }
 
-    void "a subscription receives each event and completes"() {
+    void "closing does not wait for a request that has not arrived whole"() {
         given:
-        stub.on("Ticks").thenEvents('{"ticks":1}', '{\n"ticks":2\n}')
-
-        expect:
-        sse().ticks(2).collectList().block(WAIT) == [1, 2]
-        stub.requests()*.operationName() == ["Ticks"]
-    }
-
-    void "a subscription stubbed with data receives one event"() {
-        given:
-        stub.on("Ticks").thenData('{"ticks":7}')
-
-        expect:
-        sse().ticks(1).collectList().block(WAIT) == [7]
-    }
-
-    void "events are refused for an operation that is not a subscription"() {
-        given:
-        stub.on("Book").thenEvents(BOOK)
-
-        when:
-        client.book("1")
-
-        then:
-        def e = thrown(GraphQLClientException)
-        e.errors[0].message() == "The operation Book is stubbed with events, but it is not a subscription"
-    }
-
-    void "closing the server cuts off an open stream"() {
-        given:
-        stub.on("Ticks").thenOpenStream('{"ticks":1}')
-        def signals = new LinkedBlockingQueue<Object>()
-        def subscription = sse().ticks(1).subscribe(
-            { signals.add(it) }, { signals.add(it) }, { signals.add("complete") })
-
-        expect:
-        signals.poll(10, TimeUnit.SECONDS) == 1
-        signals.poll(200, TimeUnit.MILLISECONDS) == null
+        def socket = new Socket(stub.uri().host, stub.uri().port)
+        socket.outputStream << "POST / HTTP/1.1\r\nHost: stub\r\nContent-Length: 100\r\n\r\n{"
+        socket.outputStream.flush()
+        // until the handler waits for the rest
+        Thread.sleep(200)
 
         when:
         stub.close()
 
         then:
-        signals.poll(10, TimeUnit.SECONDS) instanceof Throwable
+        stub.requests().empty
 
         cleanup:
-        subscription.dispose()
+        socket.close()
     }
 
     void "a closed server accepts no connection, and can be closed again"() {
@@ -272,21 +238,21 @@ class GraphQLStubServerSpec extends Specification {
         thrown(IOException)
     }
 
-    void "a subscription is refused with errors"() {
+    void "a subscription over server-sent events is refused"() {
         given:
-        stub.on("Ticks").thenErrors("Not allowed")
+        stub.on("Ticks").thenData('{"ticks":1}')
 
         when:
         sse().ticks(1).collectList().block(WAIT)
 
         then:
         def e = thrown(GraphQLClientException)
-        e.errors*.message() == ["Not allowed"]
+        e.errors*.message() == ["The GraphQL stub server answers queries and mutations only, not subscriptions"]
     }
 
     void "a subscription over a WebSocket fails"() {
         given:
-        stub.on("Ticks").thenEvents('{"ticks":1}')
+        stub.on("Ticks").thenData('{"ticks":1}')
 
         when:
         context.getBean(BookClient.OverWebSocket).ticks(1).collectList().block(WAIT)
@@ -368,40 +334,6 @@ class GraphQLStubServerSpec extends Specification {
 
         then:
         stub.requests()[0].documentId() == null
-    }
-
-    void "events answer a request that names its document by a documentId"() {
-        given:
-        stub.on("Ticks").thenEvents('{"ticks":1}')
-
-        expect:
-        send(post('{"documentId":"abc","operationName":"Ticks"}')).body().contains('data: {"data":{"ticks":1}}')
-    }
-
-    void "an event given as a whole response may have errors"() {
-        given:
-        stub.on("Ticks").thenEventResponses('{"data":{"ticks":1}}', '{\n"errors":[{"message":"Boom"}]\n}')
-        def signals = new LinkedBlockingQueue<Object>()
-
-        when:
-        sse().ticks(2).subscribe({ signals.add(it) }, { signals.add(it) })
-
-        then:
-        signals.poll(10, TimeUnit.SECONDS) == 1
-        def e = signals.poll(10, TimeUnit.SECONDS)
-        e instanceof GraphQLClientException
-        e.errors*.message() == ["Boom"]
-    }
-
-    void "an event response that is not a JSON object is refused when it is stubbed: #response"() {
-        when:
-        stub.on("Ticks").thenEventResponses(response)
-
-        then:
-        thrown(IllegalArgumentException)
-
-        where:
-        response << ["[1]", '{"data":', "", "null"]
     }
 
     void "JSON after white space has the media type of a GraphQL response"() {
