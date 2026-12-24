@@ -21,6 +21,7 @@ import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.binding.access.PackagePrivateAudit
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import io.micronaut.runtime.context.scope.Refreshable
 import io.micronaut.security.annotation.Secured
@@ -58,6 +59,8 @@ class AccessAnnotationCheckSpec extends Specification {
         MethodOfRestrictedBean    | RestrictedMethod | "audit"   | "audit()"         | true
         // a method of a Groovy class inherits annotations only with @Override
         WithoutOverride           | SecuredMethod    | "audit"   | "audit()"         | true
+        // of another package, by way of a public method that overrides it there
+        OverriddenByWayOfPublic   | PackagePrivateAudit | "audit" | "audit()"        | true
     }
 
     void "an access annotation of a superclass or an interface that a bean does not inherit fails at startup: #bean.simpleName"() {
@@ -84,7 +87,8 @@ class AccessAnnotationCheckSpec extends Specification {
         noExceptionThrown()
 
         where:
-        bean << [PermittedMethod, InheritedAnnotation, InheritedTypeAnnotation, AnnotatedMethod, AnnotatedBean, ProxiedBean, OverloadedMethod, PermittedMethodOfRestricted]
+        bean << [PermittedMethod, InheritedAnnotation, InheritedTypeAnnotation, AnnotatedMethod, AnnotatedBean, ProxiedBean, OverloadedMethod, PermittedMethodOfRestricted,
+                 PackagePrivateOfOtherPackage]
     }
 
     private static void start(Class<?> bean, boolean roles) {
@@ -260,6 +264,23 @@ class AccessAnnotationCheckSpec extends Specification {
         String audit(String of) { null }
 
         String audit(Object of) { null }
+    }
+
+    /**
+     * Overrides nothing: the method of its superclass is private to another package.
+     */
+    @GraphQLApi
+    @Requires(property = "spec.access", value = "PackagePrivateOfOtherPackage")
+    static class PackagePrivateOfOtherPackage extends PackagePrivateAudit.Extended {
+        @Query
+        String audit() { null }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.access", value = "OverriddenByWayOfPublic")
+    static class OverriddenByWayOfPublic extends PackagePrivateAudit.Opened {
+        @Query
+        String audit() { null }
     }
 
     @RolesAllowed("ADMIN")

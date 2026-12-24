@@ -17,7 +17,6 @@ package io.micronaut.graphql.micrometer;
 
 import graphql.ErrorClassification;
 import graphql.ExecutionResult;
-import graphql.GraphQLContext;
 import graphql.execution.DataFetcherResult;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationContext;
@@ -77,8 +76,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
     @Override
     public @Nullable InstrumentationContext<ExecutionResult> beginExecuteOperation(InstrumentationExecuteOperationParameters parameters,
                                                                                    @Nullable InstrumentationState state) {
-        GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
-        RequestTimer timer = context == null ? null : context.get(RequestTimer.class);
+        RequestTimer timer = parameters.getExecutionContext().getGraphQLContext().get(RequestTimer.class);
         if (timer != null) {
             timer.operation = parameters.getExecutionContext().getOperationDefinition().getOperation().name().toLowerCase(Locale.ROOT);
         }
@@ -128,6 +126,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
      * @return the classification of the first error of a {@link DataFetcherResult} that has
      * errors, as bounded as the classifications of the schema's errors, or {@value GraphQLMetrics#NONE}
      */
+    @SuppressWarnings("java:S2583") // an error class of the application may have no classification
     private static String errorType(@Nullable Object value) {
         if (value instanceof DataFetcherResult<?> result && result.hasErrors()) {
             ErrorClassification classification = result.getErrors().get(0).getErrorType();

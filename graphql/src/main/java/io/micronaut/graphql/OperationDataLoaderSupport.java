@@ -50,10 +50,12 @@ final class OperationDataLoaderSupport {
     private final BeanContext beanContext;
     private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
     private final List<DataLoaderRegistrar> dataLoaderRegistrars;
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
     /**
      * The bean definition of the registry provider, or {@link #CALLER_PROVIDER} for a provider that has none.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable Object dataLoaderRegistryDefinition;
 
     OperationDataLoaderSupport(BeanContext beanContext,
@@ -99,9 +101,7 @@ final class OperationDataLoaderSupport {
         return new OperationRegistry(registration.bean(), () -> {
             if (released.compareAndSet(false, true)) {
                 try {
-                    context.propagate(() -> {
-                        beanContext.destroyBean(registration);
-                    });
+                    ContextCleanup.run(context, () -> beanContext.destroyBean(registration));
                 } catch (RuntimeException e) {
                     LOG.warn("The data loader registry of an operation could not be destroyed", e);
                 }
