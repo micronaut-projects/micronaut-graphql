@@ -21,7 +21,6 @@ import io.micronaut.http.client.HttpClientConfiguration;
 import jakarta.inject.Singleton;
 
 import java.time.Duration;
-import java.util.Optional;
 
 /**
  * A client configuration that gives up on a response after a short time.

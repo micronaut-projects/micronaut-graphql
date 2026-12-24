@@ -85,18 +85,48 @@ class GraphQLClientBindingSpec extends Specification {
         service.connections == 1
     }
 
-    void "the HTTP client's own advice does not run, so the registry is asked once for the client of a method"() {
+    void "clients with different configuration classes do not share a connection"() {
         given:
-        FirstBoundClient client = context.getBean(FirstBoundClient)
-        RegistryRecorder registry = context.getBean(RegistryRecorder)
+        ApplicationContext fresh = ApplicationContext.run(properties())
+        SharedSocketClient shared = fresh.getBean(SharedSocketClient)
+        ConfiguredSocketClient configured = fresh.getBean(ConfiguredSocketClient)
+        CannedWebSocket service = server.applicationContext.getBean(CannedWebSocket)
+        service.resetTracking(0)
+
+        when:
+        Flux.zip(shared.plain("multiplex-a"), configured.plain("multiplex-b")).blockFirst(Duration.ofSeconds(10))
+
+        then:
+        service.connections == 2
+
+        cleanup:
+        fresh?.close()
+    }
+
+    void "the HTTP client's own advice does not run, so the registry is asked once for the client of a method"() {
+        given: "a context in which no method has been called"
+        ApplicationContext fresh = ApplicationContext.run(properties())
+        FirstBoundClient client = fresh.getBean(FirstBoundClient)
+        RegistryRecorder registry = fresh.getBean(RegistryRecorder)
+
+        when:
         client.seen()
-        int requests = registry.requests
+
+        then:
+        registry.requests == 1
 
         when:
         client.seen()
         client.seen()
 
         then:
-        registry.requests == requests
+        registry.requests == 1
+
+        cleanup:
+        fresh?.close()
+    }
+
+    private Map<String, Object> properties() {
+        ['spec.name': 'GraphQLClientBindingSpec', 'micronaut.http.services.bindings.url': server.URL.toString()]
     }
 }
