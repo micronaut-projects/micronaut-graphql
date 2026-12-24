@@ -276,7 +276,7 @@ class GraphQLTesterSpec extends Specification {
         "over HTTP"  | overHttp
     }
 
-    void "a response that is no stream has no incremental results, and fails the request unless it has errors: #kind"() {
+    void "a response that is no stream is read as a whole result, and not as an incremental one: #kind"() {
         given:
         def broken = GraphQLTester.create(new HttpGraphQLTransport(client, "/incremental/" + kind, jsonMapper), jsonMapper)
 
@@ -298,6 +298,8 @@ class GraphQLTesterSpec extends Specification {
         "nodata"     | null                                             | "500 Internal Server Error"
         "json"       | null                                             | "200 OK"
         "error/json" | [[errors: [[message: "down"]], hasNext: true]]   | null
+        "whole"      | [[data: [books: [[title: "Excession"]]]]]        | null
+        "error/whole" | null                                            | "500 Internal Server Error"
     }
 
     void "an index of a path must be a number"() {
@@ -1217,11 +1219,19 @@ class GraphQLTesterSpec extends Specification {
 
         @Post(value = "/error/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> error(String kind) {
+            if (kind == "whole") {
+                return HttpResponse.serverError('{"data":{"books":[]}}').contentType(MediaType.APPLICATION_JSON_TYPE)
+            }
             String result = '{"errors":[{"message":"down"}],"hasNext":true}'
             return kind == "json"
                     ? HttpResponse.serverError(result).contentType(MediaType.APPLICATION_JSON_TYPE)
                     : HttpResponse.serverError("\r\n---\r\nContent-Type: application/json\r\n\r\n" + result + "\r\n-----\r\n")
                             .contentType(MediaType.of('multipart/mixed; boundary="-"'))
+        }
+
+        @Post(value = "/whole", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> whole() {
+            return HttpResponse.ok('{"data":{"books":[{"title":"Excession"}]}}').contentType(MediaType.APPLICATION_JSON_TYPE)
         }
 
         @Post(value = "/nodata", consumes = MediaType.ALL, produces = MediaType.ALL)
