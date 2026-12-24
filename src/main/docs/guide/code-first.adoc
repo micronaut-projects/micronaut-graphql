@@ -10,6 +10,11 @@ Here is the input type for `addBook`:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
+[.multi-language-text.lang-scala]
+--
+NOTE: The processor does not accept a Scala `enum` as an argument or an input field yet, because its class is abstract. That is why the Scala versions of `BookInput` and of the `books` method have no `genre`, and neither do the `books` field and the `BookInput` type of their schema. A Scala `enum` works in the types that resolvers return, as in `Book`.
+--
+
 A value is nullable unless its type is primitive, it is annotated non-null, as with `@NonNull` above, or it is in a class or package annotated with JSpecify `@NullMarked`. To annotate only what can be `null`, mark the package:
 
 .src/main/java/example/package-info.java
@@ -170,6 +175,7 @@ In a class or package annotated with JSpecify `@NullMarked`, and in the classes 
 Language notes:
 
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
+* *Scala*: annotate the elements of a list after their type, as in `java.util.List[Book @NonNull]`. Declare lists as `java.util.List`, and values that may be absent as `java.util.Optional` or `@Nullable`: the processor does not know Scala's own collections and `Option`.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables, wildcards without an upper bound such as `?` or `? super Book`), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
@@ -256,6 +262,7 @@ Which comments the processor sees depends on the compiler:
 | KSP | KDoc.
 | kapt | KDoc, which kapt keeps in the Java stubs that javac compiles.
 | Groovy | Groovydoc, only when the compiler keeps it, with the `groovydoc` optimization option: with Gradle, `groovyOptions.optimizationOptions.groovydoc = true` in the `GroovyCompile` task. Without it, only `@GraphQLDescription` describes the schema.
+| Scala | Scaladoc.
 | Python | Docstrings: that of the class, of the method, or the string that follows a field.
 |===
 
@@ -269,6 +276,11 @@ tasks.withType(JavaCompile).configureEach {
 ----
 
 With KSP, pass `arg("micronaut.graphql.schema.descriptions", "none")` in the `ksp` block, and with kapt in its `arguments` block. Groovy reads the option from the system properties of its compiler, as described in <<annotated-resolvers, Annotated Resolvers>>.
+
+[.multi-language-text.lang-scala]
+--
+With Scala, pass `-P:micronaut-scala:micronaut.graphql.schema.descriptions=none` to the compiler.
+--
 
 == Directives
 

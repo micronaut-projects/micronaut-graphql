@@ -10,7 +10,7 @@ pluginManagement {
 }
 
 plugins {
-    id("io.micronaut.build.shared.settings") version "8.2.10"
+    id("io.micronaut.build.shared.settings") version "8.4.0"
 }
 
 enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
@@ -68,6 +68,12 @@ include 'docs-examples:client-java'
 include 'docs-examples:client-kotlin'
 include 'docs-examples:client-groovy'
 include 'docs-examples:client-python'
+include 'docs-examples:hello-world-scala'
+include 'docs-examples:code-first-scala'
+include 'docs-examples:guide-scala'
+include 'docs-examples:security-scala'
+include 'docs-examples:microprofile-scala'
+include 'docs-examples:client-scala'
 
 [
         "chat",

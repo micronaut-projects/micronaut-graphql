@@ -1,0 +1,59 @@
+package io.micronaut.graphql.docs
+
+import io.micronaut.graphql.test.GraphQLTester
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest
+import jakarta.inject.Inject
+import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
+import org.junit.jupiter.api.Test
+
+@MicronautTest
+class CatalogApiTest @Inject() (tester: GraphQLTester):
+
+  @Test
+  def theSchemaIsGeneratedFromTheMethods(): Unit =
+    val sdl = GeneratedSchema.sdl
+    assertTrue(sdl.contains("book(id: ID!): Book"), sdl)
+    assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl)
+    assertTrue(sdl.contains("""recentBooks(limit: Int! = 2): [Book!]! @deprecated(reason: "Use books instead")"""), sdl)
+    assertTrue(sdl.contains("\"A published book\"\ntype Book {"), sdl)
+    assertTrue(sdl.contains("genre: Genre\n"), sdl)
+    assertTrue(sdl.contains("enum Genre {"), sdl)
+
+  @Test
+  def theMethodsResolveTheSchema(): Unit =
+    tester.document("{ books { title genre summary label } }")
+      .execute()
+      .path("books[2].summary").entity(classOf[String]).isEqualTo("Ancillary Justice (300000 sold)")
+      .path("books[2].genre").entity(classOf[String]).isEqualTo("SCIENCE_FICTION")
+
+    tester.document("{ recentBooks { title } }")
+      .execute()
+      .path("recentBooks").entityList(classOf[Object]).hasSize(2)
+
+    tester.document("{ recentBooks(limit: -1) { title } }")
+      .execute()
+      .errors()
+      .satisfy(errors => assertEquals(1, errors.size, errors.toString))
+
+    tester.document("{ bookPage(first: 1) { edges { node { title } cursor } pageInfo { hasNextPage endCursor } } }")
+      .execute()
+      .path("bookPage.edges[0].node.title").entity(classOf[String]).isEqualTo("Excession")
+
+    tester.document("""mutation { addBook(input: {title: "Provenance"}) { id title } }""")
+      .execute()
+      .path("addBook.title").entity(classOf[String]).isEqualTo("Provenance")
+
+  @Test
+  def aBatchedFieldResolvesTheBooksOfASelectionAtOnce(): Unit =
+    tester.document("{ books { title salesRank } }")
+      .execute()
+      .path("books[1].salesRank").entity(classOf[Integer]).isEqualTo(1)
+
+  @Test
+  def theDocumentationCommentsDescribeTheSchema(): Unit =
+    val sdl = GeneratedSchema.sdl
+    assertTrue(sdl.contains("A published novel."), sdl)
+    assertTrue(sdl.contains("the title, such as"), sdl)
+    tester.document("{ novels { title } }")
+      .execute()
+      .path("novels[0].title").entity(classOf[String]).isEqualTo("Dune")

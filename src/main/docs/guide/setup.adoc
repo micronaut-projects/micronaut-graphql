@@ -26,6 +26,28 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |<<testing, Testing>>
 |===
 
+[[scala-setup]]
+[.multi-language-text.lang-scala]
+--
+For Scala, set up the Micronaut compiler plugin as described in the https://micronaut-projects.github.io/micronaut-scala/1.0.0-M4/guide/#buildTools[Micronaut Scala guide]. The plugin loads annotation processors from the compile classpath instead of from an annotation processor path. In Gradle:
+
+[source,groovy,subs="attributes+"]
+----
+dependencies {
+    scalaCompilerPlugins "io.micronaut.scala:micronaut-inject-scala_3.9.0:1.0.0-M4" // <1>
+    compileOnly("io.micronaut.graphql:micronaut-graphql-processor:{version}") { // <2>
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME)) // <3>
+        }
+    }
+    runtimeOnly "io.micronaut.scala:micronaut-runtime-scala:1.0.0-M4"
+}
+----
+<1> The suffix of the name is the full Scala version of the application.
+<2> Add the other `annotationProcessor` modules of this guide in the same way.
+<3> `compileOnly` leaves out the runtime dependencies of a dependency, and a processor needs its own to run. This asks for them for the processor only.
+--
+
 The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
 
 By default, the GraphQL endpoint is exposed at `/graphql` and accepts specification-compliant HTTP requests:

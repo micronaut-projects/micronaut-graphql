@@ -71,6 +71,11 @@ An object whose own class has no introspection, such as one of a subclass in a m
 
 If a record declares an accessor itself, annotate the accessor, not the component: the Java compiler gives `@RolesAllowed` and `@Secured` on a component only to an accessor that it generates. With kapt, annotate the getter of a Kotlin property, as `@get:RolesAllowed`. The build fails when a restricting annotation is missing there, which the processor reads from the source: it does not see one on a class that was compiled before, such as one of a library, or that resolver methods return only as `Object` or in a map.
 
+[.multi-language-text.lang-scala]
+--
+In Scala, an annotation of a constructor parameter does not reach the getter of its property. Put it there with the `getter` meta-annotation of `scala.annotation.meta`, as `@(RolesAllowed @getter)` above.
+--
+
 Access annotations protect what resolver methods do and what properties return, not what clients send. No rule is checked when an input object is built, so an access annotation on the class of an input type, or on its properties, setters or constructor parameters, has no effect, and fails the build. Annotate the resolver method that takes the input, or check the value there. It is only a warning when the annotation permits everyone, or when the class is also read as output, or may be: when another module declares it, or a resolver method returns `Object`, a map, a wildcard such as `List<? extends Account>`, or an interface whose implementations are not all known.
 
 == Introspection and schema access

@@ -11,6 +11,11 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add the processor to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 The example below pages its books with Micronaut Data's `Pageable`, which needs the Micronaut Data model:
 
 dependency:micronaut-data-model[groupId="io.micronaut.data"]
@@ -45,6 +50,11 @@ snippet::io.micronaut.graphql.docs.BookRepository[project-base="docs-examples/co
 Then write a `@GraphQLApi` controller with `@Query`, `@Mutation`, and `@Field` methods. With no `.graphqls` files on the schema path, the annotation processor derives the schema automatically from your types and resolver signatures and writes it to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` at build time:
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="imports,clazz"]
+
+[.multi-language-text.lang-scala]
+--
+NOTE: The processor does not accept a Scala `enum` as an argument or an input field yet, because its class is abstract. That is why the Scala versions of `BookInput` and of the `books` method have no `genre`. Leave `(genre: SCIENCE_FICTION)` out of the query below, which then returns all three books. A Scala `enum` works in the types that resolvers return, as in `Book`.
+--
 
 NOTE: Prefer wiring a `graphql.GraphQL` bean directly with GraphQL Java instead of using annotations? See <<graphql-bean, Configuring the GraphQL Bean>>.
 
