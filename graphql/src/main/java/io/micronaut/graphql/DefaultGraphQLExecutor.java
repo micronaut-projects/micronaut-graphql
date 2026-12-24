@@ -210,9 +210,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         stage.whenComplete((result, error) -> {
             GraphQLRequestOutcome outcome = GraphQLRequestOutcome.of(result, error);
             try {
-                propagatedContext.propagate(() -> complete(observations, outcome, result, error));
+                ContextCleanup.run(propagatedContext, () -> complete(observations, outcome, result, error));
             } catch (Throwable e) {
-                LOG.warn("The context of a GraphQL request could not be restored for its observers", e);
+                // of the context, as the failure of an observer is caught
+                LOG.warn("The context of a GraphQL request could not be left after its observers were told", e);
             }
         });
         return stage;
@@ -312,7 +313,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                propagatedContext.propagate(() -> {
+                ContextCleanup.run(propagatedContext, () -> {
                     cancelQuietly(stage);
                     proceeded.cancel();
                 });
@@ -449,7 +450,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         // cancelling the result cancels the stage in progress: the customizer, or the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                runIn(propagatedContext, () -> {
+                ContextCleanup.run(contextOf(propagatedContext), () -> {
                     customized.cancel(false);
                     execution.cancel();
                 });
@@ -571,7 +572,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         // Java's own cancellation only stops it from starting further data fetchers
         InFlightFetches fetches = new InFlightFetches();
         executionInput.getGraphQLContext().put(InFlightFetches.KEY, fetches);
-        Runnable cancel = () -> runIn(propagatedContext, () -> {
+        Runnable cancel = () -> ContextCleanup.run(contextOf(propagatedContext), () -> {
             executionInput.cancel();
             fetches.cancel();
         });
@@ -620,7 +621,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @param action  the action
      */
     private static void runIn(@Nullable PropagatedContext context, Runnable action) {
-        (context == null ? PropagatedContext.empty() : context).propagate(action);
+        contextOf(context).propagate(action);
+    }
+
+    /**
+     * @return the context of a request, or the empty one, rather than that of the thread, if it has none
+     */
+    private static PropagatedContext contextOf(@Nullable PropagatedContext context) {
+        return context == null ? PropagatedContext.empty() : context;
     }
 
     /**
