@@ -5,7 +5,11 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,8 +39,17 @@ public final class GoldenFiles {
             write(expectedDirectory, actual);
         }
         Map<String, String> expected = read(expectedDirectory, SUFFIX);
-        assertEquals(expected.keySet(), actual.keySet());
-        expected.forEach((file, content) -> assertEquals(content, actual.get(file), file));
+        Set<String> differing = new TreeSet<>(expected.keySet());
+        differing.addAll(actual.keySet());
+        differing.removeIf(file -> Objects.equals(expected.get(file), actual.get(file)));
+        assertEquals(join(expected, differing), join(actual, differing), () -> "Files that differ from "
+            + expectedDirectory + ": " + differing + "; run with UPDATE_GOLDEN_FILES=true and review the diff");
+    }
+
+    private static String join(Map<String, String> contents, Set<String> files) {
+        return files.stream()
+            .map(file -> "=== " + file + "\n" + contents.getOrDefault(file, "(no file)\n"))
+            .collect(Collectors.joining());
     }
 
     private static Map<String, String> read(Path directory, String suffix) {
