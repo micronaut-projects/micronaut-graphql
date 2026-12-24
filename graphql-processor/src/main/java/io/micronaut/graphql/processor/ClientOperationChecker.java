@@ -95,7 +95,8 @@ final class ClientOperationChecker {
     private final OperationDefinition operation;
     private final MethodElement method;
     private final SerdeImports serdeImports;
-    private final boolean serde;
+    // whether the client reads with Micronaut Serialization
+    final boolean serde;
     private final Set<String> checkedInputs = new HashSet<>();
     /**
      * The list depths of the input types, computed once for all the input objects that the operation's

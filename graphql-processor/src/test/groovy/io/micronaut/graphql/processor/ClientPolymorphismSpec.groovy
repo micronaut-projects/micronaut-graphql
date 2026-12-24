@@ -89,10 +89,6 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             SEALED, LIST,
             "{ things { ... on Book { id } ... on Film { id } } }",
             "{ things { __typename ... on Book { id } ... on Film { id } } }"],
-        ["a type that lacks it",
-            SEALED, "Named",
-            "{ thing { ... on Book { __typename id } ... on Film { id } } }",
-            "{ thing { __typename ... on Book { __typename id } ... on Film { id } } }"],
         ["beside a spread fragment",
             SEALED, "Named",
             "{ node { ...N } }\nfragment N on Node { id }\n",
@@ -145,16 +141,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             SEALED, "Named",
             "query (\$a: Boolean!) { node { id __typename @include(if: \$a) } }",
             "query (\$a: Boolean!) { node { __typename id __typename @include(if: \$a) } }"],
-        ["only in the fragments on each type",
-            SEALED, "Named",
-            "{ thing { ... on Book { __typename id } ... on Film { __typename id } } }",
-            "{ thing { __typename ... on Book { __typename id } ... on Film { __typename id } } }"],
         ["an object type read into an interface",
             SEALED, "Named",
-            "{ book { id } }",
-            "{ book { __typename id } }"],
-        ["a concrete subtype, whose @JsonTypeInfo Jackson Databind inherits",
-            SEALED, "SB",
             "{ book { id } }",
             "{ book { __typename id } }"],
         ["a list of lists",
@@ -214,6 +202,19 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             "@Serdeable interface Named {} @Serdeable record Shelf(" + INFO + "@Nullable Named item) {}", "Shelf",
             "{ shelf { item { id } } }",
             "{ shelf { item { __typename id } } }"],
+        ["@JsonTypeInfo on a custom annotation",
+            SEALED.replace(INFO, "@Polymorphic ") + "@JacksonAnnotationsInside " + INFO
+                + "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @interface Polymorphic {}", "Named",
+            "{ node { id } }",
+            "{ node { __typename id } }"],
+        ["a concrete class with its own @JsonTypeInfo",
+            INFO + "@Serdeable record Named(String id) {}", "Named",
+            "{ node { id } }",
+            "{ node { __typename id } }"],
+        ["an alias in the fragment on one type only",
+            SEALED, "Named",
+            "{ thing { ... on Book { __typename id } ... on Film { id } } }",
+            "{ thing { __typename ... on Book { __typename id } ... on Film { id } } }"],
         ["an interface whose subtypes are not known",
             SEALED.replace("sealed interface Named permits SB, SF", "interface Named"), "Named",
             "{ node { id } }",
@@ -227,24 +228,6 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     void setup() {
         Files.writeString(clientDir.resolve("schema.graphqls"), SCHEMA)
-    }
-
-    @Unroll
-    void "a result that can be read compiles without a warning: #description"() {
-        when:
-        build(types, method)
-
-        then:
-        warnings() == []
-
-        where:
-        description                        | types   | method
-        "listed subtypes"                  | NAMED   | '@GraphQLOperation("{ node { __typename id ... on Book { title } ... on Film { minutes } } }") @Nullable Named named();'
-        "permitted subtypes"               | SEALED  | '@GraphQLOperation("{ node { __typename id } }") @Nullable Named named();'
-        "a list of a union"                | NAMED   | '@GraphQLOperation("{ things { __typename ... on Book { id title } ... on Film { id minutes } } }") java.util.List<Named> things();'
-        "a named fragment"                 | SEALED  | '@GraphQLOperation("{ node { ...N } } fragment N on Node { __typename id }") @Nullable Named named();'
-        "an object type with its subtype"  | SEALED  | '@GraphQLOperation("{ book { __typename id } }") @Nullable Named book();'
-        "a deduced subtype"                | '@JsonTypeInfo(use = JsonTypeInfo.Id.DEDUCTION) @Serdeable sealed interface Named permits X {} @Serdeable record X(String id) implements Named {}' | '@GraphQLOperation("{ node { id } }") @Nullable Named named();'
     }
 
     @Unroll
@@ -283,20 +266,26 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
     @Unroll
     void "a document that needs nothing is sent byte for byte as written: #description"() {
         when:
-        def operation = compile(types, "Named", document)
+        def operation = compile(types, returnType, document)
 
         then:
         operation.stringValue(PREPARED, "document").get() == document
         operation.stringValue(PREPARED, "sha256").get() == sha256(document)
 
         where:
-        description           | types   | document
-        "already selected"    | SEALED  | "# c\r\n{  node{ __typename,id }  }\n\n"
-        "from a fragment"     | SEALED  | "{ node { ...N } } fragment N on Node { __typename id }"
-        "another property"    | SEALED.replace('property = "__typename"', 'property = "id"') | "{ node { __typename: id } }"
-        "no @JsonTypeInfo"    | '@Serdeable interface Named {}' | "{ node { id } }"
-        "a deduced subtype"   | '@JsonTypeInfo(use = JsonTypeInfo.Id.DEDUCTION) @Serdeable sealed interface Named permits X {} @Serdeable record X(String id) implements Named {}' | "{ node { id } }"
-        "a concrete class"    | '@Serdeable record Named(String id) {}' | "{ node { id } }"
+        description           | returnType | types   | document
+        "already selected"    | "Named"    | SEALED  | "# c\r\n{  node{ __typename,id }  }\n\n"
+        "from a fragment"     | "Named"    | SEALED  | "{ node { ...N } } fragment N on Node { __typename id }"
+        "another property"    | "Named"    | SEALED.replace('property = "__typename"', 'property = "id"') | "{ node { __typename: id } }"
+        "no @JsonTypeInfo"    | "Named"    | '@Serdeable interface Named {}' | "{ node { id } }"
+        "a deduced subtype"   | "Named"    | '@JsonTypeInfo(use = JsonTypeInfo.Id.DEDUCTION) @Serdeable sealed interface Named permits X {} @Serdeable record X(String id) implements Named {}' | "{ node { id } }"
+        "a concrete class"    | "Named"    | '@Serdeable record Named(String id) {}' | "{ node { id } }"
+        "a key from another field" | "Named" | SEALED | "{ node { __typename: id } }"
+        "a key from another field on each type" | "Named" | SEALED | "{ thing { ... on Book { __typename: id } ... on Film { __typename: id } } }"
+        "in the fragments on each type" | "Named" | SEALED | "{ thing { ... on Book { __typename id } ... on Film { __typename id } } }"
+        "a concrete subtype, which Micronaut Serialization reads without it" | "SB" | SEALED | "{ book { id } }"
+        "a property of a concrete subtype" | "Shelf" | SEALED + '@Serdeable record Shelf(@Nullable SB item) {}' | "{ shelf { item { id } } }"
+        "a wrapper object" | "Named" | SEALED.replace('property = "__typename"', 'property = "__typename", include = JsonTypeInfo.As.WRAPPER_OBJECT') | "{ node { id } }"
     }
 
     @Unroll
@@ -310,9 +299,9 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
         where:
         document << [
-            "{ node { __typename: id } }",
+            "query (\$a: Boolean!) { node { __typename: id @include(if: \$a) } }",
             "{ node { ... on Book { __typename: id } } }",
-            "{ node { ...N } } fragment N on Node { __typename: id }"
+            "query (\$a: Boolean!) { node { ...N @include(if: \$a) } } fragment N on Node { __typename: id }"
         ]
     }
 
@@ -374,33 +363,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         definition.getRequiredMethod("plain").stringValue(PREPARED, "document").get() == "{ node { ...N } } fragment N on Node { id }"
     }
 
-    void "a possible type without a subtype is not reported, as a model may leave types out"() {
-        given:
-        String only = INFO + '''
-            @Serdeable sealed interface Named permits SB {}
-            @Serdeable @JsonTypeName("Book") record SB(String id) implements Named {}
-            '''
-
-        when:
-        build(only, '@GraphQLOperation("{ node { __typename id } }") @Nullable Named named();')
-
-        then:
-        warnings() == []
-
-        when:
-        build(PARTIAL, '@GraphQLOperation("{ node { __typename id } }") @Nullable Named named();')
-
-        then:
-        warnings() == []
-    }
-
-    void "a subtype named for no object type of the schema is a warning"() {
-        when:
-        build(SEALED, '@GraphQLOperation("{ book { __typename id } }") @Nullable Named book();')
-
-        then:
-        warnings() == []
-
+    void "a subtype named for no object type of the schema compiles without a warning"() {
         when:
         build(INFO + '''
             @Serdeable sealed interface Named permits SB, SM {}
@@ -409,34 +372,23 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             ''', '@GraphQLOperation("{ book { __typename id } }") @Nullable Named book();')
 
         then:
-        warnings() == ["The result of PolyClient.book is read into a subtype of test.Named by __typename, but the schema has no object type SM (test.SM). Give the subtype the name of its object type with @JsonSubTypes or @JsonTypeName"]
+        warnings() == []
     }
 
-    void "a nested class without a name is named with its outer class"() {
+    void "a concrete sealed class of Java is checked as any class"() {
         when:
-        build(INFO + '''
-            @JsonSubTypes(@JsonSubTypes.Type(Outer.Book.class))
-            @Serdeable interface Named {}
-            class Outer {
-                @Serdeable record Book(String id) implements Named {}
+        build('''
+            @Serdeable sealed class Named permits Sub {
+                private String title;
+                public @Nullable String getTitle() { return title; }
+                public void setTitle(@Nullable String title) { this.title = title; }
             }
-            ''', '@GraphQLOperation("{ book { __typename id } }") @Nullable Named book();')
-
-        then:
-        warnings().size() == 1
-        warnings()[0].contains('no object type Outer$Book (test.Outer$Book)')
-    }
-
-    void "the default class needs no object type of its name"() {
-        when:
-        build(INFO.replace('"__typename"', '"__typename", defaultImpl = Unknown.class') + '''
-            @Serdeable sealed interface Named permits SB, Unknown {}
-            @Serdeable @JsonTypeName("Book") record SB(String id) implements Named {}
-            @Serdeable record Unknown() implements Named {}
+            @Serdeable final class Sub extends Named {}
             ''', '@GraphQLOperation("{ node { id } }") @Nullable Named named();')
 
         then:
-        warnings() == []
+        def e = thrown(RuntimeException)
+        e.message.contains("The property title of test.Named is not selected")
     }
 
     void "nothing is added without a schema"() {
@@ -446,19 +398,6 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
         then:
         operation.stringValue(PREPARED, "document").get() == "{ node { id } }"
-    }
-
-    void "the subtypes that a concrete subtype lists are known"() {
-        when:
-        build(INFO + '''
-            @Serdeable sealed interface Named permits SB {}
-            @Serdeable @JsonTypeName("Book") @JsonSubTypes(@JsonSubTypes.Type(value = SF.class, name = "Film"))
-            non-sealed class SB implements Named {}
-            @Serdeable class SF extends SB {}
-            ''', '@GraphQLOperation("{ node { __typename id } }") @Nullable Named named();')
-
-        then:
-        warnings() == []
     }
 
     @Timeout(60)

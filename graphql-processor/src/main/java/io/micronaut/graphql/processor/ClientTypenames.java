@@ -34,7 +34,6 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -54,7 +53,6 @@ final class ClientTypenames {
     private static final String TYPENAME = Introspection.TypeNameMetaFieldDef.getName();
     private static final String TYPE_INFO = "com.fasterxml.jackson.annotation.JsonTypeInfo";
     private static final String SUB_TYPES = "com.fasterxml.jackson.annotation.JsonSubTypes";
-    private static final String TYPE_NAME = "com.fasterxml.jackson.annotation.JsonTypeName";
     /**
      * The members that name the class of a value whose {@code __typename} is not that of a subtype.
      */
@@ -69,7 +67,6 @@ final class ClientTypenames {
     private final GraphQLSchema schema;
     private final Set<SourceLocation> selectionSets = new LinkedHashSet<>();
     private final Set<Read> read = new HashSet<>();
-    private final Set<String> misnamed = new HashSet<>();
 
     ClientTypenames(ClientSelectionChecker checker, ClientOperationChecker parent, GraphQLSchema schema) {
         this.checker = checker;
@@ -117,32 +114,35 @@ final class ClientTypenames {
         // what says how the value is read, the nearest first
         List<Element> sources = Stream.concat(Stream.ofNullable(property),
             JavaTypes.hierarchy(javaType).stream().flatMap(source -> Stream.concat(parent.mixins(source), Stream.of(source)))).toList();
-        Element typeInfo = sources.stream().filter(source -> source.hasAnnotation(TYPE_INFO)).findFirst().orElse(null);
-        boolean byTypename = typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent();
+        Element typeInfo = sources.stream().filter(source -> source.hasStereotype(TYPE_INFO)).findFirst().orElse(null);
+        // Micronaut Serialization reads a concrete class that only inherits @JsonTypeInfo as any other class
+        boolean inherited = parent.serde && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
+            && (property == null || !property.hasStereotype(TYPE_INFO))
+            && Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO));
+        boolean byTypename = !inherited && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
+            // Jackson reads the name from the key of the wrapping object
+            && !typeInfo.stringValue(TYPE_INFO, "include").filter("WRAPPER_OBJECT"::equals).isPresent();
         // the subtypes of a type may hold the type again
         if (!read.add(new Read(JavaTypes.describe(javaType), byTypename, type.getName(), selections))) {
             return;
         }
         Map<String, Selection> fields = checker.collect(type, selections);
-        if (byTypename && !isSubscription(type)) {
-            Selection typename = fields.get(TYPENAME);
-            if (typename == null || typename.conditional() || !typename.name().equals(TYPENAME)) {
-                selections.occurrences().stream().map(ClientSelectionChecker.Occurrence::selectionSet)
-                    .filter(selectionSet -> !selectsTypename(selectionSet))
-                    .forEach(selectionSet -> selectionSets.add(selectionSet.getSourceLocation()));
-            }
+        // nothing to add where a value of every possible type has the key without a condition
+        if (byTypename && !isSubscription(type) && !ClientSelectionChecker.possibleTypes(schema, type).stream()
+            .map(object -> checker.collect(object, selections).get(TYPENAME))
+            .allMatch(key -> key != null && !key.conditional())) {
+            selections.occurrences().stream().map(ClientSelectionChecker.Occurrence::selectionSet)
+                .filter(selectionSet -> !selectsTypename(selectionSet))
+                .forEach(selectionSet -> selectionSets.add(selectionSet.getSourceLocation()));
         }
-        Map<String, Subtype> subtypes = new LinkedHashMap<>();
+        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
         collectSubtypes(sources, subtypes);
         if ((javaType.isInterface() || javaType.isAbstract()) && !javaType.isSealed()) {
             // kapt does not show that a type of Kotlin is sealed, nor which classes it permits
-            parent.packageClasses(javaType).forEach(found -> subtypes.putIfAbsent(found.getName(), new Subtype(found, List.of())));
+            parent.packageClasses(javaType).forEach(found -> subtypes.putIfAbsent(found.getName(), found));
         }
-        subtypes.values().removeIf(subtype -> !subtype.type().isAssignable(javaType.getName()));
-        if (byTypename && typeInfo.stringValue(TYPE_INFO, "use").filter("NAME"::equals).isPresent()) {
-            checkNames(javaType, subtypes);
-        }
-        Stream.concat(Stream.of(javaType), subtypes.values().stream().map(subtype -> withTypeArguments(subtype.type(), javaType))).forEach(valueType ->
+        subtypes.values().removeIf(subtype -> !subtype.isAssignable(javaType.getName()));
+        Stream.concat(Stream.of(javaType), subtypes.values().stream().map(subtype -> withTypeArguments(subtype, javaType))).forEach(valueType ->
             ClientSelectionChecker.readProperties(valueType).forEach((name, read) -> {
                 Selection field = fields.get(name);
                 if (field != null) {
@@ -184,61 +184,26 @@ final class ClientTypenames {
     /**
      * Adds the subtypes that annotations name or a sealed type permits, and those of each.
      */
-    private void collectSubtypes(List<? extends Element> sources, Map<String, Subtype> subtypes) {
-        boolean listed = false;
+    private void collectSubtypes(List<? extends Element> sources, Map<String, ClassElement> subtypes) {
         for (Element source : sources) {
             for (Map.Entry<String, String> member : DEFAULTS) {
-                source.stringValue(member.getKey(), member.getValue()).ifPresent(name -> addSubtype(name, List.of(), subtypes));
+                source.stringValue(member.getKey(), member.getValue()).ifPresent(name -> parent.classElement(name).ifPresent(type -> addSubtype(type, subtypes)));
             }
             for (AnnotationValue<Annotation> entry : source.findAnnotation(SUB_TYPES).map(a -> a.getAnnotations("value")).orElse(List.of())) {
-                listed = true;
-                List<String> names = Stream.concat(entry.stringValue("name").stream(), Stream.of(entry.stringValues("names")))
-                    .filter(name -> !name.isEmpty()).toList();
-                entry.stringValue().ifPresent(name -> addSubtype(name, names.isEmpty() ? null : names, subtypes));
+                entry.stringValue().ifPresent(name -> parent.classElement(name).ifPresent(type -> addSubtype(type, subtypes)));
             }
-        }
-        for (Element source : sources) {
             if (source instanceof ClassElement type && type.isSealed()) {
-                for (ClassElement subtype : type.getPermittedSubclasses()) {
-                    // Jackson Databind does not know a permitted class that a list leaves out
-                    addSubtype(subtype, listed ? List.of() : null, subtypes);
-                }
+                type.getPermittedSubclasses().forEach(subtype -> addSubtype(subtype, subtypes));
             }
         }
     }
 
-    private void addSubtype(String className, @Nullable List<String> names, Map<String, Subtype> subtypes) {
-        parent.classElement(className).ifPresent(type -> addSubtype(type, names, subtypes));
-    }
-
-    /**
-     * @param names the names of the subtype, or null for its own
-     */
-    private void addSubtype(ClassElement type, @Nullable List<String> names, Map<String, Subtype> subtypes) {
-        if (!subtypes.containsKey(type.getName())) {
-            // a nested class is named with its outer class, as in Outer$Book
-            String className = type.getName().substring(type.getName().lastIndexOf('.') + 1);
-            boolean abstractType = type.isInterface() || type.isAbstract() || type.isSealed();
-            subtypes.put(type.getName(), new Subtype(type, names != null ? names : abstractType ? List.of()
-                : List.of(type.stringValue(TYPE_NAME).filter(name -> !name.isEmpty()).orElse(className))));
+    private void addSubtype(ClassElement type, Map<String, ClassElement> subtypes) {
+        if (subtypes.putIfAbsent(type.getName(), type) == null) {
             collectSubtypes(List.of(type), subtypes);
         }
     }
 
-    private void checkNames(ClassElement javaType, Map<String, Subtype> subtypes) {
-        List<String> unknown = new ArrayList<>();
-        subtypes.values().forEach(subtype -> subtype.names().stream().filter(name -> !(schema.getType(name) instanceof GraphQLObjectType))
-            .forEach(name -> unknown.add(name + " (" + subtype.type().getName() + ")")));
-        if (!unknown.isEmpty() && misnamed.add(javaType.getName())) {
-            parent.warn("The result of " + parent.describe() + " is read into a subtype of " + javaType.getName() + " by __typename, but the"
-                + " schema has no object type " + String.join(", ", unknown) + ". Give the subtype the name of its object type with"
-                + " @JsonSubTypes or @JsonTypeName");
-        }
-    }
-
     private record Read(String javaType, boolean byTypename, String type, Selections selections) {
-    }
-
-    private record Subtype(ClassElement type, List<String> names) {
     }
 }

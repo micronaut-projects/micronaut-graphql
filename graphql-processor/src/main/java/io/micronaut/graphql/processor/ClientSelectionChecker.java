@@ -373,8 +373,7 @@ final class ClientSelectionChecker {
                 + ", which is not a class with properties");
             return;
         }
-        // KSP does not report a sealed class of Kotlin as abstract
-        if (type.isInterface() || type.isAbstract() || type.isSealed()) {
+        if (type.isInterface() || type.isAbstract() || KspSources.isKotlinSealed(type)) {
             // a polymorphic type, whose subtypes the JSON mapper picks
             return;
         }
@@ -631,19 +630,21 @@ final class ClientSelectionChecker {
         if (fragmentType.getName().equals(parentType.getName())) {
             return true;
         }
-        List<GraphQLObjectType> objects;
-        if (parentType instanceof GraphQLObjectType object) {
-            objects = List.of(object);
-        } else if (parentType instanceof GraphQLInterfaceType anInterface) {
-            objects = schema.getImplementations(anInterface);
-        } else if (parentType instanceof GraphQLUnionType union) {
-            objects = union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-        } else {
-            return false;
-        }
-        return objects.stream().allMatch(object -> fragmentType instanceof GraphQLObjectType
+        return possibleTypes(schema, parentType).stream().allMatch(object -> fragmentType instanceof GraphQLObjectType
             ? fragmentType.getName().equals(object.getName())
             : schema.isPossibleType(fragmentType, object));
+    }
+
+    /**
+     * @return the object types that a value of a type may be
+     */
+    static List<GraphQLObjectType> possibleTypes(GraphQLSchema schema, GraphQLCompositeType type) {
+        return switch (type) {
+            case GraphQLObjectType object -> List.of(object);
+            case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
+            case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+            default -> List.of();
+        };
     }
 
     private Set<String> syntacticKeys(SelectionSet selectionSet) {
