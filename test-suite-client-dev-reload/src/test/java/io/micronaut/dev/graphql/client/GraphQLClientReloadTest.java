@@ -323,12 +323,64 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void aDocumentThatWasNotCompiledIsToldOfOnceASourceThatDidNotCompileIsFixed() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            Path compiled = Files.createDirectories(project.resolve("compiled/graphql-client"));
+            Files.writeString(compiled.resolve("schema.graphqls"), SCHEMA);
+            Files.writeString(compiled.resolve("book.graphql"), DOCUMENT);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=" + compiled);
+            startClient(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            // the edit of the source is undone: no class changed, so the application goes on
+            int generation = harness.generation();
+            changeDocumentWhileASourceDoesNotCompile(harness, CHANGED_DOCUMENT);
+            assertFalse(warned(appender, "book.graphql"), "The reloader warns before the sources compile");
+            changeCaller(harness, CALLER);
+            await("The reloader warns of the document", () -> warned(appender, "book.graphql"));
+            assertEquals(generation, harness.generation());
+
+            // the source is changed: the application restarts, with another reloader
+            appender.list.clear();
+            changeDocumentWhileASourceDoesNotCompile(harness, CHANGED_DOCUMENT + " ");
+            assertFalse(warned(appender, "book.graphql"), "The reloader warns before the sources compile");
+            changeCaller(harness, CALLER.replace(".title()", ".title() + \"!\""));
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            await("The reloader warns of the document", () -> warned(appender, "book.graphql"));
+            assertEquals("first!", title(harness));
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
     void theReloaderExistsInTheDevelopmentRuntimeOnly() throws Exception {
         for (boolean developmentMode : new boolean[] {false, true}) {
             try (ApplicationContext context = ApplicationContext.run(Map.of(DevelopmentMode.PROPERTY, developmentMode))) {
                 assertFalse(context.containsBean(Class.forName(RELOADER)));
             }
         }
+    }
+
+    /**
+     * Leaves the runtime with a failure of the compilation that the reloader asked for, for a source that has nothing to
+     * do with the document.
+     */
+    private void changeDocumentWhileASourceDoesNotCompile(ReloadHarness harness, String content) throws Exception {
+        changeCaller(harness, CALLER.replace("return", "retrun"));
+        await("The source does not compile", () -> harness.runtime().lastFailure().isPresent());
+        Object failure = harness.runtime().lastFailure().orElseThrow();
+        Path document = Files.writeString(project.resolve("src/main/resources").resolve(DOCUMENT_FILE), content);
+        harness.runtime().changed(Set.of(document), Set.of());
+        await("The sources do not compile for the document", () -> harness.runtime().lastFailure().filter(last -> last != failure).isPresent());
+    }
+
+    /**
+     * Changes a source without the harness, which would fail the reload for the last failure.
+     */
+    private void changeCaller(ReloadHarness harness, String content) throws IOException {
+        harness.runtime().changed(Set.of(Files.writeString(project.resolve("src/main/java/example/Caller.java"), content)), Set.of());
     }
 
     private void startClient(ReloadHarness harness, String schema) {

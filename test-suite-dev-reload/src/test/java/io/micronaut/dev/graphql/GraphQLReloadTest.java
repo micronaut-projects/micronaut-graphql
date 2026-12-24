@@ -541,6 +541,40 @@ class GraphQLReloadTest {
     }
 
     @Test
+    void aSchemaFileThatWasNotCompiledIsToldOfOnceASourceThatDidNotCompileIsFixed() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            Path compiled = Files.createDirectories(project.resolve("compiled/src/main/resources/graphql"));
+            Files.writeString(compiled.resolve("schema.graphqls"), BOOK_SCHEMA);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=" + compiled);
+            String other = "package example; public class Other { }";
+            harness.source("example.Other", other);
+            startBooks(harness);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            // a source that has nothing to do with the schema fails the compilation that the reloader asks for. The
+            // harness would fail these reloads, for the last failure
+            int generation = harness.generation();
+            Path source = Files.writeString(project.resolve("src/main/java/example/Other.java"), "package example; public clas Other { }");
+            harness.runtime().changed(Set.of(source), Set.of());
+            await("The source does not compile", () -> harness.runtime().lastFailure().isPresent());
+            Object failure = harness.runtime().lastFailure().orElseThrow();
+            Path schema = Files.writeString(project.resolve("src/main/resources").resolve(SCHEMA_FILE), BOOK_SCHEMA_WITH_PAGES);
+            harness.runtime().changed(Set.of(schema), Set.of());
+            await("The sources do not compile for the schema", () -> harness.runtime().lastFailure().filter(last -> last != failure).isPresent());
+            assertFalse(warned(appender, "schema.graphqls"), "The reloader warns before the sources compile");
+
+            // the edit of the source is undone: no class changed, so the application goes on with the old schema
+            Files.writeString(source, other);
+            harness.runtime().changed(Set.of(source), Set.of());
+            await("The reloader warns of the schema file", () -> warned(appender, "schema.graphqls"));
+            assertEquals(generation, harness.generation());
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
     void configurationTheRequestsAreServedWithRestartsTheApplication() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             startBooks(harness);

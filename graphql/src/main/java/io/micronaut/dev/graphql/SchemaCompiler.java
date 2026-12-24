@@ -24,7 +24,9 @@ import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -43,11 +45,20 @@ final class SchemaCompiler {
 
     private static final Logger LOG = LoggerFactory.getLogger(SchemaCompiler.class);
 
+    /**
+     * How often to look whether a compilation that failed was recovered from.
+     */
+    private static final Duration RECOVERY_INTERVAL = Duration.ofMillis(200);
+
     private final DevRuntime runtime;
     /**
      * Whether a compilation is asked for that has not started, which takes every file changed until it does.
      */
     private final AtomicBoolean requested = new AtomicBoolean();
+    /**
+     * How many compilations started.
+     */
+    private final AtomicInteger compilations = new AtomicInteger();
 
     /**
      * @param runtime The development runtime
@@ -71,13 +82,38 @@ final class SchemaCompiler {
         }
         runtime.whenReady().thenRunAsync(() -> {
             requested.set(false);
+            int compilation = compilations.incrementAndGet();
             runtime.reload();
-            if (runtime.lastFailure().isEmpty()) {
+            if (awaitCompiled(compilation)) {
                 runtime.context().filter(BeanContext::isRunning).ifPresent(compiled);
             }
         }, task -> Thread.ofVirtual().name("graphql-schema-compiler").start(task)).exceptionally(e -> {
             LOG.warn("Could not compile the changed GraphQL schema files: {}", e.getMessage(), e);
             return null;
         });
+    }
+
+    /**
+     * Waits while a compilation that failed was not recovered from. A source that is fixed is compiled without this bean,
+     * which the runtime does not tell of it: it may not even change a class.
+     *
+     * @param compilation The number of the compilation
+     * @return Whether the sources compiled, rather than that a later compilation replaced this one or the runtime closed
+     */
+    private boolean awaitCompiled(int compilation) {
+        while (runtime.lastFailure().isPresent()) {
+            if (compilation != compilations.get() || !runtime.isReloading() && runtime.context().filter(BeanContext::isRunning).isEmpty()) {
+                return false;
+            }
+            try {
+                Thread.sleep(RECOVERY_INTERVAL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        // the failure is cleared before the application restarts
+        runtime.whenReady().join();
+        return true;
     }
 }
