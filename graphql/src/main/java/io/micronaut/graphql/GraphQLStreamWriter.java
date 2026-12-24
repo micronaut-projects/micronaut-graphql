@@ -69,13 +69,7 @@ final class GraphQLStreamWriter {
         } catch (IllegalArgumentException e) {
             throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
         }
-        BigDecimal eventStream = BigDecimal.ZERO;
-        for (MediaType range : accept) {
-            if (range.getName().equalsIgnoreCase(MediaType.TEXT_EVENT_STREAM)) {
-                // the best of the ranges that name it, as for the JSON media types
-                eventStream = eventStream.max(GraphQLMediaTypeNegotiator.parseQuality(range));
-            }
-        }
+        BigDecimal eventStream = GraphQLMediaTypeNegotiator.namedQuality(accept, MediaType.TEXT_EVENT_STREAM_TYPE);
         if (eventStream.signum() <= 0) {
             return EventStreamPreference.NONE;
         }
