@@ -247,27 +247,31 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             return false;
         }
         for (Selection<?> selection : selectionSet.getSelections()) {
-            if (selection instanceof DirectivesContainer<?> container && !included(container.getDirectives(), variables)) {
-                // neither executed nor deferred
-                continue;
+            // one that is excluded is neither executed nor deferred
+            boolean executed = !(selection instanceof DirectivesContainer<?> container) || included(container.getDirectives(), variables);
+            if (executed && defers(selection, fragments, variables, visited)) {
+                return true;
             }
-            if (selection instanceof Field field) {
-                if (defers(field.getSelectionSet(), fragments, variables, visited)) {
-                    return true;
-                }
-            } else if (selection instanceof InlineFragment fragment) {
-                if (deferred(fragment.getDirectives(), variables) || defers(fragment.getSelectionSet(), fragments, variables, visited)) {
-                    return true;
-                }
-            } else if (selection instanceof FragmentSpread spread) {
-                if (deferred(spread.getDirectives(), variables)) {
-                    return true;
-                }
-                FragmentDefinition fragment = fragments.get(spread.getName());
-                if (fragment != null && visited.add(spread.getName()) && defers(fragment.getSelectionSet(), fragments, variables, visited)) {
-                    return true;
-                }
+        }
+        return false;
+    }
+
+    private static boolean defers(Selection<?> selection,
+                                  Map<String, FragmentDefinition> fragments,
+                                  Map<String, Object> variables,
+                                  Set<String> visited) {
+        if (selection instanceof Field field) {
+            return defers(field.getSelectionSet(), fragments, variables, visited);
+        }
+        if (selection instanceof InlineFragment fragment) {
+            return deferred(fragment.getDirectives(), variables) || defers(fragment.getSelectionSet(), fragments, variables, visited);
+        }
+        if (selection instanceof FragmentSpread spread) {
+            if (deferred(spread.getDirectives(), variables)) {
+                return true;
             }
+            FragmentDefinition fragment = fragments.get(spread.getName());
+            return fragment != null && visited.add(spread.getName()) && defers(fragment.getSelectionSet(), fragments, variables, visited);
         }
         return false;
     }

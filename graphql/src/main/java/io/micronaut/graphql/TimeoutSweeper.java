@@ -108,7 +108,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * the timeout would wait; and apart from the other timeouts, whose completion callbacks may
      * block.
      */
-    private static final Executor COMPLETER = task -> Thread.ofVirtual()
+    private static final Executor DEFAULT_COMPLETER = task -> Thread.ofVirtual()
             .name("graphql-timeout-completer-" + COMPLETERS.incrementAndGet())
             .start(task);
     /**
@@ -123,7 +123,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * the operation's resolvers hold, and apart from the sweeper, which what stopping runs, such
      * as the callbacks of the pending values that it cancels, must not hold up.
      */
-    private static final Executor STOPPER = task -> Thread.ofVirtual().name("graphql-timeout-stopper").start(task);
+    private static final Executor DEFAULT_STOPPER = task -> Thread.ofVirtual().name("graphql-timeout-stopper").start(task);
 
     /**
      * Completes the operations that time out. Not final for tests, which wait for it to have done so.
@@ -215,7 +215,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param errorResult builds the result for timed out and shut down operations
      */
     TimeoutSweeper(Duration linger, Executor completer, BiFunction<GraphQLErrorType, String, ExecutionResult> errorResult) {
-        this(linger, completer, DEFAULT_CLOSE_WAIT, STOPPER, errorResult);
+        this(linger, completer, DEFAULT_CLOSE_WAIT, DEFAULT_STOPPER, errorResult);
     }
 
     /**
@@ -224,7 +224,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param closeWait how long {@link #close()} waits for the sweeper to end the operations in flight
      */
     TimeoutSweeper(Duration linger, Executor completer, Duration closeWait) {
-        this(linger, completer, closeWait, STOPPER);
+        this(linger, completer, closeWait, DEFAULT_STOPPER);
     }
 
     /**
@@ -244,6 +244,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param stopper     the executor that stops the operations that time out, apart from the completer
      * @param errorResult builds the result for timed out and shut down operations
      */
+    @SuppressWarnings("java:S2637") // it does set the completer
     TimeoutSweeper(Duration linger, Executor completer, Duration closeWait, Executor stopper,
                    BiFunction<GraphQLErrorType, String, ExecutionResult> errorResult) {
         this.linger = linger.toNanos();
@@ -274,14 +275,14 @@ final class TimeoutSweeper implements AutoCloseable {
      * thread for each, which no resolver can hold
      */
     static Executor defaultCompleter() {
-        return COMPLETER;
+        return DEFAULT_COMPLETER;
     }
 
     /**
      * @return the executor that ends each operation on a thread of its own as the application
      * shuts down
      */
-    static Executor shutdownCompleter() {
+    static Executor defaultShutdownCompleter() {
         return SHUTDOWN_COMPLETER;
     }
 
@@ -339,7 +340,7 @@ final class TimeoutSweeper implements AutoCloseable {
         Entry previous = tail.getAndSet(entry);
         // links the entry for the sweeper, which may see the tail before the link; a release
         // store, so that the sweeper sees the entry's fields, without a full fence
-        Entry.NEXT.setRelease(previous, entry);
+        Entry.NEXT_ENTRY.setRelease(previous, entry);
         if (closed) {
             // the sweeper ended the operations in flight when it closed, perhaps before this one
             settle(entry, Entry.SHUT_DOWN, SHUTDOWN_MESSAGE);
@@ -816,14 +817,14 @@ final class TimeoutSweeper implements AutoCloseable {
         static final int TIMED_OUT = 2;
         static final int SHUT_DOWN = 3;
 
-        private static final VarHandle NEXT;
-        private static final VarHandle STATE;
+        private static final VarHandle NEXT_ENTRY;
+        private static final VarHandle ENTRY_STATE;
 
         static {
             try {
                 MethodHandles.Lookup lookup = MethodHandles.lookup();
-                NEXT = lookup.findVarHandle(Entry.class, "next", Entry.class);
-                STATE = lookup.findVarHandle(Entry.class, "state", int.class);
+                NEXT_ENTRY = lookup.findVarHandle(Entry.class, "next", Entry.class);
+                ENTRY_STATE = lookup.findVarHandle(Entry.class, "state", int.class);
             } catch (ReflectiveOperationException e) {
                 throw new ExceptionInInitializerError(e);
             }
@@ -858,7 +859,7 @@ final class TimeoutSweeper implements AutoCloseable {
          * @return the next entry, as its operation linked it
          */
         private @Nullable Entry next() {
-            return (Entry) NEXT.getAcquire(this);
+            return (Entry) NEXT_ENTRY.getAcquire(this);
         }
 
         /**
@@ -888,7 +889,7 @@ final class TimeoutSweeper implements AutoCloseable {
         }
 
         private boolean claim(int outcome) {
-            return state == PENDING && STATE.compareAndSet(this, PENDING, outcome);
+            return state == PENDING && ENTRY_STATE.compareAndSet(this, PENDING, outcome);
         }
 
         /**

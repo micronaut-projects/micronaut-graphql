@@ -90,7 +90,7 @@ final class OperationStreams {
         // one that is added meanwhile sees that the executor is closed
         List<CompletableFuture<Void>> ending = new ArrayList<>();
         for (ExecutionInput executionInput : inFlight.keySet()) {
-            ending.add(CompletableFuture.runAsync(() -> endOnClose(executionInput), TimeoutSweeper.shutdownCompleter()));
+            ending.add(CompletableFuture.runAsync(() -> endOnClose(executionInput), TimeoutSweeper.defaultShutdownCompleter()));
         }
         return CompletableFuture.allOf(ending.toArray(CompletableFuture[]::new));
     }

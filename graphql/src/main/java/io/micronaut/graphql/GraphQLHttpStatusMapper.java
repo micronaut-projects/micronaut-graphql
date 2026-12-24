@@ -84,22 +84,30 @@ final class GraphQLHttpStatusMapper {
             return result.getErrors().isEmpty() ? HttpStatus.OK.getCode() : httpConfiguration.getPartialSuccessStatus();
         }
         for (GraphQLError error : result.getErrors()) {
-            ErrorClassification classification = error.getErrorType();
-            if (classification == ErrorType.InvalidSyntax || classification == GraphQLErrorType.BAD_REQUEST) {
-                return BAD_REQUEST.getCode();
-            }
-            if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
-                return UNPROCESSABLE_ENTITY.getCode();
-            }
-            if (classification == GraphQLErrorType.TIMEOUT) {
-                return httpConfiguration.getExecutionTimeoutStatus();
-            }
-            if (classification == GraphQLErrorType.UNAVAILABLE) {
-                return HttpStatus.SERVICE_UNAVAILABLE.getCode();
+            Integer status = status(error.getErrorType());
+            if (status != null) {
+                return status;
             }
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
         return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    /**
+     * @return the status that an error of the classification gives a response without data, or
+     * {@code null} if the next error, if any, decides
+     */
+    private @Nullable Integer status(@Nullable ErrorClassification classification) {
+        if (classification == ErrorType.InvalidSyntax || classification == GraphQLErrorType.BAD_REQUEST) {
+            return BAD_REQUEST.getCode();
+        }
+        if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
+            return UNPROCESSABLE_ENTITY.getCode();
+        }
+        if (classification == GraphQLErrorType.TIMEOUT) {
+            return httpConfiguration.getExecutionTimeoutStatus();
+        }
+        return classification == GraphQLErrorType.UNAVAILABLE ? HttpStatus.SERVICE_UNAVAILABLE.getCode() : null;
     }
 
     /**
