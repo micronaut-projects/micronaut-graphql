@@ -54,6 +54,7 @@ public final class GraphQLResponses {
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
     private static final String ERRORS = "errors";
     private static final String EXTENSIONS = "extensions";
+    private static final int MAX_INDEX_DIGITS = String.valueOf(Integer.MAX_VALUE).length();
 
     private GraphQLResponses() {
     }
@@ -290,8 +291,8 @@ public final class GraphQLResponses {
     /**
      * The index a number of a path gives, checked before it is narrowed to an {@code int}.
      *
-     * @return the index; {@link Long#MAX_VALUE} for an integer too large for any list; or -1 for
-     * a negative number or one that is not an integer
+     * @return the index; one more than {@link Integer#MAX_VALUE} for a number too large for any list; or
+     * -1 for a negative number or one that is not an integer
      */
     static long exactIndex(Number index) {
         if (index instanceof Integer || index instanceof Long || index instanceof Short || index instanceof Byte) {
@@ -310,12 +311,16 @@ public final class GraphQLResponses {
             }
             decimal = BigDecimal.valueOf(value);
         }
-        if (decimal.signum() < 0) {
-            return -1;
+        if (decimal.signum() <= 0) {
+            return decimal.signum();
+        }
+        // the digits before the decimal point, which tell the size without writing out the number
+        long digits = (long) decimal.precision() - decimal.scale();
+        if (digits > MAX_INDEX_DIGITS) {
+            return Integer.MAX_VALUE + 1L;
         }
         try {
-            BigInteger integer = decimal.toBigIntegerExact();
-            return integer.bitLength() < Integer.SIZE ? integer.longValue() : Integer.MAX_VALUE + 1L;
+            return digits < 1 ? -1 : Math.min(decimal.longValueExact(), Integer.MAX_VALUE + 1L);
         } catch (ArithmeticException e) {
             // not an integer
             return -1;
