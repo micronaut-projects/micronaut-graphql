@@ -3,6 +3,7 @@ releaseHistory: Release History
 platform: Platform Requirements
 breaks: Breaking Changes
 migration: Upgrading from 5.x
+migration-tools-reference: Moving from Micronaut GraphQL Tools
 quickStart: Quick Start
 setup: Setup
 annotated-resolvers: Annotated Resolvers

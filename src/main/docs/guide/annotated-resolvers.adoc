@@ -331,7 +331,7 @@ For example, register a custom scalar from `graphql-java-extended-scalars`:
 
 snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
 
-Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`, `Upload`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
+Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`, `Upload`) are wired automatically unless overridden by a api:graphql.binding.GraphQLScalarProvider[] or api:graphql.binding.RuntimeWiringConfigurer[] bean.
 
 == Printing the schema
 
