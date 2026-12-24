@@ -141,7 +141,7 @@ public final class ChangedFilesCompiler {
             }
             try {
                 Thread.sleep(RECOVERY_INTERVAL);
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return false;
             }

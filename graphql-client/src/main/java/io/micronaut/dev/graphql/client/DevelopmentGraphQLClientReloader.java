@@ -256,7 +256,7 @@ final class DevelopmentGraphQLClientReloader {
         }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
-        } catch (IOException e) {
+        } catch (IOException _) {
             // deleted since it was found
             return "";
         } catch (NoSuchAlgorithmException e) {
