@@ -267,6 +267,15 @@ public class CannedApi {
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
             case "data-not-an-object-event" -> events("event: next\ndata: {\"data\":[]}\n\n");
+            case "event-that-is-not-json" -> events("event: next\ndata: {\"data\":sample}\n\n");
+            case "defer-sse-not-json" -> events("event: next\ndata: {\"data\":sample,\"hasNext\":true}\n\n");
+            case "defer-multipart-not-json" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n{\"data\":sample,\"hasNext\":true}\r\n--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            // a part whose first line should be a header
+            case "defer-multipart-without-headers" -> HttpResponse.ok(
+                    "--graphql\r\n[\"sample\"]\r\n\r\n--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
             case "truncated-events" -> events("event: next\ndata: {\"data\":{\"value\":\"a\"}}\n\n");
             case "quiet-events" -> HttpResponse.ok(Flux.concat(
                     Flux.just(next("a")),
