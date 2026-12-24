@@ -89,9 +89,14 @@ final class DevelopmentGraphQLClientReloader {
     private static final String DEFAULT_DIRECTORY = "graphql-client";
 
     /**
-     * The compiler option that names another directory, absolute or relative to the project directory.
+     * The processor option that names another directory, absolute or relative to the project directory.
      */
-    private static final String DIRECTORY_OPTION = "-Amicronaut.graphql.client.dir=";
+    private static final String DIRECTORY_OPTION = "micronaut.graphql.client.dir";
+
+    /**
+     * The argument that passes the option to the compiler.
+     */
+    private static final String DIRECTORY_ARGUMENT = "-A" + DIRECTORY_OPTION + "=";
 
     private final BeanContext beanContext;
     private final DevRuntime runtime;
@@ -149,10 +154,16 @@ final class DevelopmentGraphQLClientReloader {
         DevManifest manifest = runtime.manifest();
         for (SourceKind kind : SourceKind.values()) {
             for (String option : manifest.compileOptions(kind)) {
-                if (option.startsWith(DIRECTORY_OPTION)) {
-                    directories.add(manifest.projectDir().resolve(option.substring(DIRECTORY_OPTION.length())).normalize());
+                if (option.startsWith(DIRECTORY_ARGUMENT)) {
+                    directories.add(manifest.projectDir().resolve(option.substring(DIRECTORY_ARGUMENT.length())).normalize());
                 }
             }
+        }
+        // groovyc has no processor options: the processor reads a system property of the JVM that compiles, which is this
+        // one. The other compilers ignore the property
+        String property = System.getProperty(DIRECTORY_OPTION);
+        if (property != null && !property.isEmpty() && !manifest.sourceRoots(SourceKind.GROOVY).isEmpty()) {
+            directories.add(manifest.projectDir().resolve(property).normalize());
         }
         // of every root, not only those of the file that changed: a client may name a file of another root
         roots.forEach(root -> directories.add(root.resolve(DEFAULT_DIRECTORY).normalize()));

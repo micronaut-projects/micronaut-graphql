@@ -212,6 +212,33 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void theDirectoryThatASystemPropertyNamesForGroovyClientsIsFollowed() throws Exception {
+        // groovyc has no processor options: the runtime compiles Groovy in this JVM, whose system property is read
+        System.setProperty("micronaut.graphql.client.dir", project.resolve("src/main/resources/books").toString());
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.manifest("sources.groovy", "src/main/groovy");
+            harness.manifest("compile.groovy.output", "build/classes");
+            harness.resource("books/schema.graphqls", SCHEMA);
+            harness.resource("books/book.graphql", DOCUMENT);
+            harness.property("micronaut.server.port", "-1");
+            harness.source("example.Book", BOOK);
+            Path sources = Files.createDirectories(project.resolve("src/main/groovy/example"));
+            Files.writeString(sources.resolve("BookClient.groovy"), CLIENT.formatted(serviceUrl(), "schema.graphqls"));
+            Files.writeString(sources.resolve("Caller.groovy"), CALLER);
+            harness.start();
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource("books/book.graphql", CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("changed", title(harness));
+        } finally {
+            System.clearProperty("micronaut.graphql.client.dir");
+        }
+    }
+
+    @Test
     void aSchemaFileOfAnyExtensionThatAClientNamesIsFollowed() throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
@@ -396,9 +423,13 @@ class GraphQLClientReloadTest {
     private void startSources(ReloadHarness harness, String schema, String client) {
         harness.property("micronaut.server.port", "-1");
         harness.source("example.Book", BOOK);
-        harness.source("example.BookClient", client.formatted("http://localhost:" + service.getAddress().getPort(), schema));
+        harness.source("example.BookClient", client.formatted(serviceUrl(), schema));
         harness.source("example.Caller", CALLER);
         harness.start();
+    }
+
+    private String serviceUrl() {
+        return "http://localhost:" + service.getAddress().getPort();
     }
 
     private static String title(ReloadHarness harness) {

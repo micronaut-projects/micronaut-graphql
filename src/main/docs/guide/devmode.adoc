@@ -16,6 +16,20 @@ The annotation processor also compiles the documents of <<client, declarative cl
 
 The files are those in the `graphql-client` directory of a resource root that the development runtime watches, or in the directory that the `micronaut.graphql.client.dir` compiler option names, and the schema and documents that a client names outside it. A file outside the watched resource roots is not noticed: save a source file of the client, or ask the development runtime for a reload, after changing it. When the development runtime does not compile the module of a changed document, a warning says so, and the client keeps sending the document it was compiled with.
 
+For clients written in Groovy, the `micronaut.graphql.client.dir` system property of the application's JVM names the directory. The development runtime compiles Groovy in that JVM, and does not see the JVM arguments of the build's compiler daemon, so set the property for both. With Gradle:
+
+.build.gradle
+[source,groovy]
+----
+def clientDir = "-Dmicronaut.graphql.client.dir=${file("src/main/resources/books")}".toString()
+tasks.named("compileGroovy") {
+    groovyOptions.forkOptions.jvmArgs += clientDir
+}
+tasks.named("mnDev") {
+    jvmArgs(clientDir)
+}
+----
+
 == Schemas the application parses
 
 When the application defines its own `GraphQL` bean, or names the files with `graphql.schema.locations`, the files are read when the `GraphQL` bean is created, and that bean is recreated without a restart. So are the singletons it is built from that the context holds, `TypeDefinitionRegistry`, `RuntimeWiring`, `GraphQLSchema` and `GraphQLCodeRegistry`, and the beans that received one of them. This happens when a schema file (`.graphqls`, `.graphql` or `.gqls`) changes under `src/main/resources` or another resource root the development runtime watches.

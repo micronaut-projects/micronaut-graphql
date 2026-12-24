@@ -20,6 +20,7 @@ dependencies {
     testImplementation(mn.micronaut.dev.tck)
     // the reload harness compiles the application under test with the processors on the test classpath
     testImplementation(mn.micronaut.inject.java)
+    testImplementation(mn.micronaut.inject.groovy)
     testImplementation(projects.micronautGraphqlProcessor)
     testImplementation(mnSerde.micronaut.serde.processor)
     testImplementation(platform(mnTest.micronaut.test.bom))
