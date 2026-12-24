@@ -30,6 +30,7 @@ import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationFieldParameters;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
@@ -49,7 +50,9 @@ import java.util.Set;
  * <p>It also records the environments of the fields whose data fetchers fail, for the
  * {@link GraphQLError} methods that take them, when the execution's context holds
  * {@link FetchEnvironments}, and registers the pending values of the data fetchers with the
- * execution's {@link InFlightFetches}, which cancelling the execution cancels.</p>
+ * execution's {@link InFlightFetches}, which cancelling the execution cancels. Each event of a
+ * subscription starts with empty caches in the data loaders of the {@link DataLoaderRegistrar}
+ * beans.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -99,6 +102,19 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                     .build()));
         }
         return super.beginExecuteOperation(parameters, state);
+    }
+
+    @Override
+    public @Nullable InstrumentationContext<ExecutionResult> beginSubscribedFieldEvent(
+            InstrumentationFieldParameters parameters,
+            @Nullable InstrumentationState state) {
+        // the events of a subscription are executed with the same data loaders, whose caches
+        // would give a later event the values that an earlier one loaded
+        RegistrarDataLoaders loaders = parameters.getExecutionContext().getGraphQLContext().get(RegistrarDataLoaders.KEY);
+        if (loaders != null) {
+            loaders.clearCaches();
+        }
+        return super.beginSubscribedFieldEvent(parameters, state);
     }
 
     @Override

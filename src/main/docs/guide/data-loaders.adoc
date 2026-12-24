@@ -16,6 +16,8 @@ snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-
 
 Every `DataLoaderRegistrar` bean is invoked once before each operation starts, populating a fresh per-request `DataLoaderRegistry` so cached keys are never shared across requests. Any `org.dataloader.instrumentation.DataLoaderInstrumentation` beans (including Micronaut Micrometer metrics and OpenTelemetry tracing) automatically instrument those loaders.
 
+Each event of a subscription starts with empty caches in those loaders. A `ValueCache` or a `CacheMap` that a loader is given, and the loaders of a `DataLoaderRegistry` bean, are left as they are.
+
 == Supplying a custom `DataLoaderRegistry` bean
 
 If you need full control over registry creation — for instance, using a `ScheduledDataLoaderRegistry` with a custom dispatch predicate — declare a `@Prototype` `DataLoaderRegistry` bean with `@Bean(preDestroy = "close")`:
