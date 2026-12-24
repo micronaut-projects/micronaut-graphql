@@ -57,6 +57,9 @@ snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/
 <3> The user of the operations of this connection.
 <4> The connection is acknowledged.
 
+[.lang-typescript]
+NOTE: In TypeScript, the interceptor is an `async` generator, whose entries it yields. The validator returns a `Promise` of the `Authentication` of the token, or of `null` for an unknown token.
+
 Each connection has a context of its own, which its interceptors are given. The entries it has when an operation starts are in the `GraphQLContext` of the operation, and of no other connection's. A resolver parameter takes one with `@ContextValue`.
 
 The user goes there under the key `GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY`, as the `Authentication` of Micronaut Security, or another `java.security.Principal`. It takes the place of the user of the HTTP request that opened the connection for the operations of the connection: the <<security, access annotations>> are checked against its roles, and an `Authentication` or `Principal` parameter of a resolver method takes it, as it takes the user of a request over HTTP:

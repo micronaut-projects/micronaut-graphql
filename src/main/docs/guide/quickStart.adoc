@@ -11,6 +11,9 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+[.lang-typescript]
+NOTE: For TypeScript, put `micronaut-graphql-processor` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+
 The example below pages its books with Micronaut Data's `Pageable`, which needs the Micronaut Data model:
 
 dependency:micronaut-data-model[groupId="io.micronaut.data"]
@@ -41,6 +44,9 @@ snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-fi
 The books come from a repository. A Micronaut Data repository would do; this one keeps them in memory:
 
 snippet::io.micronaut.graphql.docs.BookRepository[project-base="docs-examples/code-first", tags="imports,clazz"]
+
+[.lang-typescript]
+NOTE: In TypeScript, `@OneObject` gives the class one instance for all event loops, which its state needs: without it, every event loop has an instance with books of its own.
 
 Then write a `@GraphQLApi` controller with `@Query`, `@Mutation`, and `@Field` methods. With no `.graphqls` files on the schema path, the annotation processor derives the schema automatically from your types and resolver signatures and writes it to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` at build time:
 

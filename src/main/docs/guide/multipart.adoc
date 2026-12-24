@@ -33,9 +33,18 @@ snippet::io.micronaut.graphql.docs.UploadInput[project-base="docs-examples/guide
 
 snippet::io.micronaut.graphql.docs.UploadApi[project-base="docs-examples/guide", tags="clazz"]
 
+[.lang-typescript]
+NOTE: In TypeScript, `@ExecuteOn` keeps the reading of the files off the event loops. The method then runs on an instance that belongs to a worker, so keep state in another bean, see https://docs.micronaut.io/latest/guide/#tsAsync[Promises and Blocking Calls].
+
 The module wires `GraphQLUploadScalar.UPLOAD` when the schema declares a scalar named `Upload`. Any other Java type bound to it is a compilation error.
 
-In a <<code-first, code-first schema>>, a `CompletedFileUpload` maps to `Upload`, and the generated schema declares `scalar Upload` when a method or an input class uses one. The method above gives the same schema when its types are annotated non-null, as in `@NonNull List<@NonNull CompletedFileUpload> files`.
+In a <<code-first, code-first schema>>, a `CompletedFileUpload` maps to `Upload`, and the generated schema declares `scalar Upload` when a method or an input class uses one.
+
+[.lang-java.lang-kotlin.lang-groovy.lang-python]
+The method above gives the same schema when its types are annotated non-null, as in `@NonNull List<@NonNull CompletedFileUpload> files`.
+
+[.lang-typescript]
+The method above gives the same schema when its class and `UploadInput` are annotated with `@NullMarked`.
 
 To use a scalar of your own named `Upload`, wire it with a `RuntimeWiringConfigurer`, which replaces that of the module. If its values are of another Java type, map the type to it with `@GraphQLScalar("Upload")`, or with the `micronaut.graphql.schema.scalars` option, see <<code-first, Code-first Schemas>>.
 
@@ -44,6 +53,9 @@ To use a scalar of your own named `Upload`, wire it with a `RuntimeWiringConfigu
 An application that builds its own `GraphQL` bean declares the scalar in its schema in the same way, and adds `GraphQLUploadScalar.UPLOAD` to the runtime wiring, since GraphQL Java rejects a schema that declares a scalar its wiring does not implement. A data fetcher reads an upload from its arguments as a `CompletedFileUpload`:
 
 snippet::io.micronaut.graphql.docs.UploadFactory[project-base="docs-examples/hello-world", source="test", tags="wiring"]
+
+[.lang-typescript]
+NOTE: A data fetcher written as a TypeScript function runs on an event loop, which reading a large file holds up. Take large files in an annotated method with `@ExecuteOn`, as above.
 
 == Sending a file
 

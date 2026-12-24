@@ -26,6 +26,9 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |<<testing, Testing>>
 |===
 
+[.lang-typescript]
+NOTE: For TypeScript, put the `annotationProcessor` modules on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+
 The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
 
 By default, the GraphQL endpoint is exposed at `/graphql` and accepts specification-compliant HTTP requests:
