@@ -1,0 +1,384 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.env.PropertySource
+import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.NonBlocking
+import io.micronaut.graphql.annotation.Batched
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
+import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import jakarta.inject.Singleton
+import org.dataloader.DataLoader
+import org.dataloader.DataLoaderFactory
+import org.dataloader.DataLoaderRegistry
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
+
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Checks {@code graphql.execution.field-timeout} and {@code graphql.execution.field-timeouts}.
+ */
+class FieldTimeoutSpec extends Specification {
+
+    static final String SPEC = "FieldTimeoutSpec"
+    static volatile CountDownLatch interrupted
+    static volatile CountDownLatch started
+    static volatile CompletableFuture<String> pending
+    static volatile CompletableFuture<List<String>> batch
+
+    @AutoCleanup
+    ApplicationContext context
+
+    def setup() {
+        interrupted = new CountDownLatch(1)
+        started = new CountDownLatch(1)
+        pending = new CompletableFuture<>()
+        batch = new CompletableFuture<>()
+    }
+
+    def cleanup() {
+        pending.complete("released")
+        batch.complete(["released"])
+    }
+
+    private void run(Map<String, Object> configuration) {
+        context = ApplicationContext.run(["spec.name": SPEC] + configuration)
+    }
+
+    private CompletionStage<ExecutionResult> start(String query) {
+        context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build())
+    }
+
+    private ExecutionResult execute(String query) {
+        start(query).toCompletableFuture().get(20, TimeUnit.SECONDS)
+    }
+
+    private static List<List<Object>> errors(ExecutionResult result) {
+        result.errors.collect { [it.path.join("."), it.errorType as String, it.message] }
+    }
+
+    private static String timedOut(String coordinate) {
+        "The field $coordinate did not complete within PT0.2S"
+    }
+
+    void "a blocking resolver is interrupted and the other fields still answer"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.blocking": "200ms")
+
+        when:
+        def result = execute('{ blocking ok }')
+
+        then:
+        result.data == [blocking: null, ok: "ok"]
+        errors(result) == [["blocking", "TIMEOUT", timedOut("Query.blocking")]]
+        interrupted.await(10, TimeUnit.SECONDS)
+    }
+
+    void "an asynchronous resolver gives partial data, and its value is left alone"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.async": "200ms")
+
+        when:
+        def result = execute('{ async ok }')
+
+        then:
+        result.data == [async: null, ok: "ok"]
+        errors(result) == [["async", "TIMEOUT", timedOut("Query.async")]]
+        !pending.done
+    }
+
+    void "a batched resolver times out each field, and the batch is not cancelled"() {
+        given:
+        run("graphql.execution.field-timeouts.Item.batched": "200ms")
+
+        when:
+        def result = execute('{ items { name batched } }')
+
+        then:
+        result.data == [items: [[name: "item", batched: null], [name: "item", batched: null]]]
+        errors(result)*.get(0).sort() == ["items.0.batched", "items.1.batched"]
+        errors(result)*.get(1).unique() == ["TIMEOUT"]
+        !batch.done
+    }
+
+    void "a value of a data loader that another field shares is not cancelled"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.loaded": "200ms")
+
+        when:
+        def answer = start('{ loaded alsoLoaded }')
+        Thread.sleep(600)
+        batch.complete(["value"])
+        def result = answer.toCompletableFuture().get(20, TimeUnit.SECONDS)
+
+        then:
+        result.data == [loaded: null, alsoLoaded: "value"]
+        errors(result) == [["loaded", "TIMEOUT", timedOut("Query.loaded")]]
+    }
+
+    void "a non-null field that times out nulls its parent"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.required": "200ms")
+
+        when:
+        def result = execute('{ required ok }')
+
+        then:
+        result.data == null
+        errors(result) == [["required", "TIMEOUT", timedOut("Query.required")]]
+    }
+
+    void "the default applies to every pending field, but not to a property or to the calling thread"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms")
+
+        when:
+        def result = execute('{ blocking async ok onCallingThread items { name } }')
+
+        then:
+        result.data == [blocking: null, async: null, ok: "ok", onCallingThread: "late", items: [[name: "item"], [name: "item"]]]
+        errors(result)*.get(0).sort() == ["async", "blocking"]
+    }
+
+    void "a field that is named takes its own timeout instead of the default"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "graphql.execution.field-timeouts.Query.async": "1h")
+
+        when:
+        def answer = start('{ async }')
+        Thread.sleep(600)
+        pending.complete("value")
+
+        then:
+        answer.toCompletableFuture().get(20, TimeUnit.SECONDS).data == [async: "value"]
+    }
+
+    void "a coordinate of an interface applies to the types that implement it"() {
+        given:
+        run("graphql.execution.field-timeouts.Named.batched": "200ms")
+
+        expect:
+        errors(execute('{ items { batched } }'))*.get(1) == ["TIMEOUT", "TIMEOUT"]
+    }
+
+    void "a coordinate of a type takes precedence over that of its interface"() {
+        given:
+        run("graphql.execution.field-timeouts.Named.batched": "200ms",
+                "graphql.execution.field-timeouts.Item.batched": "1h")
+
+        when:
+        def answer = start('{ items { batched } }')
+        Thread.sleep(600)
+        batch.complete(["a", "b"])
+
+        then:
+        answer.toCompletableFuture().get(20, TimeUnit.SECONDS).data == [items: [[batched: "a"], [batched: "b"]]]
+    }
+
+    void "the GraphQL bean has field timeouts when the application calls it itself"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms")
+
+        when:
+        def result = context.getBean(GraphQL).execute('{ async ok }')
+
+        then: "the error is reported by GraphQL Java's own handler"
+        result.data == [async: null, ok: "ok"]
+        result.errors*.path == [["async"]]
+        result.errors[0].message.endsWith(timedOut("Query.async"))
+    }
+
+    void "a pending field is answered as unavailable when the application shuts down"() {
+        given:
+        run("graphql.execution.field-timeout": "1h")
+        def answer = start('{ blocking async }').toCompletableFuture()
+        assert started.await(10, TimeUnit.SECONDS)
+
+        when:
+        context.close()
+        def result = answer.get(20, TimeUnit.SECONDS)
+
+        then:
+        errors(result).sort { it[0] } == [
+                ["async", "UNAVAILABLE", "The field Query.async was stopped because the application is shutting down"],
+                ["blocking", "UNAVAILABLE", "The field Query.blocking was stopped because the application is shutting down"]]
+        interrupted.await(10, TimeUnit.SECONDS)
+    }
+
+    void "no field timeout adds no instrumentation"() {
+        given:
+        run([:])
+
+        expect:
+        !context.getBean(GraphQL).instrumentation.toString().contains("FieldTimeout")
+        !context.getBean(GraphQL).instrumentation.instrumentations.any { it instanceof FieldTimeoutInstrumentation }
+    }
+
+    void "the application does not start with #coordinate"() {
+        when:
+        run(("graphql.execution.field-timeouts." + coordinate): "1s")
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains(message)
+
+        where:
+        coordinate             || message
+        "Query.nope"           || "names Query.nope, which is no field of the schema"
+        "query.ok"             || "names query.ok, which is no field of the schema"
+        "Nope.ok"              || "names Nope.ok, which is no field of the schema"
+        "Query"                || "names Query, which is no field of the schema"
+        "Subscription.changes" || "the root field of a subscription has no timeout"
+    }
+
+    void "the application does not start when two interfaces disagree"() {
+        when:
+        run("graphql.execution.field-timeouts.Named.batched": "1s", "graphql.execution.field-timeouts.Other.batched": "2s")
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains("name Item.batched to choose one")
+    }
+
+    void "a timeout of #value for #property is refused"() {
+        when:
+        run((property): value)
+        context.getBean(GraphQLExecutionConfiguration)
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains(property)
+
+        where:
+        property                                    | value
+        "graphql.execution.field-timeout"           | "0s"
+        "graphql.execution.field-timeouts.Query.ok" | "-1s"
+        "graphql.execution.field-timeouts.Query.ok" | "soon"
+    }
+
+    void "an environment variable sets the default"() {
+        when:
+        context = ApplicationContext.builder().propertySources(
+                PropertySource.of("env", [GRAPHQL_EXECUTION_FIELD_TIMEOUT: "200ms"],
+                        PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE),
+                PropertySource.of("spec", ["spec.name": SPEC])).start()
+
+        then:
+        context.getBean(GraphQLExecutionConfiguration).fieldTimeout.toMillis() == 200
+    }
+
+    void "an environment variable cannot name a field, and stops the start"() {
+        when:
+        context = ApplicationContext.builder().propertySources(
+                PropertySource.of("env", [GRAPHQL_EXECUTION_FIELD_TIMEOUTS_QUERY_ASYNC: "1h"],
+                        PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE),
+                PropertySource.of("spec", ["spec.name": SPEC])).start()
+
+        then:
+        thrown(Exception)
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "FieldTimeoutSpec")
+    static class Schema implements TypeDefinitionRegistryConfigurer {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse('''
+                type Query { ok: String, blocking: String, async: String, required: String!, onCallingThread: String,
+                             loaded: String, alsoLoaded: String, items: [Item] }
+                interface Named { batched: String }
+                interface Other { batched: String }
+                type Item implements Named & Other { name: String, batched: String }
+                type Subscription { changes: String }
+            '''))
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "FieldTimeoutSpec")
+    static class Loaders implements DataLoaderRegistrar {
+        @Override
+        void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
+            registry.register("values", DataLoaderFactory.newDataLoader({ List<String> keys -> FieldTimeoutSpec.batch }))
+        }
+    }
+
+    static class Item {
+        String getName() { "item" }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = "FieldTimeoutSpec")
+    static class Api {
+        @Query
+        String ok() { "ok" }
+
+        @Query
+        String blocking() {
+            FieldTimeoutSpec.started.countDown()
+            block()
+        }
+
+        @Query
+        String required() { block() }
+
+        private static String block() {
+            try {
+                Thread.sleep(30_000)
+            } catch (InterruptedException ignored) {
+                FieldTimeoutSpec.interrupted.countDown()
+            }
+            "late"
+        }
+
+        @Query
+        CompletionStage<String> async() { FieldTimeoutSpec.pending }
+
+        @Query
+        @NonBlocking
+        String onCallingThread() {
+            Thread.sleep(600)
+            "late"
+        }
+
+        @Query
+        CompletionStage<String> loaded(DataLoader<String, String> values) { values.load("key") }
+
+        @Query
+        CompletionStage<String> alsoLoaded(DataLoader<String, String> values) { values.load("key") }
+
+        @Query
+        List<Item> items() { [new Item(), new Item()] }
+
+        @Field
+        @Batched
+        CompletionStage<List<String>> batched(@Source List<Item> items) { FieldTimeoutSpec.batch }
+    }
+}

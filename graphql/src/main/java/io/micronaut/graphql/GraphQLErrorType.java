@@ -38,7 +38,8 @@ public enum GraphQLErrorType implements ErrorClassification {
     OPERATION_NOT_ALLOWED,
 
     /**
-     * The operation ran longer than {@code graphql.execution.timeout} and was cancelled.
+     * The operation ran longer than {@code graphql.execution.timeout} and was cancelled, or a
+     * field ran longer than its field timeout.
      */
     TIMEOUT,
 

@@ -22,6 +22,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
+import io.micronaut.graphql.OffloadedFetch;
 import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
@@ -147,7 +148,7 @@ final class ResolverMethod {
             return propagatedContext.propagate(() -> adaptInvocation(call(arguments), adapter));
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
-        CompletableFuture<Object> future = new CompletableFuture<>();
+        CompletableFuture<Object> future = new OffloadedFetch<>();
         FutureTask<@Nullable Void> task = new FutureTask<>(() -> {
             try {
                 context.propagate(() -> completeWith(future, adaptInvocation(call(arguments), adapter)));
