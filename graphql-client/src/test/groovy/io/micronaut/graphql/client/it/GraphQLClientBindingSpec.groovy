@@ -63,4 +63,19 @@ class GraphQLClientBindingSpec extends Specification {
         then:
         thrown(ReadTimeoutException)
     }
+
+    void "the HTTP client's own advice does not run, so the registry is asked once for the client of a method"() {
+        given:
+        FirstBoundClient client = context.getBean(FirstBoundClient)
+        RegistryRecorder registry = context.getBean(RegistryRecorder)
+        client.seen()
+        int requests = registry.requests
+
+        when:
+        client.seen()
+        client.seen()
+
+        then:
+        registry.requests == requests
+    }
 }

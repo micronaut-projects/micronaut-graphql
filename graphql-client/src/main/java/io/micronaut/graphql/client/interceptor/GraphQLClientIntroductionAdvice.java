@@ -131,6 +131,15 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         this.headerProviders = List.copyOf(headerProviders);
     }
 
+    /**
+     * Runs ahead of the other introduction advices: {@code @GraphQLClient} is a {@code @Client},
+     * which binds that of the HTTP client too, and this one never proceeds to it.
+     */
+    @Override
+    public int getOrder() {
+        return HIGHEST_PRECEDENCE;
+    }
+
     @PreDestroy
     @Override
     public void close() {
