@@ -24,4 +24,18 @@ export class AuthorDataLoaderRegistrarTest {
 
         Assertions.assertEquals("Iain M. Banks", (await future).name);
     }
+
+    @Test
+    async anUnknownIdLeavesTheOthersOfTheBatch(): Promise<void> {
+        const registry = new DataLoaderRegistry();
+        this.registrar.registerDataLoaders(registry, GraphQLRequest.builder("{}").build());
+
+        const loader = registry.getDataLoader<string, Author | null>("authorById")!;
+        const known = loader.load("leckie");
+        const unknown = loader.load("nobody");
+        registry.dispatchAllWithCount();
+
+        Assertions.assertEquals("Ann Leckie", (await known)?.name);
+        Assertions.assertNull(await unknown);
+    }
 }
