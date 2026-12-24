@@ -76,7 +76,7 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
 
     /**
      * Whether to annotate the generated types with {@code @Serdeable}; the project then needs
-     * {@code micronaut-serde-api}.
+     * {@code micronaut-serde-jackson}.
      */
     @Parameter(property = "graphql.serdeable", defaultValue = "false")
     boolean serdeable;

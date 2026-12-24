@@ -14,6 +14,7 @@ dependencies {
     testImplementation(mnTest.junit.jupiter.params)
     testRuntimeOnly(mnTest.junit.jupiter.engine)
     testRuntimeOnly(mnTest.junit.platform.launcher)
-    // compiles the generated client sources that use @Serdeable
+    // the tests compile the generated client sources, which use @Serdeable, @JsonProperty and @JsonInclude
     testImplementation(mnSerde.micronaut.serde.api)
+    testRuntimeOnly(mn.jackson.annotations)
 }
