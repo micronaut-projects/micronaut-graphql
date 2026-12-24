@@ -173,18 +173,16 @@ graphql:
       Node.history: 1s
 ----
 
-`field-timeouts` names fields by schema coordinate, `Type.field`, and `field-timeout` applies to every other field. The type is an object type or an interface, which stands for the field of each type that implements it, unless that type is named itself. The application does not start when the schema has no such field, when two interfaces of one type give its field different timeouts and the type does not name it, or when a coordinate names the root field of a subscription.
+`field-timeouts` names fields by schema coordinate, `Type.field`, and `field-timeout` applies to every other field. The type is an object type or an interface, which stands for the types that implement it, unless one is named itself. The application does not start when the schema has no such field, when two interfaces give a field different timeouts and the type does not name it, or when a coordinate names the root field of a subscription, which `field-timeout` skips. With several `GraphQL` beans, each must have every named field. Coordinates are case-sensitive, so an environment variable cannot name one; use a placeholder, such as `Query.recommendations: ${RECOMMENDATIONS_TIMEOUT:500ms}`.
 
-Coordinates are case-sensitive, so do not name one with an environment variable, which fails the start of the application: `GRAPHQL_EXECUTION_FIELD_TIMEOUT` sets the default, and for a single field use a placeholder in the configuration file, such as `Query.recommendations: ${RECOMMENDATIONS_TIMEOUT:500ms}`.
+Only a pending value can be timed out, such as that of a `CompletionStage`, a reactive type, a <<data-loaders, data loader>>, or a resolver method on the `blocking` executor. Time counts from the fetch of the field, and includes the wait in the executor's queue and for the data loader to be dispatched. When a field times out:
 
-Only a value that is pending can be timed out, such as the `CompletionStage` or reactive result of a resolver, the value of a <<data-loaders, data loader>>, or the result of a resolver method on the `blocking` executor. When a field times out:
+* what was made for that field alone is cancelled: a resolver method on the `blocking` executor is interrupted, which stops it only in an interruptible call, the subscription to a reactive type such as a `Mono` is cancelled, and so is a suspend method or a `Deferred`. As when an operation is cancelled, return a copy of a `Deferred` that is shared;
+* any other value, such as a `CompletableFuture` of your own or the value of a data loader or a `@Batched` resolver, is left to complete, since others may share it.
 
-* a resolver method on the `blocking` executor is interrupted, which stops it only when it is blocked in an interruptible call;
-* any other pending value is left to complete, and its result is ignored, since others may share it, as with the value of a data loader or of a `@Batched` resolver.
+A resolver that returns its value on the calling thread, such as a `@NonBlocking` method, *cannot* be timed, and simple property fields are not. Nor is a raw `Publisher` that a `DataFetcher` of your own returns, when you call the `GraphQL` bean yourself; api:graphql.GraphQLExecutor[] turns it into a timed value. Use `graphql.execution.timeout` to bound the whole operation.
 
-What *cannot* be timed is a resolver that runs on the calling thread and returns its value directly, such as a `@NonBlocking` method, or a `DataFetcher` of your own that blocks: it has returned before there is anything to time. Simple property fields are not timed either. Use `graphql.execution.timeout` to bound the whole operation.
-
-Field timeouts apply to every execution of the `GraphQL` bean, including one that does not go through api:graphql.GraphQLExecutor[]. When the application shuts down, fields with a timeout that are still pending are answered with classification `UNAVAILABLE`.
+When the application shuts down, fields with a timeout that are still pending are answered with classification `UNAVAILABLE`.
 
 [[document-cache]]
 == Document cache

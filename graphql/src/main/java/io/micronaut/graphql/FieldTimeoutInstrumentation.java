@@ -110,11 +110,13 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
                                                 @Nullable InstrumentationState state) {
-        // a trivial data fetcher, such as one that reads a property, does no I/O
-        if (parameters.isTrivialDataFetcher()) {
+        ExecutionStepInfo step = parameters.getExecutionStepInfo();
+        // a trivial data fetcher, such as one that reads a property, does no I/O, and the root
+        // field of a subscription gives the stream of events rather than a value
+        if (parameters.isTrivialDataFetcher()
+                || (step.getPath().getLevel() == 1 && parameters.getExecutionContext().isSubscriptionOperation())) {
             return dataFetcher;
         }
-        ExecutionStepInfo step = parameters.getExecutionStepInfo();
         String type = step.getObjectType().getName();
         String field = step.getFieldDefinition().getName();
         Map<String, Duration> fields = timeouts.get(type);
@@ -123,32 +125,35 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
             return dataFetcher;
         }
         return environment -> {
-            Object value = dataFetcher.get(environment);
+            FieldFetch fetch = new FieldFetch();
+            Object value = fetch.call(dataFetcher, environment);
             return value instanceof CompletionStage<?> stage
-                    ? timed(stage, type + "." + field, timeout, environment)
+                    ? timed(stage, fetch, type + "." + field, timeout, environment)
                     : value;
         };
     }
 
-    private CompletionStage<?> timed(CompletionStage<?> stage, String coordinate, Duration timeout,
+    private CompletionStage<?> timed(CompletionStage<?> stage, FieldFetch fetch, String coordinate, Duration timeout,
                                      DataFetchingEnvironment environment) {
         CompletableFuture<?> source = stage.toCompletableFuture();
         if (source.isDone()) {
             return stage;
         }
         CompletableFuture<Object> result = new CompletableFuture<>();
-        TimeoutSweeper.Entry entry = sweeper.watch(result, timeout, reason ->
+        TimeoutSweeper.Entry entry = sweeper.watch(result, timeout, reason -> {
+            RuntimeException failure = reason == GraphQLErrorType.TIMEOUT
+                    ? new GraphQLFieldTimeoutException(coordinate, timeout)
+                    : new Stopped(coordinate);
+            try {
                 OperationPropagatedContext.of(environment.getGraphQlContext()).propagate(() -> {
-                    try {
-                        if (source instanceof OffloadedFetch<?>) {
-                            source.cancel(true);
-                        }
-                    } finally {
-                        result.completeExceptionally(reason == GraphQLErrorType.TIMEOUT
-                                ? new GraphQLFieldTimeoutException(coordinate, timeout)
-                                : new Stopped(coordinate));
-                    }
-                }));
+                    fetch.cancel();
+                    result.completeExceptionally(failure);
+                });
+            } finally {
+                // does nothing, unless cancelling or restoring the context failed
+                result.completeExceptionally(failure);
+            }
+        });
         source.whenComplete((value, error) -> {
             // once the sweeper claims the field, what its value then ends with, such as the
             // cancellation of a resolver, is dropped

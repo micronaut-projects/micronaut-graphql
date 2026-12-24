@@ -22,7 +22,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
-import io.micronaut.graphql.OffloadedFetch;
+import io.micronaut.graphql.FieldFetch;
 import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
@@ -90,6 +90,14 @@ final class ResolverMethod {
     }
 
     /**
+     * @return whether a pending result of {@link #invoke} is made for the call alone, as that of a
+     * method that runs on an executor or of a suspend method is
+     */
+    boolean ownsResult() {
+        return executor != null || suspendInvoker != null;
+    }
+
+    /**
      * @return whether the method's declared result gives one value later, such as a
      * {@link CompletionStage} or a {@code Mono}, rather than a stream of values
      */
@@ -148,7 +156,7 @@ final class ResolverMethod {
             return propagatedContext.propagate(() -> adaptInvocation(call(arguments), adapter));
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
-        CompletableFuture<Object> future = new OffloadedFetch<>();
+        CompletableFuture<Object> future = new CompletableFuture<>();
         FutureTask<@Nullable Void> task = new FutureTask<>(() -> {
             try {
                 context.propagate(() -> completeWith(future, adaptInvocation(call(arguments), adapter)));
@@ -291,11 +299,13 @@ final class ResolverMethod {
                 return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
             }
             if (KOTLIN_DEFERRED.get(result.getClass())) {
-                return KotlinSupport.deferred(result);
+                return FieldFetch.own(KotlinSupport.deferred(result));
             }
             Publisher<?> publisher = publisher(result);
             if (publisher != null) {
-                return collect ? Flux.from(publisher).collectList().toFuture() : Mono.from(publisher).toFuture();
+                return collect
+                        ? FieldFetch.own(Flux.from(publisher).collectList().toFuture())
+                        : FieldFetch.own(Mono.from(publisher).toFuture());
             }
             return result;
         }

@@ -26,9 +26,10 @@ import jakarta.inject.Singleton;
 
 /**
  * Fails the startup of an application whose {@code graphql.execution.field-timeouts} name no field
- * of the schema, or have a value that is no duration, which binding the map would drop. The
- * {@code GraphQL} bean, which the names are checked against, is built on first use, so it is built
- * at startup when fields are named.
+ * of the schema, or have a value that is no duration, which binding the map would drop. When fields
+ * are named, every {@code GraphQL} bean is built at startup, so that the names are checked then:
+ * each bean must have all the fields named. A bean that is built again, such as a refreshable one,
+ * is checked again when it is.
  */
 @Singleton
 @RequiresGraphQL
@@ -54,7 +55,8 @@ final class FieldTimeoutCheck implements ApplicationEventListener<StartupEvent> 
             }
         }
         if (!configuration.getFieldTimeouts().isEmpty()) {
-            beanContext.findBean(GraphQL.class);
+            // asking for the schema builds a bean that is behind a proxy, such as a refreshable one
+            beanContext.getBeansOfType(GraphQL.class).forEach(GraphQL::getGraphQLSchema);
         }
     }
 }

@@ -1427,6 +1427,7 @@ class IncrementalDeliverySpec extends Specification {
         document                                             | properties                              | outcome
         '{ book(id: "1") { title ... @defer { failing } } }' | [:]                                     | "INTERNAL_ERROR"
         DEFERRED                                             | ["graphql.execution.timeout": "200ms"]  | "TIMEOUT"
+        DEFERRED                                             | ["graphql.execution.field-timeouts.Book.slow": "200ms"] | "REQUEST_ERROR"
     }
 
     void "cancelling the payloads of an operation that defers fragments ends its request as cancelled"() {

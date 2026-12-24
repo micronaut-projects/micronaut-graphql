@@ -132,7 +132,7 @@ final class OperationStreams {
             }
         });
         Flux<DelayedIncrementalPartialResult> payloads = stop.end(
-                        (threads == null ? source : withinDeadline(source, executionInput, fragments, threads, unsubscribed))
+                        (threads == null ? source : withinDeadline(source, executionInput, fragments, threads, unsubscribed, observing))
                                 // a payload that cancelling a pending fetch completes, as the
                                 // payloads are cancelled, is not delivered
                                 .filter(payload -> !cancelled.get()),
@@ -141,7 +141,12 @@ final class OperationStreams {
                             InFlightFetches.cancel(executionInput);
                             endOnShutdown.run();
                         },
-                        () -> shutDown(fragments))
+                        () -> {
+                            if (observing != null) {
+                                observing.stopped(GraphQLRequestOutcome.CANCELLED);
+                            }
+                            return shutDown(fragments);
+                        })
                 .map(payload -> StreamErrors.signalled(context, () -> errorMapper.mapErrors(payload, environments)))
                 // no payload follows one whose errors could not be mapped
                 .doOnError(error -> InFlightFetches.cancel(executionInput))
@@ -308,7 +313,8 @@ final class OperationStreams {
                                                                          ExecutionInput executionInput,
                                                                          @Nullable DeferredFragments fragments,
                                                                          OwnThreads threads,
-                                                                         AtomicReference<TimeoutSweeper.@Nullable Entry> unsubscribed) {
+                                                                         AtomicReference<TimeoutSweeper.@Nullable Entry> unsubscribed,
+                                                                         @Nullable Observations observing) {
         long deadlineNanos = threads.deadlineNanos();
         // what is left is measured when the payloads are subscribed, which a caller may do well
         // after it got the initial result, and again after each payload
@@ -348,6 +354,9 @@ final class OperationStreams {
             threads.stop();
             InFlightFetches.cancel(executionInput);
             threads.interrupt();
+            if (observing != null) {
+                observing.stopped(GraphQLRequestOutcome.TIMEOUT);
+            }
             return Mono.just(timedOut(fragments, threads));
         });
     }

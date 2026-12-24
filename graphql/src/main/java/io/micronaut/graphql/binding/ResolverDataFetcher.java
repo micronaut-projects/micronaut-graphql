@@ -28,6 +28,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.FieldFetch;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.GraphQLName;
@@ -100,6 +101,9 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                         GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
                         singleValued);
         Object result = method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
+        if (method.ownsResult() && result instanceof CompletableFuture<?> future) {
+            FieldFetch.own(future);
+        }
         return formatter == null ? result : format(result);
     }
 
