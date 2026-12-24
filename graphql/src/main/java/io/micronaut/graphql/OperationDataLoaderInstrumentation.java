@@ -79,6 +79,7 @@ final class OperationDataLoaderInstrumentation implements DataLoaderInstrumentat
      * @param registry the instrumentation of the registry
      * @return the data loader, or a copy of it with the instrumentations of the registry removed
      */
+    @SuppressWarnings("java:S1452") // a registry does not know the types of its data loaders
     static DataLoader<?, ?> withoutInstrumentationOf(DataLoader<?, ?> loader, DataLoaderInstrumentation registry) {
         DataLoaderInstrumentation own = loader.getOptions().getInstrumentation();
         if (own == registry) {

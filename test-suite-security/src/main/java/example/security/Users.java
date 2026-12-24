@@ -35,6 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Singleton
 class Users<B> implements HttpRequestAuthenticationProvider<B> {
 
+    private static final String TOKEN_PREFIX = "token-";
+
     private static final Map<String, List<String>> ROLES = new ConcurrentHashMap<>(Map.of("alice", List.of("USER"),
             "root", List.of("ADMIN"), "odd", List.of(SecurityRule.DENY_ALL)));
 
@@ -53,7 +55,7 @@ class Users<B> implements HttpRequestAuthenticationProvider<B> {
      * @return the roles of the user, or {@code null} if there is none
      */
     static @Nullable List<String> rolesOfToken(String token) {
-        return token.startsWith("token-") ? ROLES.get(token.substring("token-".length())) : null;
+        return token.startsWith(TOKEN_PREFIX) ? ROLES.get(token.substring(TOKEN_PREFIX.length())) : null;
     }
 
     /**
@@ -62,7 +64,7 @@ class Users<B> implements HttpRequestAuthenticationProvider<B> {
      */
     static @Nullable Authentication ofToken(String token) {
         List<String> roles = rolesOfToken(token);
-        return roles == null ? null : Authentication.build(token.substring("token-".length()), roles);
+        return roles == null ? null : Authentication.build(token.substring(TOKEN_PREFIX.length()), roles);
     }
 
     @Override

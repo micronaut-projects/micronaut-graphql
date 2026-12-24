@@ -19,6 +19,7 @@ import io.micronaut.graphql.annotation.GraphQLScalars;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -127,7 +128,7 @@ final class ScalarDescriptors {
         target.put(javaType, scalarName);
     }
 
-    private static void collect(ClassLoader classLoader, Map<String, URL> urls,
+    private static void collect(@Nullable ClassLoader classLoader, Map<String, URL> urls,
                                 VisitorContext context, Element fallback) {
         if (classLoader == null) {
             return;

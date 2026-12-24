@@ -29,7 +29,9 @@ import java.math.BigInteger;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
+import java.text.ParseException;
 import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -79,9 +81,13 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
         "long", Long.SIZE - 1, "java.lang.Long", Long.SIZE - 1,
         "java.math.BigInteger", Integer.MAX_VALUE);
     /**
-     * The most digits of an integer, as the scalars of Micronaut GraphQL limit them.
+     * The most digits of a number, and its largest scale, as the scalars of Micronaut GraphQL limit them.
      */
     private static final int MAX_DIGITS = 1000;
+    /**
+     * The most characters of a formatted number, as Micronaut GraphQL limits them.
+     */
+    private static final int MAX_LENGTH = MAX_DIGITS + 16;
     /**
      * The dates and times that the scalars of Micronaut GraphQL read. All those with a zone or an
      * offset have the {@code DateTime} scalar, which takes an offset and no name of a zone.
@@ -139,6 +145,8 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
         if (format != null) {
             if (temporal != null) {
                 checkFormattedDate(text, type, temporal, format);
+            } else if ("java.util.Date".equals(type.getName())) {
+                checkFormattedLegacyDate(text, format);
             } else if (DefaultValueConverter.isNumberScalar(type)) {
                 checkFormattedNumber(text, type, format);
             }
@@ -200,10 +208,10 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
      */
     private static void checkFormattedDate(String text, ClassElement type, Temporal temporal, FormatMapping.ValueFormat format) {
         Locale locale = format.locale();
-        if (locale == null && LOCALIZED_DATE.matcher(format.pattern().replaceAll("'[^']*'", "")).find()) {
+        if (locale == null && isLocalized(format)) {
             return;
         }
-        String reason = " does not parse as " + type.getSimpleName() + " in the format '" + format.pattern() + "'";
+        String reason = notParsed(type.getSimpleName(), format);
         DateTimeFormatter formatter;
         try {
             formatter = DateTimeFormatter.ofPattern(format.pattern(), locale == null ? Locale.ROOT : locale);
@@ -211,6 +219,33 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
             throw new IllegalArgumentException(text + reason + ": " + e.getMessage(), e);
         }
         parse(text, formatter, temporal.query(), reason);
+    }
+
+    /**
+     * Reads a {@code java.util.Date} as the conversion service of Micronaut does, which is lenient,
+     * and takes any text after the date.
+     */
+    private static void checkFormattedLegacyDate(String text, FormatMapping.ValueFormat format) {
+        Locale locale = format.locale();
+        if (locale == null && isLocalized(format)) {
+            return;
+        }
+        try {
+            new SimpleDateFormat(format.pattern(), locale == null ? Locale.ROOT : locale).parse(text);
+        } catch (ParseException | IllegalArgumentException e) {
+            throw new IllegalArgumentException(text + notParsed("Date", format), e);
+        }
+    }
+
+    /**
+     * @return whether a locale decides about the pattern, outside of its quoted text
+     */
+    private static boolean isLocalized(FormatMapping.ValueFormat format) {
+        return LOCALIZED_DATE.matcher(format.pattern().replaceAll("'[^']*'", "")).find();
+    }
+
+    private static String notParsed(String type, FormatMapping.ValueFormat format) {
+        return " does not parse as " + type + " in the format '" + format.pattern() + "'";
     }
 
     private static void parse(String text, DateTimeFormatter formatter, TemporalQuery<?> query, String reason) {
@@ -227,6 +262,9 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
      * digits is certain to be the number it is in any other.
      */
     private static void checkFormattedNumber(String text, ClassElement type, FormatMapping.ValueFormat format) {
+        if (text.length() > MAX_LENGTH) {
+            throw new IllegalArgumentException("a formatted number has " + MAX_LENGTH + " characters at most");
+        }
         Locale locale = format.locale();
         if (locale == null && !ONE_NUMBER.matcher(text).matches()) {
             return;
@@ -239,13 +277,21 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
         }
         ParsePosition position = new ParsePosition(0);
         if (numberFormat.parse(text, position) instanceof BigDecimal decimal && position.getIndex() == text.length()) {
-            if (INTEGER_BITS.containsKey(type.getName())) {
-                integer(text, decimal, type);
-            } else {
-                checkDecimal(text, decimal, type);
-            }
+            checkParsedNumber(text, decimal, type);
         } else if (locale != null) {
             throw new IllegalArgumentException(text + " does not match the number format '" + format.pattern() + "'");
+        }
+    }
+
+    private static void checkParsedNumber(String text, BigDecimal number, ClassElement type) {
+        if (!INTEGER_BITS.containsKey(type.getName())) {
+            checkDecimal(text, number, type);
+            return;
+        }
+        integer(text, number, type);
+        if ("java.math.BigInteger".equals(type.getName())) {
+            // its text is parsed as a decimal, whose digits count with those of its fraction
+            checkDigits(text, number);
         }
     }
 
@@ -266,6 +312,9 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
     }
 
     private static void checkDecimal(String text, BigDecimal number, ClassElement type) {
+        if ("java.math.BigDecimal".equals(type.getName())) {
+            checkDigits(text, number);
+        }
         boolean infinite = switch (type.getName()) {
             case "float", "java.lang.Float" -> Float.isInfinite(number.floatValue());
             case "double", "java.lang.Double" -> Double.isInfinite(number.doubleValue());
@@ -273,6 +322,12 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
         };
         if (infinite) {
             throw outOfRange(text, type);
+        }
+    }
+
+    private static void checkDigits(String text, BigDecimal number) {
+        if (number.precision() > MAX_DIGITS || Math.abs((long) number.scale()) > MAX_DIGITS) {
+            throw new IllegalArgumentException(text + " has more than " + MAX_DIGITS + " digits");
         }
     }
 
