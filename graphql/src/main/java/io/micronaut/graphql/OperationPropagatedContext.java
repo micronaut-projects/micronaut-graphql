@@ -110,28 +110,6 @@ public final class OperationPropagatedContext {
     }
 
     /**
-     * Calls a batch function in the context of the operation, as {@link #call} does, keeping what
-     * an instrumentation put on the current one for this batch, such as its span.
-     *
-     * @param operation the context of the operation, or {@code null} to call it in the current one
-     * @param function  the batch function
-     * @param <T>       the type of its result
-     * @return the result of the function
-     */
-    static <T extends @Nullable Object> T callBatch(@Nullable PropagatedContext operation, Supplier<T> function) {
-        PropagatedContext context = withCurrent(operation);
-        if (context == null) {
-            return function.get();
-        }
-        List<PropagatedContextElement> current = PropagatedContext.getOrEmpty().getAllElements();
-        if (!current.isEmpty() && current.getLast() instanceof BatchElement batch
-                && !context.getAllElements().contains(batch.element())) {
-            context = context.plus(batch.element());
-        }
-        return context.propagate(function);
-    }
-
-    /**
      * @return the marker of the innermost operation of a context, which the operations started
      * within others add last
      */
@@ -142,14 +120,6 @@ public final class OperationPropagatedContext {
             }
         }
         return null;
-    }
-
-    /**
-     * What an instrumentation puts last on the current context while it dispatches a batch.
-     *
-     * @param element the element that the batch function is to see
-     */
-    public record BatchElement(PropagatedContextElement element) implements PropagatedContextElement {
     }
 
     /**

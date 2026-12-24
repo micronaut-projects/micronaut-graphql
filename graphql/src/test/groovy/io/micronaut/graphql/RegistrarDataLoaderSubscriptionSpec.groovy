@@ -29,6 +29,7 @@ import io.micronaut.graphql.annotation.Subscription
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
+import org.dataloader.CacheMap
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderOptions
@@ -63,7 +64,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
 
         when:
         ExecutionResult result = context.getBean(GraphQLExecutor)
-                .execute(GraphQLRequest.builder("subscription { item { price stock cached } }").build())
+                .execute(GraphQLRequest.builder("subscription { item { price stock cached kept } }").build())
                 .toCompletableFuture().join()
         def subscription = Flux.from((Publisher<ExecutionResult>) result.getData()).subscribe { received.add(it) }
         [10, 20, 30].each {
@@ -85,6 +86,9 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         and: "a value cache, which may outlive the operation, is left as it is"
         items*.cached == [10, 10, 10]
         registrar.valueCache.clears.get() == 0
+
+        and: "so is a cache map that the registrar chose"
+        items*.kept == [10, 10, 10]
 
         cleanup:
         context.close()
@@ -127,6 +131,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         volatile int price
         final List<List<String>> batches = new CopyOnWriteArrayList<>()
         final RecordingValueCache valueCache = new RecordingValueCache()
+        final CacheMap<Object, Integer> keptValues = CacheMap.simpleMap()
 
         @Override
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
@@ -140,6 +145,8 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
             }
             registry.register("cache", DataLoaderFactory.newDataLoader(cached,
                     DataLoaderOptions.newOptions().setValueCache(valueCache).build()))
+            registry.register("kept", DataLoaderFactory.newDataLoader(cached,
+                    DataLoaderOptions.newOptions().setCacheMap(keptValues).build()))
         }
     }
 
@@ -155,7 +162,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
             registry.merge(new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { item: Item }
-                type Item { price: Int, stock: Int, cached: Int }
+                type Item { price: Int, stock: Int, cached: Int, kept: Int }
             """))
         }
     }
@@ -189,6 +196,11 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         @Field
         CompletionStage<Integer> cached(@Source Item item, DataLoader<String, Integer> cache) {
             return cache.load("cached")
+        }
+
+        @Field
+        CompletionStage<Integer> kept(@Source Item item, DataLoader<String, Integer> kept) {
+            return kept.load("kept")
         }
     }
 }
