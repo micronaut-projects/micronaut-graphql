@@ -16,6 +16,10 @@ snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-
 
 Every `DataLoaderRegistrar` bean is invoked once before each operation starts, populating a fresh per-request `DataLoaderRegistry` so cached keys are never shared across requests. Any `org.dataloader.instrumentation.DataLoaderInstrumentation` beans (including Micronaut Micrometer metrics and OpenTelemetry tracing) automatically instrument those loaders.
 
+== Loads that start later
+
+By default GraphQL Java dispatches the loads of one level of the response together. A load that starts later, such as one made with `thenCompose` on the value of another load, or by a resolver that runs on another thread, can then stay undispatched, and the operation does not complete. For such loads turn on the data loader chaining of GraphQL Java, which also dispatches them: call `GraphQL.unusualConfiguration(input).dataloaderConfig().enableDataLoaderChaining(true)` for the `ExecutionInput.Builder` of the request, for every request from a api:graphql.GraphQLInterceptor[] bean with `request.configureExecutionInput(input -> ...)`. `enableDataLoaderExhaustedDispatching(true)` is the other mode of GraphQL Java that dispatches them; turn on only one of the two. `@Batched` fields work in each mode. With chaining, the objects of one level can be split into more than one batch.
+
 == Supplying a custom `DataLoaderRegistry` bean
 
 If you need full control over registry creation — for instance, using a `ScheduledDataLoaderRegistry` with a custom dispatch predicate — declare a `@Prototype` `DataLoaderRegistry` bean with `@Bean(preDestroy = "close")`:
