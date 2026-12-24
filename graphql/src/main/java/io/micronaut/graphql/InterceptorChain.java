@@ -86,7 +86,7 @@ final class InterceptorChain {
         // cancelling the result cancels the request, and discards the payloads of its executions
         delivered.whenComplete((result, error) -> {
             if (error instanceof CancellationException) {
-                propagatedContext.propagate(() -> {
+                ContextCleanup.run(propagatedContext, () -> {
                     ExecutionResults.cancelQuietly(stage);
                     if (proceeded != null) {
                         proceeded.cancel();

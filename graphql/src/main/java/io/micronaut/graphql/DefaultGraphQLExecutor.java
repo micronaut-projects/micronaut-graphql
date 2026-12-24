@@ -49,7 +49,6 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,11 +100,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     /**
      * Starts the tasks of the requests that have a deadline.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile Executor executionStarter = EXECUTION_STARTER;
     private final Object timeoutLock = new Object();
     private final AtomicReference<@Nullable GraphQL> graphQL = new AtomicReference<>();
     private volatile @Nullable Boolean refreshable;
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable List<GraphQLRequestObserver> observers;
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable TimeoutSweeper timeoutSweeper;
     private volatile boolean closed;
 
@@ -260,8 +262,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private List<GraphQLRequestObserver> observers() {
         List<GraphQLRequestObserver> resolved = observers;
         if (resolved == null) {
-            Collection<GraphQLRequestObserver> beans = beanContext.getBeansOfType(GraphQLRequestObserver.class);
-            resolved = beans == null ? List.of() : sorted(new ArrayList<>(beans));
+            resolved = sorted(new ArrayList<>(beanContext.getBeansOfType(GraphQLRequestObserver.class)));
             observers = resolved;
         }
         return resolved;
@@ -406,7 +407,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         // cancelling the result cancels the stage in progress: the customizer, or the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                runIn(propagatedContext, () -> {
+                ContextCleanup.run(contextOf(propagatedContext), () -> {
                     customized.cancel(false);
                     // the input the customizer was given, which a customizer still running may check
                     executionInput.cancel();
@@ -592,7 +593,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * @param action  the action
      */
     private static void runIn(@Nullable PropagatedContext context, Runnable action) {
-        (context == null ? PropagatedContext.empty() : context).propagate(action);
+        contextOf(context).propagate(action);
+    }
+
+    /**
+     * @return the context of a request, or the empty one, rather than that of the thread, if it has none
+     */
+    private static PropagatedContext contextOf(@Nullable PropagatedContext context) {
+        return context == null ? PropagatedContext.empty() : context;
     }
 
     /**

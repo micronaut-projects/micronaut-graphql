@@ -39,6 +39,7 @@ final class TimedRequest {
     /**
      * The interceptors, the customizer or the execution in progress.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable CompletionStage<ExecutionResult> chained;
 
     /**

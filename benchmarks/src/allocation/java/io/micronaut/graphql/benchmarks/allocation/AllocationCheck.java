@@ -83,9 +83,12 @@ record AllocationCheck(List<String> failures, List<String> improvements) {
             } else if (measured == null) {
                 failures.add(String.format(Locale.ROOT, "%s is in the baseline, with %,d B/op, but was not measured", name, expected));
             } else {
-                double difference = 100.0 * (measured - expected) / expected;
-                String line = String.format(Locale.ROOT, "%s: baseline %,d B/op, measured %,d B/op, difference %+,d B/op (%+.2f%%)",
-                        name, expected, measured, measured - expected, difference);
+                double difference = difference(expected, measured);
+                String line = String.format(Locale.ROOT, "%s: baseline %,d B/op, measured %,d B/op, difference %+,d B/op",
+                        name, expected, measured, measured - expected);
+                if (expected != 0) {
+                    line += String.format(Locale.ROOT, " (%+.2f%%)", difference);
+                }
                 if (difference > tolerance) {
                     failures.add(line);
                 } else if (difference < -tolerance) {
@@ -94,6 +97,17 @@ record AllocationCheck(List<String> failures, List<String> improvements) {
             }
         }
         return new AllocationCheck(failures, improvements);
+    }
+
+    /**
+     * @return the difference in percent of the baseline, which no tolerance allows for a benchmark
+     * that is expected to allocate nothing, and allocates a byte or more
+     */
+    private static double difference(long expected, long measured) {
+        if (expected == 0) {
+            return measured == 0 ? 0 : Double.POSITIVE_INFINITY;
+        }
+        return 100.0 * (measured - expected) / expected;
     }
 
     /**
