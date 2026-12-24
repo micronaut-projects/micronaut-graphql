@@ -31,6 +31,9 @@ import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -106,23 +109,23 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
      */
     @Input
     public String getOutputDirectoryOverlap() {
-        Path output = path(getOutputDirectory().get());
-        Path base = path(getBaseDirectory().get());
+        Path output = realPath(getOutputDirectory().get().getAsFile());
+        Path base = realPath(getBaseDirectory().get().getAsFile());
         if (base.startsWith(output)) {
             return overlap(output, "be or contain the project directory", base);
         }
-        Path src = base.resolve("src");
+        Path src = realPath(base.resolve("src").toFile());
         if (overlaps(output, src)) {
             return overlap(output, "overlap the source directory", src);
         }
         for (File file : getSchemaFiles().getFiles()) {
-            Path path = file.toPath().toAbsolutePath().normalize();
+            Path path = realPath(file);
             if (overlaps(output, path)) {
                 return overlap(output, "overlap schema input", path);
             }
         }
         for (File file : getOperationFiles().getFiles()) {
-            Path path = file.toPath().toAbsolutePath().normalize();
+            Path path = realPath(file);
             if (overlaps(output, path)) {
                 return overlap(output, "overlap operation input", path);
             }
@@ -155,6 +158,26 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
 
     private static String overlap(Path output, String what, Path path) {
         return "GraphQL client outputDirectory (" + output + ") must not " + what + " (" + path + ")";
+    }
+
+    /**
+     * @return the path of the file that this one is, whatever symbolic links lead to it; what does not exist
+     * yet is taken as it is
+     */
+    private static Path realPath(File file) {
+        Path path = file.toPath().toAbsolutePath().normalize();
+        Path existing = path;
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        if (existing == null) {
+            return path;
+        }
+        try {
+            return existing.toRealPath().resolve(existing.relativize(path));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static boolean overlaps(Path a, Path b) {
