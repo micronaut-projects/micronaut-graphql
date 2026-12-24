@@ -522,6 +522,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         }
 
         @Override
+        @SuppressWarnings("java:S2583") // a test that is not null-marked may pass null
         public Path path(String relative) {
             if (relative == null) {
                 throw invalidPath("null");
@@ -581,11 +582,16 @@ final class DefaultGraphQLTester implements GraphQLTester {
         }
 
         private <T> T convert(Object value, Argument<T> type) {
+            @Nullable T converted;
             try {
-                return jsonMapper.readValueFromTree(jsonMapper.writeValueToTree(value), type);
+                converted = jsonMapper.readValueFromTree(jsonMapper.writeValueToTree(value), type);
             } catch (IOException | RuntimeException e) {
                 throw fail("The value at " + describe() + " cannot be converted to " + type.getTypeString(true) + ": " + e.getMessage());
             }
+            if (converted == null) {
+                throw fail("The value at " + describe() + " is converted to null, and not to " + type.getTypeString(true));
+            }
+            return converted;
         }
 
         String describe() {

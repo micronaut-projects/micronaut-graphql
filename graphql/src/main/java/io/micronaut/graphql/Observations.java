@@ -78,9 +78,10 @@ final class Observations {
             return;
         }
         try {
-            context.propagate(() -> completeEach(outcome, result, error));
+            ContextCleanup.run(context, () -> completeEach(outcome, result, error));
         } catch (Throwable e) {
-            LOG.warn("The context of a GraphQL request could not be restored for its observers", e);
+            // of the context, as the failure of an observer is caught
+            LOG.warn("The context of a GraphQL request could not be left after its observers were told", e);
         }
     }
 

@@ -78,11 +78,15 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
 
     @Override
     public @Nullable DataLoaderInstrumentationContext<Object> beginLoad(DataLoader<?, ?> dataLoader, Object key, Object loadContext) {
-        if (dataLoader.getOptions().getBatchLoaderContextProvider() instanceof OperationContextProvider provider
-                && provider.graphQLContext().hasKey(GraphQLTracingInstrumentation.TRACE_CONTEXT_KEY)) {
-            // each batch finds its operation there, so the map, and its lock, are not needed for each key
-            return null;
+        if (!(dataLoader.getOptions().getBatchLoaderContextProvider() instanceof OperationContextProvider provider)
+                || !provider.graphQLContext().hasKey(GraphQLTracingInstrumentation.TRACE_CONTEXT_KEY)) {
+            rememberOperation(dataLoader);
         }
+        // otherwise each batch finds its operation there, so the map, and its lock, are not needed for each key
+        return null;
+    }
+
+    private void rememberOperation(DataLoader<?, ?> dataLoader) {
         // a data fetcher loads keys in the propagated context of its field
         Context operation = PropagatedContext.getOrEmpty()
                 .find(GraphQLTracingInstrumentation.ContextElement.class)
@@ -91,7 +95,6 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
         if (operation != null && operations.get(dataLoader) != operation) {
             operations.put(dataLoader, operation);
         }
-        return null;
     }
 
     @Override
