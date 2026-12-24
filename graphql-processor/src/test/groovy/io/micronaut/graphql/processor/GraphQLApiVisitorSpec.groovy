@@ -1658,6 +1658,58 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition != null
     }
 
+    void "an enum of a library whose constants have bodies is the class of its values in an interface of the schema"() {
+        given: "the class file of such an enum is abstract, and permits the class of each constant"
+        classpath << compiledLibrary('lib.Media', '''
+            package lib;
+
+            import io.micronaut.core.annotation.Introspected;
+
+            public sealed interface Media permits Media.Channel, Media.Film {
+
+                String getTitle();
+
+                @Introspected
+                enum Channel implements Media {
+                    NEWS { @Override public String getTitle() { return "News"; } },
+                    SPORT { @Override public String getTitle() { return "Sport"; } };
+
+                    @Override public abstract String getTitle();
+                }
+
+                @Introspected
+                final class Film implements Media {
+                    @Override public String getTitle() { return "Film"; }
+                }
+            }
+            ''')
+        schema('''
+            type Query { media: Media channel: Media }
+            interface Media { title: String }
+            type Channel implements Media { title: String }
+            type Film implements Media { title: String }
+            ''')
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                lib.Media media() { return null; }
+
+                @Query
+                lib.Media.Channel channel() { return null; }
+            }
+            ''')
+
+        then:
+        GeneratedModules.load(files).typeNames().toList() == ['lib.Media$Channel=Channel', 'lib.Media$Film=Film']
+    }
+
     void "an object type that a field reaches through #description is validated: #message"() {
         given:
         schema(sdl)
