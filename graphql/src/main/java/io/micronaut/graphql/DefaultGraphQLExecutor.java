@@ -406,7 +406,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         // cancelling the result cancels the stage in progress: the customizer, or the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                runIn(propagatedContext, () -> {
+                ContextCleanup.run(contextOf(propagatedContext), () -> {
                     customized.cancel(false);
                     // the input the customizer was given, which a customizer still running may check
                     executionInput.cancel();
@@ -592,7 +592,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * @param action  the action
      */
     private static void runIn(@Nullable PropagatedContext context, Runnable action) {
-        (context == null ? PropagatedContext.empty() : context).propagate(action);
+        contextOf(context).propagate(action);
+    }
+
+    /**
+     * @return the context of a request, or the empty one, rather than that of the thread, if it has none
+     */
+    private static PropagatedContext contextOf(@Nullable PropagatedContext context) {
+        return context == null ? PropagatedContext.empty() : context;
     }
 
     /**
