@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.analysis.FieldComplexityCalculator
 import graphql.analysis.FieldComplexityEnvironment
@@ -373,6 +374,43 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "a listener can see which request was measured"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+        RequestRecorder recorder = context.getBean(RequestRecorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        GraphQLRequest request = GraphQLRequest.builder("query Named { node { id } }").build()
+
+        when:
+        ExecutionResult result = executor.execute(request).toCompletableFuture().join()
+
+        then:
+        result.errors.isEmpty()
+        recorder.requests == [Named: request]
+
+        cleanup:
+        context.close()
+    }
+
+    @Singleton
+    @Requires(property = "spec.request-recorder", value = "true")
+    static class RequestRecorder implements GraphQLProtectionListener {
+        final Map<String, GraphQLRequest> requests = [:]
+
+        @Override
+        void onMeasured(GraphQLProtectionMeasurement measurement) {
+            throw new AssertionError("the library passes the input")
+        }
+
+        @Override
+        void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
+            requests[measurement.operationName()] = executionInput.graphQLContext.get(GraphQLRequest)
+        }
     }
 
     @Singleton

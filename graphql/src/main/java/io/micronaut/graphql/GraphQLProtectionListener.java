@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql;
 
+import graphql.ExecutionInput;
+
 /**
  * Receives depth and complexity measurements for each GraphQL operation before execution,
  * including operations allowed through in observe-only mode.
@@ -31,4 +33,19 @@ public interface GraphQLProtectionListener {
      * @param measurement the operation's depth and complexity measurement
      */
     void onMeasured(GraphQLProtectionMeasurement measurement);
+
+    /**
+     * Called by the library once per operation, at the time described for
+     * {@link #onMeasured(GraphQLProtectionMeasurement)}, which the default implementation calls.
+     * Override it to see which request was measured: the {@code GraphQLContext} of the input holds
+     * the {@link GraphQLRequest} and, for a request over HTTP or WebSocket, the
+     * {@code HttpRequest}.
+     *
+     * @param measurement    the operation's depth and complexity measurement
+     * @param executionInput the input of the measured execution
+     * @since 6.0.0
+     */
+    default void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
+        onMeasured(measurement);
+    }
 }
