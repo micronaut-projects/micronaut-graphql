@@ -34,6 +34,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
 import org.reactivestreams.Publisher;
@@ -184,8 +185,11 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             return ((DataFetcherResult<Object>) result).transform(builder -> builder.data(recordingFailure(result.getData(), context)));
         }
         if (source instanceof Publisher<?> publisher) {
-            // signals what the source throws, so that it is recorded too
-            return ContextFlux.<Object>inCurrent((Publisher<Object>) publisher).doOnError(failure -> context.put(SOURCE_FAILURE_KEY, failure));
+            // signals what the source throws, so that it is recorded too. A future may have been completed
+            // on a thread with the context of another request
+            return OperationPropagatedContext.call(context.get(PropagatedContext.class),
+                            () -> ContextFlux.<Object>inCurrent((Publisher<Object>) publisher))
+                    .doOnError(failure -> context.put(SOURCE_FAILURE_KEY, failure));
         }
         return source;
     }

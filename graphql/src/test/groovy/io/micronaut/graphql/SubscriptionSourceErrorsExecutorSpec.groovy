@@ -31,6 +31,8 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.graphql.annotation.GraphQLError
 import jakarta.inject.Singleton
 import org.reactivestreams.FlowAdapters
@@ -44,6 +46,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
+import java.util.function.Supplier
 
 class SubscriptionSourceErrorsExecutorSpec extends Specification {
 
@@ -103,6 +106,26 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
         result.errors*.message == ["IllegalStateException"]
     }
 
+    void "a source of a future completed in the context of another request runs in that of its own"() {
+        given:
+        SchemaFactory.pending = new CompletableFuture<>()
+        CompletableFuture<ExecutionResult> execution = PropagatedContext.empty().plus(new User("alice")).propagate({
+            context.getBean(GraphQLExecutor)
+                    .execute(GraphQLRequest.builder("subscription { whose }").build()).toCompletableFuture()
+        } as Supplier)
+
+        when:
+        PropagatedContext.empty().plus(new User("bob")).propagate({
+            SchemaFactory.pending.complete(Flux.defer {
+                Flux.just(PropagatedContext.getOrEmpty().find(User).map { it.name }.orElse("nobody"))
+            })
+        } as Supplier)
+        List<ExecutionResult> events = Flux.from(execution.join().<Publisher<ExecutionResult>> getData()).collectList().block()
+
+        then:
+        events*.getData() == [[whose: "alice"]]
+    }
+
     private List<Signal<ExecutionResult>> signals(String field) {
         ExecutionResult result = context.getBean(GraphQLExecutor)
                 .execute(GraphQLRequest.builder("subscription { $field }").build()).toCompletableFuture().join()
@@ -131,6 +154,8 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
     @Requires(property = "spec.name", value = "SubscriptionSourceErrorsExecutorSpec")
     static class SchemaFactory {
 
+        static CompletableFuture<Object> pending
+
         @Bean
         @Singleton
         GraphQL graphQL() {
@@ -140,7 +165,7 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                 type Thing implements Named { name: String }
                 type Subscription {
                     handled: Int, thrown: Int, deferred: Int, assertion: Int, fatal: Int, fatalThrow: Int, unresolved: Named,
-                    flow: Int, failed: Int
+                    flow: Int, failed: Int, whose: String
                 }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -158,6 +183,7 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                             .dataFetcher("failed", {
                                 CompletableFuture.failedFuture(new IllegalStateException())
                             } as DataFetcher)
+                            .dataFetcher("whose", { SchemaFactory.pending } as DataFetcher)
                             .dataFetcher("assertion", { Flux.error(new AssertionError()) } as DataFetcher)
                             .dataFetcher("fatal", { Flux.error(new OutOfMemoryError()) } as DataFetcher)
                             .dataFetcher("fatalThrow", { throwing(new OutOfMemoryError()) } as DataFetcher)
@@ -173,6 +199,14 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                                 .build())
                     } as DataFetcherExceptionHandler)
                     .build()
+        }
+    }
+
+    static class User implements PropagatedContextElement {
+        final String name
+
+        User(String name) {
+            this.name = name
         }
     }
 
