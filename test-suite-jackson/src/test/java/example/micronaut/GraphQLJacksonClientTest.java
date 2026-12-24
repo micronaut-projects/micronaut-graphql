@@ -1,6 +1,8 @@
 package example.micronaut;
 
+import example.micronaut.EchoClient.Book;
 import example.micronaut.EchoClient.BookPatch;
+import example.micronaut.EchoClient.Chapter;
 import example.micronaut.EchoClient.ChapterPatch;
 import io.micronaut.graphql.InputValue;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
@@ -11,7 +13,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The declarative client writes its requests with Jackson Databind.
+ * The declarative client writes its requests and reads its responses with Jackson Databind.
  */
 @MicronautTest
 class GraphQLJacksonClientTest {
@@ -39,5 +41,10 @@ class GraphQLJacksonClientTest {
         assertEquals("""
             {"title":"Matter","count":3,"input":{"tags":[],"chapters":[{"title":null},{"pages":12}]}}""",
             client.send(InputValue.of("Matter"), InputValue.of(3), InputValue.of(patch)));
+    }
+
+    @Test
+    void aResultIsReadIntoRecords(EchoClient client) {
+        assertEquals(new Book("Matter", List.of(new Chapter("Factory", 12))), client.book());
     }
 }
