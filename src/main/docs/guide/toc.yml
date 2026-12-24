@@ -1,5 +1,6 @@
 introduction: Introduction
 releaseHistory: Release History
+platform: Platform Requirements
 breaks: Breaking Changes
 migration: Upgrading from 5.x
 quickStart: Quick Start

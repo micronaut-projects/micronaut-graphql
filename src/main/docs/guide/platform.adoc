@@ -1,0 +1,16 @@
+Micronaut GraphQL 6.0 requires the following platform.
+
+|===
+|Component |Version
+
+|Java
+|25 or above
+
+|Micronaut Core
+|5.3.1 or above
+
+|GraphQL Java
+|26.2, which `micronaut-graphql` brings. Check this version if your build sets its own.
+|===
+
+If your Micronaut platform manages an older Core, raise it. With Maven and `micronaut-parent`, set the property `micronaut.core.version` to `5.3.1` and import `io.micronaut:micronaut-core-bom` of that version in `dependencyManagement`: with an older Core the application compiles, but does not start.
