@@ -1,8 +1,8 @@
-GraphQL resolvers often fetch related data for lists of parent objects, which can trigger N+1 queries if each child is loaded individually. Micronaut GraphQL integrates with https://github.com/graphql-java/java-dataloader[java-dataloader] so batches of keys are coalesced and loaded once per execution level.
+GraphQL resolvers often fetch related data for lists of parent objects, which can trigger N+1 queries if each child is loaded individually. Micronaut GraphQL integrates with https://github.com/graphql-java/java-dataloader[java-dataloader] so batches of keys are coalesced and, by default, loaded once per execution level.
 
 == Automatic batching with `@Batched`
 
-For `@GraphQLApi` beans, annotating a `@Field` resolver with `@Batched` is the simplest way to batch field resolution. Micronaut GraphQL creates a per-request `DataLoader` for the field automatically and invokes the method with the full list of `@Source` instances for that selection level:
+For `@GraphQLApi` beans, annotating a `@Field` resolver with `@Batched` is the simplest way to batch field resolution. Micronaut GraphQL creates a per-request `DataLoader` for the field automatically and invokes the method with the `@Source` instances of that selection level: all of them in one list, unless a `maxBatchSize` or <<late-loads, data loader chaining>> splits them into several calls:
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="batched"]
 
@@ -16,9 +16,10 @@ snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-
 
 Every `DataLoaderRegistrar` bean is invoked once before each operation starts, populating a fresh per-request `DataLoaderRegistry` so cached keys are never shared across requests. Any `org.dataloader.instrumentation.DataLoaderInstrumentation` beans (including Micronaut Micrometer metrics and OpenTelemetry tracing) automatically instrument those loaders.
 
+[[late-loads]]
 == Loads that start later
 
-By default GraphQL Java dispatches the loads of one level of the response together. A load that starts later, such as one made with `thenCompose` on the value of another load, or by a resolver that runs on another thread, can then stay undispatched, and the operation does not complete. For such loads turn on the data loader chaining of GraphQL Java, which also dispatches them: call `GraphQL.unusualConfiguration(input).dataloaderConfig().enableDataLoaderChaining(true)` for the `ExecutionInput.Builder` of the request, for every request from a api:graphql.GraphQLInterceptor[] bean with `request.configureExecutionInput(input -> ...)`. `enableDataLoaderExhaustedDispatching(true)` is the other mode of GraphQL Java that dispatches them; turn on only one of the two. `@Batched` fields work in each mode. With chaining, the objects of one level can be split into more than one batch.
+By default GraphQL Java dispatches the loads of one level of the response together. A load that starts later, such as one made with `thenCompose` on the value of another load, or by a resolver that runs on another thread, can then stay undispatched, and the operation does not complete. For such loads turn on the data loader chaining of GraphQL Java, which also dispatches them: call `GraphQL.unusualConfiguration(input).dataloaderConfig().enableDataLoaderChaining(true)` for the `ExecutionInput.Builder` of the request, for every request from a api:graphql.GraphQLInterceptor[] bean with `request.configureExecutionInput(input -> ...)`. `enableDataLoaderExhaustedDispatching(true)` is the other mode of GraphQL Java that dispatches them; turn on only one of the two. `@Batched` fields work in each mode. With chaining, the objects of one level can be split into more than one batch, so a `@Batched` method may get only some of them in a call.
 
 == Supplying a custom `DataLoaderRegistry` bean
 
