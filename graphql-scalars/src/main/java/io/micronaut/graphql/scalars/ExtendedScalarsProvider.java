@@ -39,8 +39,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Supplies the scalars of this module. It has the lowest precedence, so that a provider of the
- * application that supplies a scalar of the same name wins, and it leaves out a name that
+ * Supplies the scalars of this module. It has the lowest precedence, so that a provider of higher
+ * precedence that supplies a scalar of the same name wins. Between it and a provider that also has
+ * {@link #LOWEST_PRECEDENCE}, which one wins is not defined. It leaves out a name that
  * {@code graphql.schema.scalars.aliases} gives to a built-in scalar, which stays that scalar.
  *
  * @since 6.0.0
@@ -62,9 +63,9 @@ final class ExtendedScalarsProvider implements GraphQLScalarProvider {
                     OffsetDateTime.class, OffsetDateTime::parse, DateTimeFormatter.ISO_OFFSET_DATE_TIME::format),
             IsoCoercing.scalar("ZonedDateTime", "An ISO-8601 date and time with an offset and a time zone, such as 2026-12-11T10:15:30+01:00[Europe/Paris]",
                     ZonedDateTime.class, ZonedDateTime::parse, DateTimeFormatter.ISO_ZONED_DATE_TIME::format),
+            // toString of Year and YearMonth does not write a year as parse reads it
             IsoCoercing.scalar("YearMonth", "An ISO-8601 month of a year, such as 2026-12",
-                    YearMonth.class, YearMonth::parse, YearMonth::toString),
-            // Year.toString does not pad the year to the four digits that Year.parse reads
+                    YearMonth.class, YearMonth::parse, DateTimeFormatter.ofPattern("uuuu-MM")::format),
             IsoCoercing.scalar("Year", "An ISO-8601 year, such as 2026",
                     Year.class, Year::parse, DateTimeFormatter.ofPattern("uuuu")::format),
             IsoCoercing.scalar("Duration", "An ISO-8601 duration of time, such as PT1H30M",

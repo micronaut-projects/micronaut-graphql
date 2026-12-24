@@ -16,6 +16,7 @@
 package io.micronaut.graphql.scalars
 
 import graphql.GraphQL
+import graphql.GraphQLContext
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
@@ -23,6 +24,9 @@ import io.micronaut.json.JsonMapper
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+
+import java.time.Year
+import java.time.YearMonth
 
 /**
  * A schema-first application whose SDL declares every scalar of the module.
@@ -75,19 +79,52 @@ class ExtendedScalarsSpec extends Specification {
         field = scalar == "UUID" ? "uuid" : scalar.uncapitalize()
     }
 
-    void "#scalar rejects #input"() {
+    void "#scalar rejects #input as a variable and as a literal"() {
         when:
-        def result = execute(context, "query(\$value: $scalar!) { $field(value: \$value) }", [value: input])
+        def variable = execute(context, "query(\$value: $scalar!) { $field(value: \$value) }", [value: input])
+        def inline = execute(context, "{ $field(value: $literal) }")
+
+        then:
+        variable.errors.size() == 1
+        variable.errors[0].message.contains(variableError)
+        inline.errors.size() == 1
+        inline.errors[0].message.contains(literalError)
+
+        where:
+        scalar        | field         | input      | literal        | variableError                                     | literalError
+        "LocalDate"   | "localDate"   | "tomorrow" | '"tomorrow"'   | "Expected an ISO-8601 LocalDate but was tomorrow" | variableError
+        "Instant"     | "instant"     | 1          | "1"            | "Expected an ISO-8601 Instant but was 1"          | "Expected an ISO-8601 Instant but was IntValue"
+        "PositiveInt" | "positiveInt" | 0          | "0"            | "The value must be a positive integer"            | variableError
+    }
+
+    void "#scalar writes #value so that it reads it back"() {
+        given:
+        def coercing = context.getBean(GraphQL).graphQLSchema.getType(scalar).coercing
+
+        when:
+        String written = coercing.serialize(value, GraphQLContext.default, Locale.ROOT)
+
+        then:
+        written == text
+        coercing.parseValue(written, GraphQLContext.default, Locale.ROOT) == value
+
+        where:
+        scalar      | value                  | text
+        "Year"      | Year.of(10000)         | "+10000"
+        "Year"      | Year.of(-5)            | "-0005"
+        "YearMonth" | YearMonth.of(10000, 1) | "+10000-01"
+        "YearMonth" | YearMonth.of(999, 1)   | "0999-01"
+        "YearMonth" | YearMonth.of(-5, 1)    | "-0005-01"
+    }
+
+    void "a value that a scalar cannot write is an error of its field"() {
+        when: "the field of OffsetDateTime is given an Instant"
+        def result = execute(context, "{ stamp }")
 
         then:
         result.errors.size() == 1
-        result.errors[0].message.contains("value")
-
-        where:
-        scalar        | field         | input
-        "LocalDate"   | "localDate"   | "tomorrow"
-        "Instant"     | "instant"     | 1
-        "PositiveInt" | "positiveInt" | 0
+        result.errors[0].message.contains("Expected an ISO-8601 OffsetDateTime but was 2026-12-11T10:15:30Z")
+        result.data == null
     }
 
     void "a JSON argument reaches an Object parameter as #javaClass"() {

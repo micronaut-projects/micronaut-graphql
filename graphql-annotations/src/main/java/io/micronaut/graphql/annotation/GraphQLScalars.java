@@ -38,7 +38,7 @@ import java.lang.annotation.Target;
  *     "java.net.URI=Url",
  *     "java.time.Duration=Duration"
  * })
- * public final class ExtendedScalarsDescriptor {
+ * public final class LibraryScalarsDescriptor {
  * }
  * }</pre>
  *

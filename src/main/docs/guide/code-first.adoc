@@ -200,7 +200,7 @@ A scalar is wired when the schema declares a scalar of its name, as in `scalar Y
 | An `Int` or a `Float` of that sign
 |===
 
-A `GraphQLScalarProvider` or `RuntimeWiringConfigurer` of the application that supplies a scalar of one of these names replaces the one of the module. A built-in scalar that `graphql.schema.scalars.aliases` renames to one of these names stays the built-in scalar.
+A `RuntimeWiringConfigurer` that supplies a scalar of one of these names replaces the one of the module, and so does a `GraphQLScalarProvider` of higher precedence than `Ordered.LOWEST_PRECEDENCE`, which includes one that does not define an order. Between the module and a provider that also has `Ordered.LOWEST_PRECEDENCE`, which one wins is not defined. A built-in scalar that `graphql.schema.scalars.aliases` renames to one of these names stays the built-in scalar.
 
 A generated schema uses `Url`, `Duration`, `Period`, `Year`, `YearMonth`, `Currency` and `Locale` for the Java types of those scalars, which no built-in scalar covers. A `Locale` parameter of a resolver method is still the locale of the request, not an argument. Adding the module renames no scalar: `LocalDate` stays `Date`, `Instant` stays `DateTime` and `UUID` stays `ID`. To give the `java.time` types the names of the module instead, set the option of the annotation processor:
 

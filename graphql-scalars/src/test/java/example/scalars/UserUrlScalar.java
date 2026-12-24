@@ -37,4 +37,10 @@ class UserUrlScalar implements GraphQLScalarProvider {
     public Collection<GraphQLScalarType> getScalars() {
         return List.of(GraphQLScalarType.newScalar(ExtendedScalars.Url).description(DESCRIPTION).build());
     }
+
+    // the lowest precedence that still wins over the module, which a default order would not test
+    @Override
+    public int getOrder() {
+        return LOWEST_PRECEDENCE - 1;
+    }
 }
