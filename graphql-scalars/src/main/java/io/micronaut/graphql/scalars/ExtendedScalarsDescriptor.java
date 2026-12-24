@@ -19,9 +19,9 @@ import io.micronaut.graphql.annotation.GraphQLScalars;
 
 /**
  * The scalars of this module that code-first schema generation gives to Java types, which are
- * those that no built-in scalar covers. A mapping of the same type by another library, by the
- * {@code micronaut.graphql.schema.scalars} option of the annotation processor or by
- * {@code @GraphQLScalar} replaces the one here.
+ * those that no built-in scalar covers. The {@code micronaut.graphql.schema.scalars} option of the
+ * annotation processor and {@code @GraphQLScalar} replace a mapping of this class. If another
+ * library maps the same type, choose with one of them.
  *
  * @since 6.0.0
  */

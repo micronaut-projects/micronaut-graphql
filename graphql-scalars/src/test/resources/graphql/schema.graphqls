@@ -1,9 +1,3 @@
-scalar Instant
-scalar LocalDate
-scalar LocalTime
-scalar OffsetTime
-scalar OffsetDateTime
-scalar ZonedDateTime
 scalar YearMonth
 scalar Year
 scalar Duration
@@ -23,12 +17,6 @@ scalar NonNegativeFloat
 scalar JSON
 
 type Query {
-    instant(value: Instant!): Instant!
-    localDate(value: LocalDate!): LocalDate!
-    localTime(value: LocalTime!): LocalTime!
-    offsetTime(value: OffsetTime!): OffsetTime!
-    offsetDateTime(value: OffsetDateTime!): OffsetDateTime!
-    zonedDateTime(value: ZonedDateTime!): ZonedDateTime!
     yearMonth(value: YearMonth!): YearMonth!
     year(value: Year!): Year!
     duration(value: Duration!): Duration!
@@ -50,6 +38,6 @@ type Query {
     "the class of what a resolver receives in an Object parameter"
     jsonClass(value: JSON!): String!
     jsonObject(value: JSON!): JSON!
-    "an Instant for a field of the scalar that an alias renames DateTime to"
-    stamp: OffsetDateTime!
+    "a Period for a field of Duration"
+    mistyped: Duration!
 }

@@ -23,15 +23,9 @@ import org.jspecify.annotations.Nullable;
 
 import java.net.URL;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalTime;
-import java.time.OffsetDateTime;
-import java.time.OffsetTime;
 import java.time.Period;
 import java.time.Year;
 import java.time.YearMonth;
-import java.time.ZonedDateTime;
 import java.util.Currency;
 import java.util.Locale;
 import java.util.Map;
@@ -40,36 +34,6 @@ import java.util.UUID;
 @GraphQLApi
 @Requires(property = "spec.name", value = "ExtendedScalarsSpec")
 class EchoApi {
-
-    @Query
-    Instant instant(Instant value) {
-        return value;
-    }
-
-    @Query
-    LocalDate localDate(LocalDate value) {
-        return value;
-    }
-
-    @Query
-    LocalTime localTime(LocalTime value) {
-        return value;
-    }
-
-    @Query
-    OffsetTime offsetTime(OffsetTime value) {
-        return value;
-    }
-
-    @Query
-    OffsetDateTime offsetDateTime(OffsetDateTime value) {
-        return value;
-    }
-
-    @Query
-    ZonedDateTime zonedDateTime(ZonedDateTime value) {
-        return value;
-    }
 
     @Query
     YearMonth yearMonth(YearMonth value) {
@@ -168,7 +132,7 @@ class EchoApi {
     }
 
     @Query
-    Instant stamp() {
-        return Instant.parse("2026-12-11T10:15:30Z");
+    Period mistyped() {
+        return Period.ofDays(1);
     }
 }

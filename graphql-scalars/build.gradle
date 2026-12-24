@@ -2,7 +2,7 @@ plugins {
     id("io.micronaut.build.internal.graphql-module")
 }
 
-description = "Extended scalars for Micronaut GraphQL: java.time, JSON, URL, UUID, locale, currency and signed numbers"
+description = "Extended scalars for Micronaut GraphQL: durations, periods, years, JSON, URL, UUID, locale, currency and signed numbers"
 
 dependencies {
     api(projects.micronautGraphql)

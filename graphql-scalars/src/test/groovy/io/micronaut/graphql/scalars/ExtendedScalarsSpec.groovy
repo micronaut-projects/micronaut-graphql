@@ -53,12 +53,6 @@ class ExtendedScalarsSpec extends Specification {
 
         where:
         scalar             | written
-        "Instant"          | "2026-12-11T10:15:30.123456789Z"
-        "LocalDate"        | "2026-12-11"
-        "LocalTime"        | "10:15:00"
-        "OffsetTime"       | "10:15:00+01:00"
-        "OffsetDateTime"   | "2026-12-11T10:15:00.123456+01:00"
-        "ZonedDateTime"    | "2026-12-11T10:15:00+01:00[Europe/Paris]"
         "YearMonth"        | "2026-12"
         "Year"             | "0999"
         "Duration"         | "PT1H30M"
@@ -92,8 +86,8 @@ class ExtendedScalarsSpec extends Specification {
 
         where:
         scalar        | field         | input      | literal        | variableError                                     | literalError
-        "LocalDate"   | "localDate"   | "tomorrow" | '"tomorrow"'   | "Expected an ISO-8601 LocalDate but was tomorrow" | variableError
-        "Instant"     | "instant"     | 1          | "1"            | "Expected an ISO-8601 Instant but was 1"          | "Expected an ISO-8601 Instant but was IntValue"
+        "Duration"    | "duration"    | "tomorrow" | '"tomorrow"'   | "Expected an ISO-8601 Duration but was tomorrow"  | variableError
+        "Period"      | "period"      | 1          | "1"            | "Expected an ISO-8601 Period but was 1"           | "Expected an ISO-8601 Period but was IntValue"
         "PositiveInt" | "positiveInt" | 0          | "0"            | "The value must be a positive integer"            | variableError
     }
 
@@ -118,12 +112,12 @@ class ExtendedScalarsSpec extends Specification {
     }
 
     void "a value that a scalar cannot write is an error of its field"() {
-        when: "the field of OffsetDateTime is given an Instant"
-        def result = execute(context, "{ stamp }")
+        when: "the field of Duration is given a Period"
+        def result = execute(context, "{ mistyped }")
 
         then:
         result.errors.size() == 1
-        result.errors[0].message.contains("Expected an ISO-8601 OffsetDateTime but was 2026-12-11T10:15:30Z")
+        result.errors[0].message.contains("Expected an ISO-8601 Duration but was P1D")
         result.data == null
     }
 
@@ -163,24 +157,6 @@ class ExtendedScalarsSpec extends Specification {
         expect:
         app.getBean(GraphQL).graphQLSchema.getType("Url").description == "the application's Url"
         app.getBean(GraphQL).graphQLSchema.getType("UUID").description != null
-
-        cleanup:
-        app.close()
-    }
-
-    void "a built-in scalar that an alias gives the name of one of the module stays that scalar"() {
-        given:
-        ApplicationContext app = ApplicationContext.run([
-                "spec.name"                            : "ExtendedScalarsSpec",
-                "graphql.schema.scalars.aliases.DateTime": "OffsetDateTime"
-        ])
-
-        when: "a field of it is given an Instant, which DateTime writes and OffsetDateTime of the module does not"
-        def result = execute(app, "{ stamp }")
-
-        then:
-        result.errors == []
-        result.data == [stamp: "2026-12-11T10:15:30Z"]
 
         cleanup:
         app.close()
