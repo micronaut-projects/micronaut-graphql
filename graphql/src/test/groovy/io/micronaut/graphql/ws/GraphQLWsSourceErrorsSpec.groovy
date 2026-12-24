@@ -78,6 +78,24 @@ class GraphQLWsSourceErrorsSpec extends Specification {
         "masked"  | 0      | "Internal server error" | "INTERNAL_ERROR"
     }
 
+    void "a failure that a handler reports no error for completes the operation"() {
+        given:
+        GraphQLWsClient client = Flux.from(embeddedServer.applicationContext.createBean(WebSocketClient, embeddedServer.URI)
+                .connect(GraphQLWsClient, "/graphql-ws")).blockFirst()
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("subscription { silent }")))
+
+        then:
+        client.nextResponse() instanceof CompleteMessage
+        client.nextResponse() == null
+
+        cleanup:
+        client.close()
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "GraphQLWsSourceErrorsSpec")
     static class SchemaFactory {
@@ -87,13 +105,14 @@ class GraphQLWsSourceErrorsSpec extends Specification {
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
                 type Query { hello: String }
-                type Subscription { handled: Int, shown: Int, masked: Int }
+                type Subscription { handled: Int, shown: Int, masked: Int, silent: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
                             .dataFetcher("handled", { Flux.just(1).concatWith(Flux.error(new HandledException())) } as DataFetcher)
                             .dataFetcher("shown", { Flux.error(new ShownException()) } as DataFetcher)
-                            .dataFetcher("masked", { Flux.error(new IllegalStateException("internal detail")) } as DataFetcher))
+                            .dataFetcher("masked", { Flux.error(new IllegalStateException("internal detail")) } as DataFetcher)
+                            .dataFetcher("silent", { Flux.error(new SilencedException()) } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }
@@ -110,6 +129,14 @@ class GraphQLWsSourceErrorsSpec extends Specification {
                     .errorType(ErrorType.DataFetchingException)
                     .build()
         }
+
+        @GraphQLError
+        List<graphql.GraphQLError> silenced(SilencedException exception) {
+            return []
+        }
+    }
+
+    static class SilencedException extends RuntimeException {
     }
 
     static class HandledException extends RuntimeException {

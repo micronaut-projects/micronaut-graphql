@@ -1,0 +1,161 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ErrorType
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.DataFetcher
+import graphql.schema.TypeResolver
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Requires
+import io.micronaut.graphql.annotation.GraphQLError
+import jakarta.inject.Singleton
+import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
+import org.reactivestreams.Subscription
+import reactor.core.publisher.Flux
+import reactor.core.publisher.Signal
+import spock.lang.AutoCleanup
+import spock.lang.Shared
+import spock.lang.Specification
+
+import java.util.concurrent.CompletableFuture
+
+class SubscriptionSourceErrorsExecutorSpec extends Specification {
+
+    @Shared
+    @AutoCleanup
+    ApplicationContext context = ApplicationContext.run(["spec.name": "SubscriptionSourceErrorsExecutorSpec"])
+
+    void "a subscriber of the publisher gets the #field failure as a last result, then completion"() {
+        when:
+        List<Signal<ExecutionResult>> signals = signals(field)
+
+        then:
+        signals*.onNext == [true, false]
+        signals.last().onComplete
+        !signals[0].get().dataPresent
+        signals[0].get().errors*.message == [message]
+        signals[0].get().errors[0].path == [field]
+
+        where:
+        field       | message
+        "handled"   | "Handled"
+        "thrown"    | "Handled"
+        "deferred"  | "Handled"
+        "assertion" | "Internal server error"
+    }
+
+    void "a fatal error of a source that #how it fails the stream"() {
+        when:
+        List<Signal<ExecutionResult>> signals = signals(field)
+
+        then:
+        signals.size() == 1
+        StreamErrors.unwrap(signals[0].throwable) instanceof OutOfMemoryError
+
+        where:
+        field        | how
+        "fatal"      | "signals"
+        "fatalThrow" | "throws"
+    }
+
+    void "a failure to execute an event fails the stream, and no handler is asked"() {
+        when:
+        List<Signal<ExecutionResult>> signals = signals("unresolved { name }")
+
+        then:
+        signals.size() == 1
+        signals[0].throwable.message == "No type"
+    }
+
+    private List<Signal<ExecutionResult>> signals(String field) {
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("subscription { $field }").build()).toCompletableFuture().join()
+        Flux.from(result.<Publisher<ExecutionResult>> getData()).materialize().collectList().block()
+    }
+
+    /**
+     * A source that throws as it is asked for elements, instead of signalling.
+     */
+    static Publisher<Object> throwing(Throwable failure) {
+        return { Subscriber<Object> subscriber ->
+            subscriber.onSubscribe(new Subscription() {
+                @Override
+                void request(long n) {
+                    throw failure
+                }
+
+                @Override
+                void cancel() {
+                }
+            })
+        } as Publisher<Object>
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "SubscriptionSourceErrorsExecutorSpec")
+    static class SchemaFactory {
+
+        @Bean
+        @Singleton
+        GraphQL graphQL() {
+            def registry = new SchemaParser().parse("""
+                type Query { hello: String }
+                interface Named { name: String }
+                type Thing implements Named { name: String }
+                type Subscription {
+                    handled: Int, thrown: Int, deferred: Int, assertion: Int, fatal: Int, fatalThrow: Int, unresolved: Named
+                }
+            """)
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Named")
+                            .typeResolver({ throw new IllegalStateException("No type") } as TypeResolver))
+                    .type(TypeRuntimeWiring.newTypeWiring("Subscription")
+                            .dataFetcher("handled", { Flux.error(new IllegalStateException()) } as DataFetcher)
+                            .dataFetcher("thrown", { throwing(new IllegalStateException()) } as DataFetcher)
+                            .dataFetcher("deferred", {
+                                CompletableFuture.completedFuture(Flux.error(new IllegalStateException()))
+                            } as DataFetcher)
+                            .dataFetcher("assertion", { Flux.error(new AssertionError()) } as DataFetcher)
+                            .dataFetcher("fatal", { Flux.error(new OutOfMemoryError()) } as DataFetcher)
+                            .dataFetcher("fatalThrow", { throwing(new OutOfMemoryError()) } as DataFetcher)
+                            .dataFetcher("unresolved", { Flux.just([name: "x"]) } as DataFetcher))
+                    .build()
+            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "SubscriptionSourceErrorsExecutorSpec")
+    static class Errors {
+
+        @GraphQLError
+        graphql.GraphQLError handled(IllegalStateException exception) {
+            return graphql.GraphQLError.newError()
+                    .message("Handled")
+                    .errorType(ErrorType.DataFetchingException)
+                    .build()
+        }
+    }
+}

@@ -469,8 +469,9 @@ public class GraphQLWsHandler {
      * {@link HttpStatusException} that an interceptor throws before the execution gives its
      * result, for example for an unauthenticated request, tells the client the message that HTTP
      * would, and is not an error of the server. Any other failure is logged, and the client is told
-     * the default message. A failure of the source of a subscription does not come here: the
-     * {@link GraphQLExecutor} gives it as a last result with its error.
+     * the default message. A failure of the source of a subscription, other than a
+     * {@link VirtualMachineError}, does not come here: the {@link GraphQLExecutor} gives it as a
+     * last result with its error.
      *
      * @param refusable whether the failure happened before the execution gave its result
      */

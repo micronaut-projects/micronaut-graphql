@@ -160,7 +160,7 @@ event: complete
 data:
 ----
 
-Stream errors after subscription start emit a final `next` event with the masked error before `complete`. Validation or interceptor errors before execution return regular HTTP status codes and JSON error bodies. Closing the client connection cancels the subscription.
+When the source of a subscription fails after the stream has started, a final `next` event carries the error, as described in <<errors, Errors>>, before `complete`. Validation or interceptor errors before execution return regular HTTP status codes and JSON error bodies. Closing the client connection cancels the subscription.
 
 .src/main/resources/application.yml
 [configuration]

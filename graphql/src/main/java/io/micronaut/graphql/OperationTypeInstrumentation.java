@@ -35,10 +35,12 @@ import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Refuses to execute an operation whose type the request does not allow, such as a mutation
@@ -68,6 +70,12 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
      * subscription is held, which an error of its source is reported with.
      */
     static final String SUBSCRIPTION_FIELD_KEY = OperationTypeInstrumentation.class.getName() + ".subscriptionField";
+
+    /**
+     * The {@link graphql.GraphQLContext} key under which the failure of the source of a
+     * subscription is held, which tells it apart from a failure to execute one of its events.
+     */
+    static final String SOURCE_FAILURE_KEY = OperationTypeInstrumentation.class.getName() + ".sourceFailure";
 
     private static final OperationTypeInstrumentation INSTANCE = new OperationTypeInstrumentation();
 
@@ -136,11 +144,35 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
         // is: a light one then still spares GraphQL Java making its environment
         InFlightFetches fetches = state instanceof FetchState fetchState ? fetchState.fetches() : null;
+        boolean subscription = parameters.getExecutionContext().isSubscriptionOperation();
+        DataFetcher<?> fetcher = dataFetcher;
         if (fetches != null && !parameters.isTrivialDataFetcher()) {
-            boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
-            return environment -> fetches.track(dataFetcher.get(environment), convertPublishers);
+            fetcher = environment -> fetches.track(dataFetcher.get(environment), !subscription);
         }
-        return dataFetcher;
+        if (subscription && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+            DataFetcher<?> source = fetcher;
+            GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
+            return environment -> recordingFailure(source.get(environment), context);
+        }
+        return fetcher;
+    }
+
+    /**
+     * @return what the data fetcher of a subscription gave, whose publisher records its failure
+     */
+    @SuppressWarnings("unchecked")
+    private static @Nullable Object recordingFailure(@Nullable Object source, GraphQLContext context) {
+        if (source instanceof CompletionStage<?> stage) {
+            return stage.thenApply(value -> recordingFailure(value, context));
+        }
+        if (source instanceof DataFetcherResult<?> result) {
+            return ((DataFetcherResult<Object>) result).transform(builder -> builder.data(recordingFailure(result.getData(), context)));
+        }
+        if (source instanceof Publisher<?> publisher) {
+            // signals what the source throws, so that it is recorded too
+            return ContextFlux.<Object>inCurrent((Publisher<Object>) publisher).doOnError(failure -> context.put(SOURCE_FAILURE_KEY, failure));
+        }
+        return source;
     }
 
     /**

@@ -119,7 +119,9 @@ final class GraphQLErrorMapper {
     /**
      * Makes a failure of the source of a subscription the last event of its stream: a result
      * without data, whose error {@link #mapErrors(ExecutionResult, FetchEnvironments)} maps as it
-     * does that of any field, and that each protocol sends as the error that ends the stream.
+     * does that of any field, and that each protocol sends as the error that ends the stream. A
+     * {@link VirtualMachineError}, and a failure of GraphQL Java to execute an event, still fail
+     * the stream.
      *
      * @param result  the result of an execution
      * @param context the context of the execution
@@ -132,7 +134,9 @@ final class GraphQLErrorMapper {
         }
         FetchEnvironments environments = context.get(FetchEnvironments.KEY);
         // a source that throws, rather than signals, fails the same way
-        Flux<Object> mappable = ContextFlux.<Object>inCurrent(events).onErrorResume(failure -> {
+        Flux<Object> mappable = ContextFlux.<Object>inCurrent(events).onErrorResume(failure ->
+                failure == context.get(OperationTypeInstrumentation.SOURCE_FAILURE_KEY)
+                        && !(StreamErrors.unwrap(failure) instanceof VirtualMachineError), failure -> {
             GraphQLError error = new ExceptionWhileDataFetching(field.getExecutionStepInfo().getPath(), failure,
                     field.getField().getSourceLocation());
             if (environments != null) {
