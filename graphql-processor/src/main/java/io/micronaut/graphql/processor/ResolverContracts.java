@@ -159,7 +159,7 @@ final class ResolverContracts {
      * @return the methods that the method overrides, with those that javac does not tell of in a
      * stub of kapt
      */
-    private static List<MethodElement> overridden(MethodElement method, VisitorContext context) {
+    static List<MethodElement> overridden(MethodElement method, VisitorContext context) {
         Stream<MethodElement> overridden = method.getOverriddenMethods().stream();
         return context.getLanguage() == VisitorContext.Language.JAVA
                 ? Stream.concat(overridden, KaptStubs.implemented(method, context)).toList()

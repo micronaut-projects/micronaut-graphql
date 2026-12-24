@@ -202,21 +202,23 @@ final class AccessAnnotations {
      * <p>An access annotation of the resolver method takes the place of any other, and one of its
      * bean, or of an overridden method, that of one of a superclass or an interface.</p>
      *
-     * @param method a resolver method
+     * @param method  a resolver method
+     * @param context the visitor context
      * @return why the method needs an access annotation, or {@code null} if it does not
      */
-    static @Nullable String notInherited(MethodElement method) {
+    static @Nullable String notInherited(MethodElement method, VisitorContext context) {
         if (JavaTypes.hasAccessAnnotation(method.getDeclaredMethodAnnotationMetadata())) {
             return null;
         }
         AnnotationMetadata applied = method.getMethodAnnotationMetadata();
         boolean decided = JavaTypes.hasAccessAnnotation(applied);
-        for (MethodElement overridden : method.getOverriddenMethods()) {
+        for (MethodElement overridden : ResolverContracts.overridden(method, context)) {
             AnnotationMetadata access = overridden.getMethodAnnotationMetadata();
             if (isLost(access, applied)) {
                 return "The access annotation of " + overridden.getDeclaringType().getName() + "." + overridden.getName()
-                        + ", which the resolver method overrides, does not apply to it, as the annotation is not inherited."
-                        + " Put an access annotation on the resolver method";
+                        + ", which the resolver method overrides, does not apply to it, as "
+                        + (method.getOverriddenMethods().contains(overridden) ? "the annotation is not inherited"
+                        : "kapt hides from the compiler that it does") + ". Put an access annotation on the resolver method";
             }
             decided |= JavaTypes.hasAccessAnnotation(access);
         }
