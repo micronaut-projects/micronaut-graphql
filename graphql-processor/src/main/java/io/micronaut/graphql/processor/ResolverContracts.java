@@ -1,0 +1,157 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.Field;
+import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.Mutation;
+import io.micronaut.graphql.annotation.Query;
+import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.visitor.VisitorContext;
+
+import java.lang.annotation.Annotation;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+/**
+ * Gives the methods of {@link GraphQLApi} classes the annotations of their contracts: the methods
+ * they implement of interfaces that are not {@link GraphQLApi} types themselves. A method takes all
+ * the annotations of this library, its parameters' included, or none.
+ *
+ * @since 6.0.0
+ */
+final class ResolverContracts {
+
+    private static final String ANNOTATIONS = Query.class.getPackageName() + ".";
+    private static final List<Class<? extends Annotation>> KINDS = List.of(Query.class, Mutation.class, Subscription.class, Field.class);
+    /**
+     * The annotations of MicroProfile GraphQL that are mapped onto those that declare a resolver
+     * method. A method does not take them from an interface.
+     */
+    private static final List<String> MICROPROFILE = List.of("org.eclipse.microprofile.graphql.Query",
+            "org.eclipse.microprofile.graphql.Mutation", "org.eclipse.microprofile.graphql.Source", "io.smallrye.graphql.api.Subscription");
+
+    private ResolverContracts() {
+    }
+
+    /**
+     * Copies the annotations of the contract of a method onto it, unless the method, or one of its
+     * parameters, has one of its own, or a superclass that is a {@link GraphQLApi} class has the method.
+     *
+     * @param method   a method of a {@link GraphQLApi} class
+     * @param context  the visitor context
+     * @param reporter what a problem is reported to
+     */
+    static void apply(MethodElement method, VisitorContext context, ResolverMethodBinder.Reporter reporter) {
+        if (elements(method).anyMatch(element -> !names(element.getDeclaredMetadata()).isEmpty())) {
+            return;
+        }
+        List<MethodElement> contracts = contracts(method);
+        if (contracts.isEmpty() || isInherited(method)) {
+            return;
+        }
+        if (contracts.size() > 1) {
+            reporter.fail(contracts.stream().map(contract -> contract.getDeclaringType().getName()).collect(Collectors.joining(" and "))
+                    + " both declare the resolver method " + method.getName() + " of " + method.getOwningType().getName()
+                    + ". Annotate the method of the class, which then takes no annotations from them", method);
+        }
+        ParameterElement[] parameters = method.getParameters();
+        ParameterElement[] declared = contracts.get(0).getParameters();
+        copy(contracts.get(0), method);
+        for (int i = 0; i < parameters.length; i++) {
+            checkOrder(method, parameters[i], declared, i, context, reporter);
+            copy(declared[i], parameters[i]);
+        }
+    }
+
+    /**
+     * Fails for a parameter with the name of another argument than the one that the contract gives
+     * it, as when the arguments of a contract changed their order and the parameters of its
+     * implementation did not. The contract may name its own parameter so too.
+     */
+    private static void checkOrder(MethodElement method, ParameterElement parameter, ParameterElement[] declared, int index,
+                                   VisitorContext context, ResolverMethodBinder.Reporter reporter) {
+        String name = parameter.getName();
+        String argument = declared[index].stringValue(Argument.class).orElse("");
+        if (!argument.isEmpty() && !argument.equals(name) && !declared[index].getName().equals(name)
+                && ParameterNames.problem(declared[index], index, context) == null
+                && Arrays.stream(declared).anyMatch(other -> other.stringValue(Argument.class).orElse("").equals(name))) {
+            reporter.fail("The parameter " + name + " of " + method.getOwningType().getName() + "." + method.getName() + " gets the argument "
+                    + argument + " of " + declared[index].getMethodElement().getDeclaringType().getName() + ", which gives the argument "
+                    + name + " to another parameter. Put the parameters in the order of the interface, or rename this one", parameter);
+        }
+    }
+
+    /**
+     * @return the methods of interfaces that the method implements and that declare a resolver
+     * method, without those that another one of them overrides
+     */
+    private static List<MethodElement> contracts(MethodElement method) {
+        List<MethodElement> declaring = method.getOverriddenMethods().stream().filter(ResolverContracts::isContract).toList();
+        return declaring.stream().filter(contract -> declaring.stream().noneMatch(other -> {
+            String type = contract.getDeclaringType().getName();
+            return !other.getDeclaringType().getName().equals(type) && other.getDeclaringType().isAssignable(type);
+        })).toList();
+    }
+
+    private static boolean isContract(MethodElement method) {
+        ClassElement type = method.getDeclaringType();
+        return type.isInterface() && !type.hasStereotype(GraphQLApi.class)
+                && KINDS.stream().anyMatch(method::hasStereotype)
+                && elements(method).noneMatch(element -> MICROPROFILE.stream().anyMatch(element::hasAnnotation));
+    }
+
+    /**
+     * @return whether a superclass of the bean that is a {@link GraphQLApi} class has the method
+     */
+    private static boolean isInherited(MethodElement method) {
+        List<String> declaring = Stream.concat(Stream.of(method), method.getOverriddenMethods().stream())
+                .map(declared -> declared.getDeclaringType().getName()).toList();
+        for (ClassElement type = method.getOwningType().getSuperType().orElse(null); type != null; type = type.getSuperType().orElse(null)) {
+            if (type.hasStereotype(GraphQLApi.class) && declaring.stream().anyMatch(type::isAssignable)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void copy(Element from, Element to) {
+        AnnotationMetadata annotations = from.getDeclaredMetadata();
+        names(annotations).forEach(name -> to.annotate(annotations.getAnnotation(name)));
+    }
+
+    private static Stream<Element> elements(MethodElement method) {
+        return Stream.concat(Stream.of(method), Arrays.<Element>stream(method.getParameters()));
+    }
+
+    /**
+     * @return the names of the annotations of this library, and of those that are declared with one
+     * that makes a method a resolver
+     */
+    private static Set<String> names(AnnotationMetadata element) {
+        return Stream.concat(element.getAnnotationNames().stream().filter(name -> name.startsWith(ANNOTATIONS)),
+                KINDS.stream().flatMap(kind -> element.getAnnotationNamesByStereotype(kind).stream())).collect(Collectors.toSet());
+    }
+}

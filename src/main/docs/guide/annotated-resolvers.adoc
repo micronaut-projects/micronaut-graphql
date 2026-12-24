@@ -284,6 +284,30 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 
 Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. The publisher that a `@Subscription` method returns is subscribed to, asked for events and cancelled in that context too. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
 
+[[resolver-contracts]]
+== Resolver contracts
+
+An interface can carry the annotations of the resolver methods, as one can for a controller:
+
+snippet::io.micronaut.graphql.docs.ShelfContract[project-base="docs-examples/guide", tags="clazz"]
+
+The `@GraphQLApi` class that implements it does not repeat them:
+
+snippet::io.micronaut.graphql.docs.ShelfApi[project-base="docs-examples/guide", tags="clazz"]
+<1> A query named `shelf`, with an argument named `first`, as the interface declares it.
+
+The build copies the annotations onto the method of the class, as if they were written there:
+
+* Only from an interface, which must not have `@GraphQLApi` itself, and only for a method that the interface declares with `@Query`, `@Mutation`, `@Subscription` or `@Field`. A class takes nothing from its superclass.
+* All or nothing for each method. The method takes every annotation of `io.micronaut.graphql.annotation` that the method of the interface and its parameters have. If the method of the class, or one of its parameters, has one of these annotations itself, it takes none: to change one, repeat all of them.
+* An argument that the interface does not name with `@Argument` has the name of the parameter of the class.
+* The annotations of other libraries follow their own rules. `@Secured` is inherited. `@RolesAllowed` and `@ExecuteOn` are not, so put them on the class, see <<security, Security and Introspection>>. Annotations of MicroProfile GraphQL that declare a resolver method are not copied.
+* A `@GraphQLApi` class that extends another one takes nothing for the methods that the other one has.
+* In Kotlin, repeat the annotations on a method that has a primitive for a type argument of the interface, such as an `Int` for the `T` of a `Contract<T>`, as kapt does not see that it implements the interface. With KSP, override the methods that the class implements by delegation (`by`).
+* Python has no interfaces: put the annotations on the methods of the class.
+
+The build fails if two interfaces declare the same resolver method, unless one of them extends the other. It also fails if the arguments are swapped, as when `transfer(from, to)` of the interface became `transfer(to, from)` and the class was not changed: the annotations are copied by position, so each parameter would get the value of the other.
+
 == Configuration
 
 .src/main/resources/application.yml
