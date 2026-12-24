@@ -102,7 +102,7 @@ final class ClientSelectionChecker {
         checkFragmentCycles(operation.getSelectionSet(), new LinkedHashSet<>(), new HashSet<>());
     }
 
-    String @Nullable [] checkResult() {
+    @Nullable List<String> checkResult() {
         Returned returned = returned();
         if (returned != null) {
             deferredMayBeMissing = returned.deferredMayBeMissing();
@@ -156,7 +156,7 @@ final class ClientSelectionChecker {
         } else if (JavaTypes.isSingle(type)) {
             type = GraphQLApiVisitor.unwrapSingle(type);
         } else {
-            nonNull = method.isSuspend() ? JavaTypes.isNonNullType(type) : JavaTypes.isNonNull(method, type);
+            nonNull = isNonNullValue(type);
         }
         boolean isVoid = !type.isArray() && ClientOperationChecker.VOID.contains(type.getName());
         if (isVoid && subscription) {
@@ -170,6 +170,10 @@ final class ClientSelectionChecker {
         boolean optional = JavaTypes.isNamed(type, JavaTypes.OPTIONAL);
         return new Returned(optional ? JavaTypes.elementType(type) : type, nonNull && !response && !optional, isVoid,
             multi && !subscription && !response && !isVoid, multi || response);
+    }
+
+    private boolean isNonNullValue(ClassElement type) {
+        return method.isSuspend() ? JavaTypes.isNonNullType(type) : JavaTypes.isNonNull(method, type);
     }
 
     private @Nullable Selected select() {
@@ -225,7 +229,7 @@ final class ClientSelectionChecker {
             }
             selections = syntacticSelections(selections, path.get(i));
         }
-        return new Selected(path.toArray(String[]::new), null, rootSelections(), false, describeData());
+        return new Selected(path, null, rootSelections(), false, describeData());
     }
 
     private @Nullable Selected select(GraphQLObjectType root, List<String> path) {
@@ -250,7 +254,7 @@ final class ClientSelectionChecker {
             nullable = nullable || selection.conditional() || !GraphQLTypeUtil.isNonNull(type);
             branches = selection.selections();
         }
-        return new Selected(path.toArray(String[]::new), type, branches, nullable, what);
+        return new Selected(path, type, branches, nullable, what);
     }
 
     /**
@@ -719,7 +723,7 @@ final class ClientSelectionChecker {
                             boolean deferredMayBeMissing) {
     }
 
-    private record Selected(String[] path, @Nullable GraphQLOutputType type, Selections selections, boolean nullable,
+    private record Selected(List<String> path, @Nullable GraphQLOutputType type, Selections selections, boolean nullable,
                             String what) {
     }
 

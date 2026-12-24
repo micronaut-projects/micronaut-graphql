@@ -240,16 +240,16 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         List<String> allHeaders = mergeHeaders(classHeaders, collectHeaders(method));
         String sha256 = sha256(document);
         boolean defer = hasIncrementalDirective(parsed, operation, List.of());
-        boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, List.of(result.path()));
+        boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, result.path());
         method.annotate(PREPARED_OPERATION, builder -> {
             builder.member("document", document);
             if (sentName != null) {
                 builder.member("operationName", sentName);
             }
             builder.member("type", operation.getOperation().name().toLowerCase(Locale.ROOT));
-            builder.member("variables", result.variables());
-            builder.member("defaulted", result.defaulted());
-            builder.member("path", result.path());
+            builder.member("variables", result.variables().toArray(String[]::new));
+            builder.member("defaulted", result.defaulted().toArray(String[]::new));
+            builder.member("path", result.path().toArray(String[]::new));
             builder.member("elements", result.elements());
             builder.member("sha256", sha256);
             builder.member("useGet", useGet);
@@ -258,7 +258,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             if (!allHeaders.isEmpty()) {
                 builder.member("headers", allHeaders.toArray(String[]::new));
             }
-            builder.member("headerParameters", result.headerParameters());
+            builder.member("headerParameters", result.headerParameters().toArray(String[]::new));
         });
     }
 
@@ -411,7 +411,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     }
 
     private static String message(ValidationError error) {
-        String text = error.getDescription() == null ? error.getMessage() : error.getDescription();
+        String text = error.getMessage();
         // "Validation error (FieldUndefined@[books/titel]) : Field 'titel' in type 'Book' is undefined"
         int separator = text.indexOf(") : ");
         if (text.startsWith("Validation error") && separator > 0) {
