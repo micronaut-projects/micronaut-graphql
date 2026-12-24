@@ -2,6 +2,8 @@ The `micronaut-graphql-client` module provides a declarative GraphQL client back
 
 At runtime, the client sends the precompiled document and reads responses with Micronaut Serialization without parsing or reflection, making it fully compatible with GraalVM native images.
 
+NOTE: In a GraalVM native image, Jackson Databind reads the components of a record by reflection. When the client uses it rather than Micronaut Serialization, annotate the records of your variables and results with `@ReflectiveAccess`.
+
 == Setup
 
 Add the client library and the GraphQL annotation processor:
