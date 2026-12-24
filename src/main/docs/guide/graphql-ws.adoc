@@ -71,7 +71,7 @@ Do not put the user, or anything else that belongs to one connection, in the `We
 
 The payload of the `connection_init` message is in the `GraphQLContext` of every operation of the connection too, under `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY` (an empty map when the client sent none), and the `WebSocketSession` under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY`. The `GraphQLContext` is built by the executor, after the api:graphql.GraphQLInterceptor[] beans have run, so `@ContextValue` is for resolver parameters, not for interceptors.
 
-A client must negotiate the `graphql-transport-ws` subprotocol: a connection that did not is closed with `4406`. A message larger than 64 KiB closes the connection with `1009`.
+A client must negotiate the `graphql-transport-ws` subprotocol: a connection that did not is closed with `4406`. For clients of the older `subscriptions-transport-ws` protocol, see <<legacy-websocket, The older Apollo protocol>>. A message larger than 64 KiB closes the connection with `1009`.
 
 A `subscribe` message sent before any `connection_init` message closes the socket with code `4401`. Once the client has sent `connection_init`, no further message is read until the interceptors have finished: a `subscribe` message sent meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, the socket is closed and the waiting messages never run. If the interceptors have not finished when `connection-init-wait-timeout` elapses, the connection is closed with `4408` and the interceptors are cancelled. A duplicate `connection_init` message closes it with `4429`.
 
@@ -83,6 +83,15 @@ Each WebSocket connection tracks its own active operations, so operation IDs onl
 Field errors that occur while producing data are emitted inside a `next` message alongside partial data. An `error` message ends an operation that fails as a whole: before it produces data (such as document validation failure), or, for a subscription, when its source fails, which may be after it has sent `next` messages. The `error` message of a failed source carries the default error message, `graphql.execution.errors.default-message`. An operation that a api:graphql.GraphQLInterceptor[] refuses with an `HttpStatusException`, thrown or failing its stage, is answered with an `error` message holding the message an HTTP request is answered with: the exception's message, or else its body when that is text, or else the reason phrase of its status. It is not logged as an error. Any other operation failure, including one of the events of a subscription, is logged, and the client is told the default error message.
 
 IMPORTANT: *Authentication and token expiration*: Credentials verified during the WebSocket HTTP upgrade (including JWTs) or inside `GraphQLWsConnectionInterceptor` are bound to the session when the connection starts. A long-lived subscription does not automatically abort if a token expires after the connection is established; if you require periodic re-validation or session expiration, enforce it explicitly in your `GraphQLInterceptor`, resolver logic, or WebSocket session lifecycle.
+
+[[legacy-websocket]]
+== The older Apollo protocol
+
+The Apollo `subscriptions-transport-ws` protocol, whose WebSocket subprotocol is `graphql-ws`, was removed in 5.0. If released clients still use it, serve it with a `@ServerWebSocket` of your own that has `subprotocols = "graphql-ws"`:
+
+* Run each `start` message with api:graphql.GraphQLExecutor[]. Build the api:graphql.GraphQLRequest[] with `transport(GraphQLRequest.Transport.WEBSOCKET)` and with `httpRequest(...)` of the upgrade request. The data of a subscription's result is a `Publisher`: send a `data` message for each result, and cancel it on `stop`.
+* Check the `Origin` header, limit the time to `connection_init` and the number of operations, and cancel them when the connection closes. The settings under `graphql.graphql-ws` and the `GraphQLWsConnectionInterceptor` beans do not apply to your handler.
+* If the clients connect to `/graphql-ws`, move the module's own endpoint with `graphql.graphql-ws.path`.
 
 == Examples
 
