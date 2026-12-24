@@ -100,12 +100,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     /**
      * Starts the tasks of the requests that have a deadline.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile Executor executionStarter = EXECUTION_STARTER;
     private final Object timeoutLock = new Object();
     private final AtomicReference<@Nullable GraphQL> graphQL = new AtomicReference<>();
     private volatile @Nullable Boolean refreshable;
     @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable List<GraphQLRequestObserver> observers;
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable TimeoutSweeper timeoutSweeper;
     private volatile boolean closed;
 

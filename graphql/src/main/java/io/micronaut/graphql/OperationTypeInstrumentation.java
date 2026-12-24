@@ -327,6 +327,7 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
          * The fields of deferred fragments that are about to be fetched, once there are any: most
          * operations defer none.
          */
+        @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
         private volatile @Nullable Set<ResultPath> deferred;
 
         /**

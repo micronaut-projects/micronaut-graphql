@@ -36,6 +36,7 @@ final class OwnThreads {
     /**
      * The request's entry in the sweeper, through which the sweeper claims it to end it.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     volatile TimeoutSweeper.@Nullable Entry deadline;
 
     private final Executor starter;

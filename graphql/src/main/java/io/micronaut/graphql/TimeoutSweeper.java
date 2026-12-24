@@ -72,6 +72,7 @@ import java.util.concurrent.locks.LockSupport;
  * @author Graeme Rocher
  * @since 6.0.0
  */
+@SuppressWarnings("java:S3077") // volatile publishes the references, and what they refer to is safe to share
 final class TimeoutSweeper implements AutoCloseable {
 
     static final long MAX_TICK_MILLIS = 50;
