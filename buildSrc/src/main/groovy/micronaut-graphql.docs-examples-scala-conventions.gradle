@@ -33,4 +33,6 @@ tasks.withType(ScalaCompile).configureEach {
     // Without this Gradle asks for Java 8 bytecode, which Scala 3.9 rejects
     scalaCompileOptions.additionalParameters.add('-release:25')
     scalaCompileOptions.forkOptions.jvmArgs.add('--add-modules=java.compiler')
+    // The GraphQL processor needs all the @GraphQLApi classes at once, and Scala recompiles only those that changed
+    doFirst { delete(destinationDirectory) }
 }

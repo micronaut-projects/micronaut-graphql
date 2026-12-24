@@ -46,6 +46,15 @@ dependencies {
 <1> The suffix of the name is the full Scala version of the application.
 <2> Add the other `annotationProcessor` modules of this guide in the same way.
 <3> `compileOnly` leaves out the runtime dependencies of a dependency, and a processor needs its own to run. This asks for them for the processor only.
+
+The Scala compiler recompiles only the classes that changed, which https://micronaut-projects.github.io/micronaut-scala/1.0.0-M4/guide/#limitations[limits processors that need more than one of them]. This processor needs all the `@GraphQLApi` classes of a module at once, and otherwise fails with an error such as `The field Query.books is already resolved by a resolver method of a dependency`. Delete the classes before each compilation, so that all of them are compiled again:
+
+[source,groovy]
+----
+tasks.withType(ScalaCompile).configureEach {
+    doFirst { delete(destinationDirectory) }
+}
+----
 --
 
 The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.

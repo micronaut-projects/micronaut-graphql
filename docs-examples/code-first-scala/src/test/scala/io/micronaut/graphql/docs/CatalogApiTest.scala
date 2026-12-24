@@ -21,10 +21,9 @@ class CatalogApiTest @Inject() (tester: GraphQLTester):
 
   @Test
   def theMethodsResolveTheSchema(): Unit =
-    tester.document("{ books { title genre summary label } }")
-      .execute()
-      .path("books[2].summary").entity(classOf[String]).isEqualTo("Ancillary Justice (300000 sold)")
-      .path("books[2].genre").entity(classOf[String]).isEqualTo("SCIENCE_FICTION")
+    val books = tester.document("{ books { title genre summary label } }").execute()
+    books.path("books[2].summary").entity(classOf[String]).isEqualTo("Ancillary Justice (300000 sold)")
+    books.path("books[2].genre").entity(classOf[String]).isEqualTo("SCIENCE_FICTION")
 
     tester.document("{ recentBooks { title } }")
       .execute()
