@@ -161,7 +161,8 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
 
     /**
      * @return the directory, and those of the source sets and their languages in it, such as
-     * {@code src/main/java}, as each may be a symbolic link to a directory elsewhere
+     * {@code src/main/java}, as each may be a symbolic link to a directory elsewhere; links deeper in it
+     * are not looked for, which would take a walk over all the sources in each build
      */
     private static Stream<File> sourceDirectories(File src) {
         return Stream.concat(Stream.of(src), directories(src).flatMap(set -> Stream.concat(Stream.of(set), directories(set))));
