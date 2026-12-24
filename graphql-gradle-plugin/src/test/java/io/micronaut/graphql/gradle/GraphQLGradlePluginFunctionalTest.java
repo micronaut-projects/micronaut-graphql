@@ -534,7 +534,22 @@ class GraphQLGradlePluginFunctionalTest {
         Files.createSymbolicLink(projectDir.resolve("link"), projectDir.resolve("src/generated"));
 
         // the second does not exist yet
-        for (String directory : List.of("sources/generated", "sources/other/java", "link")) {
+        assertOutputDirectoriesOverlapTheSources("sources/generated", "sources/other/java", "link");
+    }
+
+    @Test
+    void rejectsAnOutputDirectoryThatOverlapsALinkedDirectoryOfTheSources() throws IOException {
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        Files.createDirectories(projectDir.resolve("shared/generated"));
+        Files.createSymbolicLink(projectDir.resolve("src/main/java"), projectDir.resolve("shared"));
+        Files.createSymbolicLink(projectDir.resolve("link"), projectDir.resolve("src/main/java/generated"));
+
+        assertOutputDirectoriesOverlapTheSources("src/main/java/generated", "src/main/java/other", "shared/generated", "link");
+    }
+
+    private void assertOutputDirectoriesOverlapTheSources(String... directories) {
+        for (String directory : directories) {
             write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; outputDirectory = layout.projectDirectory.dir('"
                 + directory + "') } }\n");
             BuildResult result = runAndFail("graphqlGenerateClient");
