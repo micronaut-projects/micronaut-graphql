@@ -44,6 +44,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * What an operation gives after its result: the events of a subscription, or the incremental
@@ -131,18 +132,20 @@ final class OperationStreams {
                 observing.end(given.get(), errorMapper.mapErrors(shutDown(fragments), environments));
             }
         });
+        UnaryOperator<DelayedIncrementalPartialResult> mapErrors =
+                payload -> StreamErrors.signalled(context, () -> errorMapper.mapErrors(payload, environments));
+        // the errors are mapped within the deadline, which ends the payloads while a resolver is
+        // still at work. A payload that cancelling a pending fetch completes, as the payloads are
+        // cancelled, is not delivered
+        Flux<DelayedIncrementalPartialResult> mapped = source.filter(payload -> !cancelled.get()).map(mapErrors);
         Flux<DelayedIncrementalPartialResult> payloads = stop.end(
-                        (threads == null ? source : withinDeadline(source, executionInput, fragments, threads, unsubscribed))
-                                // a payload that cancelling a pending fetch completes, as the
-                                // payloads are cancelled, is not delivered
-                                .filter(payload -> !cancelled.get()),
+                        threads == null ? mapped : withinDeadline(mapped, executionInput, fragments, threads, unsubscribed, mapErrors),
                         subscribed,
                         () -> {
                             InFlightFetches.cancel(executionInput);
                             endOnShutdown.run();
                         },
-                        () -> shutDown(fragments))
-                .map(payload -> StreamErrors.signalled(context, () -> errorMapper.mapErrors(payload, environments)))
+                        () -> mapErrors.apply(shutDown(fragments)))
                 // no payload follows one whose errors could not be mapped
                 .doOnError(error -> InFlightFetches.cancel(executionInput))
                 .doOnSubscribe(subscription -> subscribed.set(true))
@@ -303,12 +306,16 @@ final class OperationStreams {
     /**
      * The payloads, ended with a timeout error once the request's deadline passes: the deadline
      * is one for the whole request, and each payload waits only for what is left of it.
+     *
+     * @param mapErrors maps the errors of the last payload, that of the timeout, as those of the
+     *                  source are
      */
     private static Flux<DelayedIncrementalPartialResult> withinDeadline(Flux<DelayedIncrementalPartialResult> payloadSource,
                                                                          ExecutionInput executionInput,
                                                                          @Nullable DeferredFragments fragments,
                                                                          OwnThreads threads,
-                                                                         AtomicReference<TimeoutSweeper.@Nullable Entry> unsubscribed) {
+                                                                         AtomicReference<TimeoutSweeper.@Nullable Entry> unsubscribed,
+                                                                         UnaryOperator<DelayedIncrementalPartialResult> mapErrors) {
         long deadlineNanos = threads.deadlineNanos();
         // what is left is measured when the payloads are subscribed, which a caller may do well
         // after it got the initial result, and again after each payload
@@ -348,7 +355,7 @@ final class OperationStreams {
             threads.stop();
             InFlightFetches.cancel(executionInput);
             threads.interrupt();
-            return Mono.just(timedOut(fragments, threads));
+            return Mono.just(mapErrors.apply(timedOut(fragments, threads)));
         });
     }
 

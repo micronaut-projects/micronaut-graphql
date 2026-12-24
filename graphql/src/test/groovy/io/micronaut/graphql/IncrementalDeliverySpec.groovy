@@ -333,6 +333,9 @@ class IncrementalDeliverySpec extends Specification {
         "application/json, text/event-stream;q=0.5, multipart/mixed" | "multipart/mixed"
         "text/event-stream, application/json, multipart/mixed"       | "multipart/mixed"
         "multipart/mixed, text/event-stream;q=0.5"                    | "multipart/mixed"
+        // server-sent events are written in UTF-8
+        "text/event-stream;charset=utf-16, multipart/mixed;q=0.5"     | "multipart/mixed"
+        "text/event-stream;charset=utf-8, multipart/mixed;q=0.5"      | "text/event-stream"
         "multipart/mixed, multipart/mixed;deferSpec=20220824;boundary=other;q=0" | "multipart/mixed"
         "multipart/mixed;q=0, multipart/mixed;boundary=\"-\";deferSpec=20220824" | "multipart/mixed"
     }
@@ -757,6 +760,36 @@ class IncrementalDeliverySpec extends Specification {
         payloads[1].incremental[0].errors[0].message == "The operation did not complete within PT0.2S"
         payloads[1].incremental[0].errors[0].path == ["book"]
         payloads[1].incremental[0].errors[0].extensions.classification == "TIMEOUT"
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "the deadline ends the payloads while the error of a deferred fragment is still being resolved"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms", "spec.incremental-slow-resolver": "true"])
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        String document = '{ book(id: "1") { title ... @defer(label: "later") { failing } } }'
+        CompletableFuture<List<DelayedIncrementalPartialResult>> received = new CompletableFuture<>()
+
+        when: "a thread subscribes that the resolver may block"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        Thread.start {
+            Flux.from(result.incrementalItemPublisher).collectList().subscribe({ received.complete(it) }, { received.completeExceptionally(it) })
+        }
+        List<Map> payloads = received.get(5, TimeUnit.SECONDS)*.toSpecification()
+
+        then: "the caller gets the timeout, and not the error, before the resolver returns"
+        state.resolving.count == 0
+        state.release.count == 1
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental.size() == 1
+        payloads[0].incremental[0].label == "later"
+        payloads[0].incremental[0].errors*.message == ["The operation did not complete within PT0.3S"]
+        state.inputs[0].isCancelled()
 
         cleanup:
         state?.release?.countDown()

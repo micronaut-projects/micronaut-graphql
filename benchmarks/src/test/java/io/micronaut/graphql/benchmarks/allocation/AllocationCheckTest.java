@@ -50,6 +50,14 @@ class AllocationCheckTest {
     }
 
     @Test
+    void failsABenchmarkThatAllocatedNothingAndNowDoes() {
+        AllocationCheck check = compare(Map.of("A.a", 0L, "A.b", 0L), Map.of("A.a", 0L, "A.b", 16L));
+
+        assertEquals(List.of("A.b: baseline 0 B/op, measured 16 B/op, difference +16 B/op"), check.failures());
+        assertEquals(List.of(), check.improvements());
+    }
+
+    @Test
     void failsABenchmarkWithoutABaseline() {
         AllocationCheck check = compare(Map.of("A.a", 1000L), Map.of("A.a", 1000L, "A.added", 1234L));
 
@@ -133,6 +141,24 @@ class AllocationCheckTest {
         assertEquals(new AllocationBaseline(results.environment(), results.bytes()), AllocationBaseline.read(file));
         assertEquals(List.of("12345 A.a[x=1,y=2]", "    7 A.b"),
                 Files.readAllLines(file).stream().filter(line -> !line.startsWith("#")).toList());
+    }
+
+    @Test
+    void acceptsABaselineOfLessThanAByteThatItWrote() throws IOException {
+        Path results = jmh("""
+                [
+                  {"benchmark": "io.micronaut.B.fraction", "secondaryMetrics": {"gc.alloc.rate.norm": {"rawData": [[0.25, 0.2, 0.3]]}}},
+                  {"benchmark": "io.micronaut.B.nothing", "secondaryMetrics": {"gc.alloc.rate.norm": {"rawData": [[0.0]]}}}
+                ]
+                """);
+        Path baseline = directory.resolve("baseline.txt");
+        Path report = directory.resolve("report.txt");
+
+        AllocationCheck.main(new String[] {"update", results.toString(), baseline.toString()});
+        AllocationCheck.main(new String[] {"check", results.toString(), baseline.toString(), "2", report.toString()});
+
+        assertEquals(Map.of("B.fraction", 0L, "B.nothing", 0L), AllocationBaseline.read(baseline).bytes());
+        assertTrue(Files.readString(report).startsWith("The allocation check passed"));
     }
 
     @Test

@@ -255,6 +255,33 @@ class IncrementalDeliveryFactory {
     }
 
     /**
+     * Takes until the spec releases it to resolve an error, whether or not it is interrupted.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-slow-resolver", value = "true")
+    static class SlowResolver implements GraphQLExceptionResolver {
+        private final IncrementalState state
+
+        SlowResolver(IncrementalState state) {
+            this.state = state
+        }
+
+        @Override
+        graphql.GraphQLError resolve(Throwable exception, graphql.GraphQLError error) {
+            state.resolving.countDown()
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (state.release.count > 0 && System.nanoTime() < end) {
+                try {
+                    state.release.await(10, TimeUnit.MILLISECONDS)
+                } catch (InterruptedException ignored) {
+                    // as a call that cannot be interrupted
+                }
+            }
+            null
+        }
+    }
+
+    /**
      * Cancels the request once its execution finishes, and then gives the result, in a stage that
      * cannot be cancelled.
      */
@@ -324,6 +351,7 @@ class IncrementalDeliveryFactory {
          * What the slow field waits for: nothing, unless a spec holds it.
          */
         volatile CountDownLatch release = new CountDownLatch(0)
+        final CountDownLatch resolving = new CountDownLatch(1)
         /**
          * The events of the subscription, once a spec gives them.
          */

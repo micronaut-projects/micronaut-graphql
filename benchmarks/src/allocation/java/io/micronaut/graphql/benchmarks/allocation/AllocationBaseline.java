@@ -51,7 +51,7 @@ record AllocationBaseline(String environment, SortedMap<String, Long> bytes) {
                 continue;
             }
             String[] columns = line.strip().split("\\s+");
-            if (columns.length != 2 || !columns[0].matches("[1-9][0-9]*")) {
+            if (columns.length != 2 || !columns[0].matches("0|[1-9][0-9]*")) {
                 throw new IllegalArgumentException(file + ":" + number + ": expected the bytes and the benchmark, got: " + line);
             }
             if (bytes.put(columns[1], Long.valueOf(columns[0])) != null) {

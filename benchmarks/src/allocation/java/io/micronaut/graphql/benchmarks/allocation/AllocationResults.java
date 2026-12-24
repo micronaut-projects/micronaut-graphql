@@ -80,7 +80,7 @@ record AllocationResults(String environment, SortedMap<String, Long> bytes) {
                 iterations.add(iteration.asDouble());
             }
         }
-        if (iterations.isEmpty() || iterations.stream().anyMatch(value -> !Double.isFinite(value) || value <= 0)) {
+        if (iterations.isEmpty() || iterations.stream().anyMatch(value -> !Double.isFinite(value) || value < 0)) {
             throw new IllegalArgumentException(name + " has no " + METRIC + ": run JMH with -prof gc");
         }
         iterations.sort(null);
