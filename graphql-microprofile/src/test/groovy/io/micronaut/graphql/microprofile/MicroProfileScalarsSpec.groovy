@@ -309,7 +309,8 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         where:
         value                                 | data                       | errors
         "2020-01-12T10:00:30"                 | [at: "2020-01-12T10:00:30"] | []
-        LocalDateTime.parse("2020-01-12T10:00") | [at: "2020-01-12T10:00:00"]    | []
+        LocalDateTime.parse("2020-01-12T10:00") | [at: "2020-01-12T10:00:00"] | []
+        "2020-01-12T10:00:00.500"             | [at: "2020-01-12T10:00:00.500"] | []
         5                                     | null                       | ["Variable 'at' has an invalid value: Expected a DateTime string but was Integer 5"]
         "Today"                               | null                       | ["Variable 'at' has an invalid value: Expected an ISO-8601 DateTime but was Today"]
     }

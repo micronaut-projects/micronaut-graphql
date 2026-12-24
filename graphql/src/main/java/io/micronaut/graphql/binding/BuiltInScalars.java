@@ -42,6 +42,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
 import java.util.Locale;
 import java.util.Map;
@@ -52,7 +53,8 @@ import java.util.function.Function;
  * not cover, among them {@link GraphQLUploadScalar#UPLOAD} for the files of multipart requests.
  * Each is wired when the schema declares a scalar of its name, unless a
  * {@link RuntimeWiringConfigurer} wires its own. Numbers are written as JSON numbers, and dates
- * and times as ISO-8601 strings, with the seconds also when they are zero, as RFC 3339 asks.
+ * and times as ISO-8601 strings, as their {@code toString} writes them, but with the seconds also
+ * when they are zero, which RFC 3339 requires of a date and time with an offset.
  *
  * @since 6.0.0
  */
@@ -66,14 +68,13 @@ final class BuiltInScalars {
             "Long", number("Long", "A 64-bit integer", BuiltInScalars::toLong, false),
             "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger, false),
             "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal, true),
-            "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", DateTimeFormatter.ISO_LOCAL_DATE, LocalDate::parse,
-                    LocalDate.class),
+            "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse, LocalDate.class),
             "Time", temporal("Time", "An ISO-8601 time, with an offset, such as 10:15:30Z, or without one, such as 10:15:30",
-                    DateTimeFormatter.ISO_TIME, text -> DateTimeFormatter.ISO_TIME.parseBest(text, OffsetTime::from, LocalTime::from), LocalTime.class, OffsetTime.class),
+                    text -> DateTimeFormatter.ISO_TIME.parseBest(text, OffsetTime::from, LocalTime::from), LocalTime.class, OffsetTime.class),
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
-                    DateTimeFormatter.ISO_LOCAL_DATE_TIME, LocalDateTime::parse, LocalDateTime.class),
+                    LocalDateTime::parse, LocalDateTime.class),
             "DateTime", temporal("DateTime", "An ISO-8601 date and time with an offset, such as 2026-12-11T10:15:30Z",
-                    DateTimeFormatter.ISO_OFFSET_DATE_TIME, OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class),
+                    OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class),
             GraphQLUploadScalar.NAME, GraphQLUploadScalar.UPLOAD);
 
     /**
@@ -101,12 +102,12 @@ final class BuiltInScalars {
                 .build();
     }
 
-    private static GraphQLScalarType temporal(String name, String description, DateTimeFormatter format,
-                                              Function<String, TemporalAccessor> parse, Class<?>... types) {
+    private static GraphQLScalarType temporal(String name, String description, Function<String, TemporalAccessor> parse,
+                                              Class<?>... types) {
         return GraphQLScalarType.newScalar()
                 .name(name)
                 .description(description)
-                .coercing(new TemporalCoercing(name, format, parse, types))
+                .coercing(new TemporalCoercing(name, parse, types))
                 .build();
     }
 
@@ -254,13 +255,11 @@ final class BuiltInScalars {
     private static final class TemporalCoercing implements Coercing<Object, String> {
 
         private final String name;
-        private final DateTimeFormatter format;
         private final Function<String, TemporalAccessor> parser;
         private final Class<?>[] types;
 
-        private TemporalCoercing(String name, DateTimeFormatter format, Function<String, TemporalAccessor> parser, Class<?>[] types) {
+        private TemporalCoercing(String name, Function<String, TemporalAccessor> parser, Class<?>[] types) {
             this.name = name;
-            this.format = format;
             this.parser = parser;
             this.types = types;
         }
@@ -268,12 +267,11 @@ final class BuiltInScalars {
         @Override
         public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             if (isTemporal(dataFetcherResult)) {
-                TemporalAccessor value = dataFetcherResult instanceof Instant instant
-                        ? instant.atOffset(ZoneOffset.UTC) : (TemporalAccessor) dataFetcherResult;
-                return format.format(value);
+                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
+                return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
-                return format.format(parse(string, CoercingSerializeException::new));
+                return write(parse(string, CoercingSerializeException::new));
             }
             throw new CoercingSerializeException(expected(name, dataFetcherResult));
         }
@@ -300,6 +298,17 @@ final class BuiltInScalars {
         @Override
         public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
             return new StringValue(serialize(input, context, locale));
+        }
+
+        /**
+         * {@code toString} leaves out seconds and a fraction that are both zero.
+         */
+        private static String write(TemporalAccessor value) {
+            if (value.isSupported(ChronoField.SECOND_OF_MINUTE) && value.get(ChronoField.SECOND_OF_MINUTE) == 0
+                    && value.get(ChronoField.NANO_OF_SECOND) == 0) {
+                return (value.isSupported(ChronoField.YEAR) ? DateTimeFormatter.ISO_DATE_TIME : DateTimeFormatter.ISO_TIME).format(value);
+            }
+            return value.toString();
         }
 
         /**

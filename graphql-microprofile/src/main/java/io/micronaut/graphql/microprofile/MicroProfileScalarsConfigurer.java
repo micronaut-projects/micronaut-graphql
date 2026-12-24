@@ -38,6 +38,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
 import java.util.Locale;
 import java.util.function.Function;
@@ -76,16 +77,11 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
             @Override
             public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
                 return switch (dataFetcherResult) {
-                    case OffsetDateTime dateTime -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(dateTime);
-                    case ZonedDateTime dateTime -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(dateTime);
-                    case Instant instant -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(instant.atOffset(ZoneOffset.UTC));
-                    case LocalDateTime dateTime -> DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(dateTime);
-                    case String text -> {
-                        TemporalAccessor parsed = parse(text, CoercingSerializeException::new);
-                        yield parsed instanceof OffsetDateTime
-                            ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(parsed)
-                            : DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(parsed);
-                    }
+                    case OffsetDateTime dateTime -> write(dateTime);
+                    case ZonedDateTime dateTime -> write(dateTime.toOffsetDateTime());
+                    case Instant instant -> write(instant.atOffset(ZoneOffset.UTC));
+                    case LocalDateTime dateTime -> write(dateTime);
+                    case String text -> write(parse(text, CoercingSerializeException::new));
                     default -> throw new CoercingSerializeException("Expected a DateTime but was " + describe(dataFetcherResult));
                 };
             }
@@ -128,6 +124,16 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
     public int getOrder() {
         // first, so that a configurer of the application that wires a DateTime replaces it
         return Ordered.HIGHEST_PRECEDENCE;
+    }
+
+    /**
+     * As the built-in scalars write it: {@code toString}, but with the seconds also when they and
+     * the fraction are zero, which {@code toString} leaves out.
+     */
+    private static String write(TemporalAccessor value) {
+        return value.get(ChronoField.SECOND_OF_MINUTE) == 0 && value.get(ChronoField.NANO_OF_SECOND) == 0
+                ? DateTimeFormatter.ISO_DATE_TIME.format(value)
+                : value.toString();
     }
 
     /**
