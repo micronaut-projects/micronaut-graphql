@@ -24,6 +24,10 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |`micronaut-graphql-test` (`testImplementation`)
 |Provides `GraphQLTester` for asserting GraphQL responses and subscriptions
 |<<testing, Testing>>
+
+|`micronaut-graphql-client-test` (`testImplementation`)
+|Provides `GraphQLStubServer`, a stub service for testing a `@GraphQLClient`
+|<<testing, Testing>>
 |===
 
 The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
