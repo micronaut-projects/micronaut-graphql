@@ -164,7 +164,7 @@ Libraries that ship `GraphQLScalarProvider` beans can also declare their compile
 * On the **compile classpath** (seen across Java, Kotlin KSP/kapt, and Groovy): annotate a class in package `io.micronaut.graphql.scalars` with api:graphql.annotation.GraphQLScalars[] listing `fully.qualified.JavaType=ScalarName` entries.
 * On the **annotation processor** or **generator** classpath: include a `META-INF/micronaut/graphql/scalars.properties` descriptor with `fully.qualified.JavaType=ScalarName` entries.
 
-Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings.
+Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings. Two descriptors of the same kind that map one Java type to different scalar names fail the build, unless the processor option maps the type.
 
 For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
 

@@ -214,6 +214,103 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
         descriptorLoader.close()
     }
 
+    void "two scalar descriptors that disagree on a type: #description"() {
+        given:
+        List<URL> urls = [first, second].withIndex().collect { scalar, i ->
+            Path descriptor = tempDir.resolve("lib$i").resolve(ScalarDescriptors.RESOURCE_PATH)
+            Files.createDirectories(descriptor.parent)
+            Files.writeString(descriptor, "java.net.URI=$scalar\n")
+            tempDir.resolve("lib$i").toUri().toURL()
+        }
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+        options[ModuleWriter.MODULE_OPTION] = "conflict"
+        if (option) {
+            options[GraphQLApiVisitor.SCALARS_OPTION] = option
+        }
+        ClassLoader previous = Thread.currentThread().getContextClassLoader()
+        URLClassLoader descriptorLoader = new URLClassLoader(urls as URL[], previous)
+        Thread.currentThread().setContextClassLoader(descriptorLoader)
+
+        when:
+        String sdl = null
+        String failure = null
+        try {
+            sdl = generate('''
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+                import java.net.URI;
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    URI homepage() { return URI.create("https://micronaut.io"); }
+                }
+            ''')
+        } catch (RuntimeException e) {
+            failure = e.message
+        }
+
+        then:
+        if (expected) {
+            assert sdl.contains("homepage: " + expected)
+        } else {
+            assert failure.contains("Conflicting GraphQL scalar mappings of java.net.URI")
+            assert failure.contains("'Url' in " + urls[0])
+            assert failure.contains("'Link' in " + urls[1])
+            assert failure.contains(GraphQLApiVisitor.SCALARS_OPTION)
+        }
+
+        cleanup:
+        Thread.currentThread().setContextClassLoader(previous)
+        descriptorLoader.close()
+
+        where:
+        description            | first | second | option              | expected
+        "the build fails"      | "Url" | "Link" | null                | null
+        "the option chooses"   | "Url" | "Link" | "java.net.URI=Href" | "Href"
+        "they agree after all" | "Url" | "Url"  | null                | "Url"
+    }
+
+    void "two entries of @GraphQLScalars that disagree on a type fail the build"() {
+        given:
+        Path library = Files.createTempDirectory(tempDir, "scalars-lib")
+        Path descriptorSource = library.resolve("ConflictingScalars.java")
+        Files.writeString(descriptorSource, '''
+            package io.micronaut.graphql.scalars;
+
+            import io.micronaut.graphql.annotation.GraphQLScalars;
+
+            @GraphQLScalars({"java.net.URI=Url", "java.net.URI=Link"})
+            public final class ConflictingScalars {}
+        ''')
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), descriptorSource.toString())
+        assert result == 0
+        Files.delete(descriptorSource)
+        classpath << library
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+        options[ModuleWriter.MODULE_OPTION] = "annotationConflict"
+
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String hello() { return "hi"; }
+            }
+        ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("'Url' in io.micronaut.graphql.scalars.ConflictingScalars entry 1")
+        e.message.contains("'Link' in io.micronaut.graphql.scalars.ConflictingScalars entry 2")
+    }
+
     private String generate(String source) {
         def files = newJavaParser().generate("test.Api", source)
         JavaFileObject file = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }

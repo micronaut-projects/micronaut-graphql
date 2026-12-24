@@ -15,6 +15,9 @@
  */
 package io.micronaut.graphql.binding
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import graphql.GraphQL
 import graphql.GraphQLContext
 import graphql.execution.CoercedVariables
@@ -36,6 +39,7 @@ import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import jakarta.inject.Singleton
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
 
 import java.time.LocalDate
@@ -82,6 +86,31 @@ class GraphQLScalarProviderSpec extends Specification {
         then:
         resolved["Tag"].is(high)
         resolved["Date"].is(overrideDate)
+    }
+
+    void "a warning names the providers of equal order that provide the winning scalar: #description"() {
+        given:
+        Logger log = (Logger) LoggerFactory.getLogger(GraphQLApiFactory)
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        log.addAppender(logged)
+
+        when:
+        GraphQLApiFactory.effectiveScalars(new GraphQLSchemaConfiguration.ScalarsConfiguration(),
+            orders.collect { new OrderedProvider(it, [scalar("Tag", "T")]) })
+
+        then:
+        logged.list.size() == warnings
+        logged.list.every { it.formattedMessage.contains(OrderedProvider.name) && it.formattedMessage.contains("'Tag'") }
+
+        cleanup:
+        log.detachAppender(logged)
+
+        where:
+        description                              | orders    | warnings
+        "equal order"                            | [1, 1]    | 1
+        "different order"                        | [1, 2]    | 0
+        "a tie beneath a provider that wins"     | [2, 2, 1] | 0
     }
 
     void "RuntimeWiringConfigurer overrides GraphQLScalarProvider"() {

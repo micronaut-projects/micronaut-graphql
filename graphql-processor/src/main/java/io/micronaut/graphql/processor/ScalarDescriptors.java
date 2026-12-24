@@ -31,6 +31,7 @@ import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -40,6 +41,9 @@ import java.util.TreeMap;
  * <p>Mappings from {@link GraphQLScalars} are loaded first (sorted by class name), followed by
  * {@value #RESOURCE_PATH} entries (sorted by URL), so resource descriptors override compile-time
  * class descriptors.</p>
+ *
+ * <p>Two descriptors of the same kind that map one Java type to different scalars fail the build,
+ * unless the {@code micronaut.graphql.schema.scalars} option maps the type.</p>
  */
 final class ScalarDescriptors {
 
@@ -54,22 +58,33 @@ final class ScalarDescriptors {
      *
      * @param context  the visitor context for reporting malformed entries
      * @param fallback the element on which to report errors
+     * @param chosen   the Java types that the build option maps, whose descriptors may disagree
      * @return the discovered Java-type-to-GraphQL-scalar mappings
      */
-    static Map<String, String> load(VisitorContext context, Element fallback) {
-        Map<String, String> scalars = new LinkedHashMap<>();
-        loadAnnotations(context, scalars);
+    static Map<String, String> load(VisitorContext context, Element fallback, Set<String> chosen) {
+        Mappings annotations = new Mappings();
+        loadAnnotations(context, annotations);
         Map<String, URL> urls = new TreeMap<>();
         collect(ScalarDescriptors.class.getClassLoader(), urls, context, fallback);
         ClassLoader contextLoader = Thread.currentThread().getContextClassLoader();
         if (contextLoader != null && contextLoader != ScalarDescriptors.class.getClassLoader()) {
             collect(contextLoader, urls, context, fallback);
         }
-        loadResources(urls, scalars, context, fallback);
+        Mappings resources = new Mappings();
+        loadResources(urls, resources, context, fallback);
+        // a resource overrides the annotations, and so settles what they disagree on
+        annotations.conflicts.keySet().removeAll(resources.scalars.keySet());
+        Map<String, String> conflicts = new TreeMap<>(annotations.conflicts);
+        conflicts.putAll(resources.conflicts);
+        conflicts.keySet().removeAll(chosen);
+        conflicts.values().forEach(message -> context.fail(message, fallback));
+        Map<String, String> scalars = new LinkedHashMap<>();
+        annotations.scalars.forEach((type, mapping) -> scalars.put(type, mapping.scalar()));
+        resources.scalars.forEach((type, mapping) -> scalars.put(type, mapping.scalar()));
         return scalars.isEmpty() ? Map.of() : Map.copyOf(scalars);
     }
 
-    static void loadAnnotations(VisitorContext context, Map<String, String> target) {
+    private static void loadAnnotations(VisitorContext context, Mappings target) {
         List<ClassElement> descriptors = new ArrayList<>(
                 List.of(context.getClassElements(GraphQLScalars.PACKAGE, GraphQLScalars.class.getName())));
         descriptors.sort(Comparator.comparing(ClassElement::getName));
@@ -81,8 +96,8 @@ final class ScalarDescriptors {
         }
     }
 
-    static void loadResources(Map<String, URL> urls, Map<String, String> target,
-                              VisitorContext context, Element fallback) {
+    private static void loadResources(Map<String, URL> urls, Mappings target,
+                                      VisitorContext context, Element fallback) {
         for (Map.Entry<String, URL> entry : urls.entrySet()) {
             String location = entry.getKey();
             URL url = entry.getValue();
@@ -94,8 +109,8 @@ final class ScalarDescriptors {
         }
     }
 
-    static void parse(BufferedReader reader, String location, Map<String, String> target,
-                      VisitorContext context, Element fallback) throws IOException {
+    private static void parse(BufferedReader reader, String location, Mappings target,
+                              VisitorContext context, Element fallback) throws IOException {
         String line;
         int lineNumber = 0;
         while ((line = reader.readLine()) != null) {
@@ -108,7 +123,7 @@ final class ScalarDescriptors {
         }
     }
 
-    private static void parseEntry(String raw, String where, Map<String, String> target,
+    private static void parseEntry(String raw, String where, Mappings target,
                                    VisitorContext context, Element element) {
         String trimmed = raw.strip();
         int equals = trimmed.indexOf('=');
@@ -124,7 +139,7 @@ final class ScalarDescriptors {
                     + "'. Expected fully.qualified.Type=ScalarName", element);
             return;
         }
-        target.put(javaType, scalarName);
+        target.add(javaType, scalarName, where);
     }
 
     private static void collect(ClassLoader classLoader, Map<String, URL> urls,
@@ -140,6 +155,26 @@ final class ScalarDescriptors {
             }
         } catch (IOException e) {
             context.fail("Unable to scan classpath for " + RESOURCE_PATH + ": " + e.getMessage(), fallback);
+        }
+    }
+
+    private record Mapping(String scalar, String source) {
+    }
+
+    /**
+     * The mappings of one kind of descriptor, and the types they disagree on, with the error.
+     */
+    private static final class Mappings {
+        private final Map<String, Mapping> scalars = new LinkedHashMap<>();
+        private final Map<String, String> conflicts = new LinkedHashMap<>();
+
+        private void add(String javaType, String scalar, String source) {
+            Mapping previous = scalars.put(javaType, new Mapping(scalar, source));
+            if (previous != null && !previous.scalar().equals(scalar)) {
+                conflicts.put(javaType, "Conflicting GraphQL scalar mappings of " + javaType + ": '" + previous.scalar() + "' in "
+                        + previous.source() + " and '" + scalar + "' in " + source + ". Choose one with the annotation processor option "
+                        + GraphQLApiVisitor.SCALARS_OPTION + ", such as " + javaType + "=" + scalar);
+            }
         }
     }
 }

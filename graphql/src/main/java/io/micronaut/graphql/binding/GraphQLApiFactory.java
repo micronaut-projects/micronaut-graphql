@@ -68,6 +68,8 @@ import jakarta.inject.Singleton;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -105,6 +107,7 @@ final class GraphQLApiFactory {
 
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
+    private static final Logger LOG = LoggerFactory.getLogger(GraphQLApiFactory.class);
     private static final String ALIASES = GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases";
     private static final String QUERY = "query";
     private static final String MUTATION = "mutation";
@@ -259,19 +262,34 @@ final class GraphQLApiFactory {
      * Resolves the effective scalar types from built-in scalars (honouring disabled names and
      * aliases) and ordered {@link GraphQLScalarProvider} beans. Providers override built-in
      * scalars, and among providers the lowest {@link io.micronaut.core.order.Ordered#getOrder()}
-     * wins.
+     * wins. A warning is logged when the winner has the same order as another provider of the name.
      */
     static Map<String, GraphQLScalarType> effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
                                                            List<GraphQLScalarProvider> scalarProviders) {
         checkAliases(configuration.getAliases());
         Map<String, GraphQLScalarType> scalars = builtInScalars(configuration);
+        Map<String, GraphQLScalarProvider> suppliers = new LinkedHashMap<>();
+        Map<String, List<GraphQLScalarProvider>> ties = new LinkedHashMap<>();
         // in reverse order so the highest-precedence provider (lowest order) wins
         for (GraphQLScalarProvider provider : ordered(scalarProviders).reversed()) {
             Collection<GraphQLScalarType> provided = provider.getScalars();
             if (provided != null) {
-                provided.stream().filter(Objects::nonNull).forEach(scalar -> scalars.put(scalar.getName(), scalar));
+                provided.stream().filter(Objects::nonNull).forEach(scalar -> {
+                    scalars.put(scalar.getName(), scalar);
+                    GraphQLScalarProvider previous = suppliers.put(scalar.getName(), provider);
+                    if (previous != null && previous != provider) {
+                        if (previous.getOrder() == provider.getOrder()) {
+                            ties.put(scalar.getName(), List.of(provider, previous));
+                        } else {
+                            ties.remove(scalar.getName());
+                        }
+                    }
+                });
             }
         }
+        ties.forEach((name, tied) -> LOG.warn("The GraphQLScalarProvider beans {} and {} have the same order and both provide the scalar"
+                        + " '{}': the one of {} is used. Give one of them a higher precedence, which is a lower getOrder().",
+                tied.get(0).getClass().getName(), tied.get(1).getClass().getName(), name, tied.get(0).getClass().getName()));
         return scalars;
     }
 
