@@ -41,7 +41,7 @@ public record SearchQuery(
    * @param __typename The name of the object type.
    * @param id The {@code id} field.
    * @param title The &lt;b&gt;title&lt;/b&gt;, as &#123;printed&#125; on the cover &#92; spine
-   *        mailto:a&#64;example.org *&#47; $$HOME &amp; é
+   *        mailto:a&#64;example.org *&#47; $HOME &amp; é
    * @param pages The {@code pages} field.
    * @param name The {@code name} field.
    * @param issue The {@code issue} field.

@@ -8,7 +8,7 @@ import java.lang.String;
 /**
  * The data of the {@code GetBook} query.
  *
- * @param book Finds a book, for $$1 or less
+ * @param book Finds a book, for $1 or less
  */
 public record GetBookQuery(
     GetBookQuery.Book book
@@ -40,7 +40,7 @@ public record GetBookQuery(
    *
    * @param id The {@code id} field.
    * @param title The &lt;b&gt;title&lt;/b&gt;, as &#123;printed&#125; on the cover &#92; spine
-   *        mailto:a&#64;example.org *&#47; $$HOME &amp; é
+   *        mailto:a&#64;example.org *&#47; $HOME &amp; é
    * @param class_ The {@code class} field.
    * @param primary The {@code primary} field.
    * @param author The {@code author} field.

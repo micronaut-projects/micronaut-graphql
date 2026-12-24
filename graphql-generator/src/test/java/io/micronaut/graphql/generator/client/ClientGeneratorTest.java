@@ -1071,19 +1071,37 @@ class ClientGeneratorTest {
     }
 
     @Test
-    void dollarSignsInSchemaDescriptionsDoNotBreakJavaPoet() {
+    void dollarSignsInSchemaDescriptionsAreKept() {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
               "Price in $USD, formatted as $1,000.00"
-              price: String!
+              price(limit: Limit, currency: Currency): String!
+            }
+            "At most $5"
+            input Limit {
+              "The $ amount"
+              amount: Int
+            }
+            "Shown as $L"
+            enum Currency {
+              "The $$ sign"
+              USD
             }
             """);
-        Fixtures.write(dir, "ops/ops.graphql", "query Price { price }");
+        Fixtures.write(dir, "ops/ops.graphql",
+            "query Price($limit: Limit, $currency: Currency) { price(limit: $limit, currency: $currency) }");
 
         ClientGenerator.generate(config(false, Map.of()));
 
-        String source = Fixtures.read(dir.resolve("out/example/client/PriceQuery.java"));
-        assertTrue(source.contains("$USD"), source);
+        Path pkg = dir.resolve("out/example/client");
+        String query = Fixtures.read(pkg.resolve("PriceQuery.java"));
+        assertTrue(query.contains("@param price Price in $USD, formatted as $1,000.00\n"), query);
+        String limit = Fixtures.read(pkg.resolve("Limit.java"));
+        assertTrue(limit.contains(" * At most $5\n"), limit);
+        assertTrue(limit.contains("@param amount The $ amount\n"), limit);
+        String currency = Fixtures.read(pkg.resolve("Currency.java"));
+        assertTrue(currency.contains(" * Shown as $L\n"), currency);
+        assertTrue(currency.contains(" * The $$ sign\n"), currency);
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
     }
 
