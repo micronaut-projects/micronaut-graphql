@@ -35,6 +35,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -52,7 +53,7 @@ import java.util.Set;
  * {@link FetchEnvironments}, and registers the pending values of the data fetchers with the
  * execution's {@link InFlightFetches}, which cancelling the execution cancels. Each event of a
  * subscription starts with empty caches in the data loaders of the {@link DataLoaderRegistrar}
- * beans.</p>
+ * beans, whose batch functions run in the propagated context of the operation.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -123,6 +124,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         GraphQLContext context = parameters.getExecutionInput().getGraphQLContext();
         FetchEnvironments environments = context.get(FetchEnvironments.KEY);
         InFlightFetches fetches = context.get(InFlightFetches.KEY);
+        RegistrarDataLoaders loaders = context.get(RegistrarDataLoaders.KEY);
+        if (loaders != null) {
+            loaders.start(context.get(PropagatedContext.class));
+        }
         return environments == null && fetches == null ? null : new FetchState(environments, fetches);
     }
 

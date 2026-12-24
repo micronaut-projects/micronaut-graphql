@@ -119,8 +119,10 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
         PropagatedContext base = environment != null && environment.getContext() instanceof GraphQLContext graphQLContext
                 ? OperationPropagatedContext.of(graphQLContext)
                 : PropagatedContext.getOrEmpty();
+        GraphQLTracingInstrumentation.ContextElement element = new GraphQLTracingInstrumentation.ContextElement(batchContext, parent);
         PropagatedContext.Scope scope = base
-                .plus(new GraphQLTracingInstrumentation.ContextElement(batchContext, parent))
+                .plus(element)
+                .plus(new OperationPropagatedContext.BatchElement(element))
                 .propagateIfSupported();
         return new DataLoaderInstrumentationContext<>() {
             @Override

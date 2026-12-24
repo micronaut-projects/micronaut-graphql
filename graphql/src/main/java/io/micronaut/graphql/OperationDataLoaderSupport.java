@@ -140,16 +140,14 @@ final class OperationDataLoaderSupport {
         for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
             registrar.registerDataLoaders(registered, request);
         }
-        if (instrumentation != null) {
+        RegistrarDataLoaders loaders = new RegistrarDataLoaders();
+        registered.getDataLoadersMap().forEach((name, loader) -> {
             // a data loader that a registrar built with the instrumentations already calls each once
-            registered.getDataLoadersMap().forEach((name, loader) -> {
-                DataLoader<?, ?> once = OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation);
-                if (once != loader) {
-                    registered.register(name, once);
-                }
-            });
-        }
-        RegistrarDataLoaders loaders = new RegistrarDataLoaders(registered.getDataLoaders());
+            DataLoader<?, ?> once = instrumentation == null
+                    ? loader
+                    : OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation);
+            registered.register(name, loaders.adopt(once));
+        });
         builder.graphQLContext(context -> context.put(RegistrarDataLoaders.KEY, loaders));
         if (registry != null) {
             // As DataLoaderRegistry.combine does, the loaders of the registry bean win. A registry
