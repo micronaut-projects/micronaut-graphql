@@ -133,6 +133,30 @@ class GraphQLTesterSpec extends Specification {
         "over HTTP"  | overHttp
     }
 
+    void "a value that the JSON mapper converts to null fails the assertion, which names the path and the type"() {
+        given: "a mapper that reads null from any value"
+        JsonMapper toNull = Stub(JsonMapper) {
+            writeValueToTree(_) >> { Object value -> jsonMapper.writeValueToTree(value) }
+            readValueFromTree(_, _ as Argument) >> null
+        }
+        GraphQLTester tester = GraphQLTester.create(server.applicationContext.getBean(GraphQLExecutor), toNull)
+        def response = tester.document("{ books { title } }").execute()
+
+        when:
+        response.path("books[0].title").entity(String)
+
+        then:
+        AssertionError e = thrown()
+        e.message.contains("The value at 'books[0].title' is converted to null, and not to String")
+
+        when:
+        response.path("books").entityList(Book)
+
+        then:
+        e = thrown()
+        e.message.contains("The value at 'books' is converted to null, and not to List<$Book.simpleName>")
+    }
+
     @Unroll
     void "variables, the operation name and documents from the classpath #transport"() {
         expect:
