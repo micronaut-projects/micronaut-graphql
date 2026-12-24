@@ -232,7 +232,8 @@ final class GraphQLApiFactory {
      * written by hand or generated at compile time, has named it.
      */
     private static void checkRenamedScalars(TypeDefinitionRegistry registry, RuntimeWiring wiring, Map<String, String> aliases) {
-        if (!(wiring.getWiringFactory() instanceof NoopWiringFactory)) {
+        // a subclass of NoopWiringFactory provides what it overrides
+        if (wiring.getWiringFactory().getClass() != NoopWiringFactory.class) {
             // the factory may provide the scalar
             return;
         }

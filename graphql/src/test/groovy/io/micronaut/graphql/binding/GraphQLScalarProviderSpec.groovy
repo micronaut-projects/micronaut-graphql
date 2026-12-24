@@ -26,7 +26,9 @@ import graphql.schema.CoercingParseValueException
 import graphql.schema.CoercingSerializeException
 import graphql.schema.GraphQLScalarType
 import graphql.schema.GraphQLSchema
+import graphql.schema.idl.NoopWiringFactory
 import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.ScalarWiringEnvironment
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
@@ -167,6 +169,27 @@ class GraphQLScalarProviderSpec extends Specification {
         context.close()
     }
 
+    void "a WiringFactory that extends NoopWiringFactory may provide the scalar that an alias renamed"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC + "Wiring",
+            "graphql.schema.scalars.aliases.Date": "LocalDate"
+        ])
+
+        when:
+        def result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder("{ day }").build())
+            .toCompletableFuture()
+            .join()
+
+        then:
+        result.errors.isEmpty()
+        result.getData() == [day: "WIRING:monday"]
+
+        cleanup:
+        context.close()
+    }
+
     static GraphQLScalarType scalar(String name, String prefix) {
         return GraphQLScalarType.newScalar()
             .name(name)
@@ -276,6 +299,44 @@ class GraphQLScalarProviderSpec extends Specification {
     @GraphQLApi
     @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecFactory")
     static class FactoryApi {
+        @Query
+        String day() {
+            return "monday"
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecWiring")
+    static class WiringSchema implements TypeDefinitionRegistryConfigurer, RuntimeWiringConfigurer {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("""
+                scalar Date
+                type Query {
+                    day: Date!
+                }
+            """))
+        }
+
+        @Override
+        void configure(RuntimeWiring.Builder wiring) {
+            wiring.wiringFactory(new NoopWiringFactory() {
+                @Override
+                boolean providesScalar(ScalarWiringEnvironment environment) {
+                    environment.scalarTypeDefinition.name == "Date"
+                }
+
+                @Override
+                GraphQLScalarType getScalar(ScalarWiringEnvironment environment) {
+                    scalar("Date", "WIRING")
+                }
+            })
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecWiring")
+    static class WiringApi {
         @Query
         String day() {
             return "monday"
