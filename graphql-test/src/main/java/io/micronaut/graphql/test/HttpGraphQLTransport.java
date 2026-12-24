@@ -287,7 +287,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         return data == null || data instanceof Map<?, ?>;
     }
 
-    private Map<String, Object> read(String json) {
+    private @Nullable Map<String, Object> read(String json) {
         try {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException e) {
@@ -295,7 +295,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         }
     }
 
-    private Map<String, Object> readOrNull(byte[] json) {
+    private @Nullable Map<String, Object> readOrNull(byte[] json) {
         try {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException | RuntimeException e) {

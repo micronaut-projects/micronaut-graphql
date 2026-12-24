@@ -36,6 +36,7 @@ public final class ExecutionSchema {
 
     private static final String KEY = ExecutionSchema.class.getName();
 
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable GraphQLSchema schema;
 
     private ExecutionSchema() {

@@ -91,6 +91,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final @Nullable ParserOptions parserOptions;
     private final AtomicReference<@Nullable GraphQL> graphQL = new AtomicReference<>();
     private volatile @Nullable Boolean refreshable;
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable List<GraphQLRequestObserver> observers;
 
     /**
@@ -233,8 +234,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private List<GraphQLRequestObserver> observers() {
         List<GraphQLRequestObserver> resolved = observers;
         if (resolved == null) {
-            Collection<GraphQLRequestObserver> beans = beanContext.getBeansOfType(GraphQLRequestObserver.class);
-            resolved = beans == null ? List.of() : sorted(new ArrayList<>(beans));
+            resolved = sorted(new ArrayList<>(beanContext.getBeansOfType(GraphQLRequestObserver.class)));
             observers = resolved;
         }
         return resolved;
