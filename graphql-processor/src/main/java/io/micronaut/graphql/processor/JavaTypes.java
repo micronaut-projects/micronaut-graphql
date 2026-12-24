@@ -52,6 +52,7 @@ import java.util.StringJoiner;
  */
 final class JavaTypes {
 
+    static final String OBJECT = "java.lang.Object";
     static final String OPTIONAL = "java.util.Optional";
     static final String OPTIONAL_INT = "java.util.OptionalInt";
     static final String OPTIONAL_LONG = "java.util.OptionalLong";
@@ -521,7 +522,7 @@ final class JavaTypes {
         pending.add(type);
         while (!pending.isEmpty()) {
             ClassElement current = pending.poll();
-            if (current.getName().equals("java.lang.Object") || !seen.add(current.getName())) {
+            if (current.getName().equals(OBJECT) || !seen.add(current.getName())) {
                 continue;
             }
             types.add(current);
@@ -643,7 +644,7 @@ final class JavaTypes {
         if (type instanceof GenericPlaceholderElement placeholder) {
             return placeholder.getResolved().map(JavaTypes::isUntyped).orElse(true);
         }
-        return type.getName().equals("java.lang.Object") || type.isTypeVariable();
+        return type.getName().equals(OBJECT) || type.isTypeVariable();
     }
 
     /**
@@ -667,7 +668,7 @@ final class JavaTypes {
             ClassElement bound = lowerBound(type) != null ? null : ((GenericElement) type).getResolved().orElse(null);
             return bound == null || bound == type ? null : bound(bound);
         }
-        return type.getName().equals("java.lang.Object") ? null : type;
+        return type.getName().equals(OBJECT) ? null : type;
     }
 
     /**

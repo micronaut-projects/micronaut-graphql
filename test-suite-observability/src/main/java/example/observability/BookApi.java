@@ -37,7 +37,7 @@ public class BookApi {
     /**
      * The number of times the hanging field was resolved.
      */
-    public static final AtomicInteger HANGING = new AtomicInteger();
+    public static final AtomicInteger HANGING_CALLS = new AtomicInteger();
 
     private static final Map<String, Author> AUTHORS = Map.of("a1", new Author("a1", "Ursula"), "a2", new Author("a2", "Iain"));
 
@@ -65,7 +65,7 @@ public class BookApi {
 
     @Query
     public CompletionStage<String> hanging() {
-        HANGING.incrementAndGet();
+        HANGING_CALLS.incrementAndGet();
         // never completes
         return new CompletableFuture<>();
     }

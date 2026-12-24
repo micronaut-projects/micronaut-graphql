@@ -52,6 +52,7 @@ public class GraphQLSchemaController {
     private final BeanProvider<GraphQL> graphQL;
     private final GraphQLExecutionConfiguration executionConfiguration;
     private final @Nullable GraphQLRolesResolver rolesResolver;
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable CachedSchema cachedSchema;
 
     /**

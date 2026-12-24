@@ -37,6 +37,8 @@ import java.util.Optional;
 @Secured(SecurityRule.IS_AUTHENTICATED)
 public class AccountApi {
 
+    private static final String ANONYMOUS = "anonymous";
+
     @Query
     @Secured(SecurityRule.IS_ANONYMOUS)
     public String hello() {
@@ -123,19 +125,19 @@ public class AccountApi {
     @Query
     @Secured(SecurityRule.IS_ANONYMOUS)
     public String maybe(@Nullable Authentication authentication) {
-        return authentication == null ? "anonymous" : authentication.getName();
+        return authentication == null ? ANONYMOUS : authentication.getName();
     }
 
     @Query
     @Secured(SecurityRule.IS_ANONYMOUS)
     public String optional(Optional<Authentication> authentication) {
-        return authentication.map(Authentication::getName).orElse("anonymous");
+        return authentication.map(Authentication::getName).orElse(ANONYMOUS);
     }
 
     @Query
     @Secured(SecurityRule.IS_ANONYMOUS)
     public String principal(@Nullable Principal principal) {
-        return principal == null ? "anonymous" : principal.getName();
+        return principal == null ? ANONYMOUS : principal.getName();
     }
 
     @Mutation

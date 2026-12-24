@@ -22,6 +22,7 @@ import io.micronaut.graphql.persisted.PersistedDocumentInterceptorSpec.TestConte
 import org.reactivestreams.Publisher
 import org.reactivestreams.Subscriber
 import org.reactivestreams.Subscription
+import reactor.core.Disposable
 import reactor.core.publisher.BaseSubscriber
 import reactor.core.publisher.Flux
 import spock.lang.Specification
@@ -145,6 +146,21 @@ class ContextFluxSpec extends Specification {
 
         when:
         ContextFlux.inCurrent(source).materialize().collectList().toFuture().get(3, TimeUnit.SECONDS)
+
+        then:
+        cancelled.get() == 1
+    }
+
+    void "a source is cancelled once, though the thread that cancels it cannot restore the context of the stream"() {
+        given:
+        AtomicInteger cancelled = new AtomicInteger()
+        Flux<String> stream = inContext(new FailingContextElement(Thread.currentThread())) {
+            ContextFlux.inCurrent(Flux.<String> never().doOnCancel { cancelled.incrementAndGet() })
+        }
+        Disposable subscription = stream.subscribe()
+
+        when:
+        onAnotherThread { subscription.dispose() }
 
         then:
         cancelled.get() == 1

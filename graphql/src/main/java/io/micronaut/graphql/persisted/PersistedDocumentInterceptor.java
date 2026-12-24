@@ -195,7 +195,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             }
             complete(result, executionResult, error);
         });
-        onCancel(result, () -> stage.toCompletableFuture().cancel(false));
+        onCancel(result, () -> cancelQuietly(stage));
         return result;
     }
 
@@ -240,21 +240,21 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
      */
     private CompletionStage<@Nullable String> trusted(String id) {
         CompletableFuture<@Nullable String> result = new CompletableFuture<>();
-        AtomicReference<@Nullable CompletableFuture<@Nullable String>> active = new AtomicReference<>();
+        AtomicReference<@Nullable CompletionStage<@Nullable String>> active = new AtomicReference<>();
         // a store asked after another one's lookup completed runs on the completion thread
         find(id, 0, result, active, PropagatedContext.getOrEmpty());
         onCancel(result, () -> {
             // the lookup of the store that is being asked
-            CompletableFuture<@Nullable String> lookup = active.get();
+            CompletionStage<@Nullable String> lookup = active.get();
             if (lookup != null) {
-                lookup.cancel(false);
+                cancelQuietly(lookup);
             }
         });
         return result;
     }
 
     private void find(String id, int index, CompletableFuture<@Nullable String> result,
-                      AtomicReference<@Nullable CompletableFuture<@Nullable String>> active, PropagatedContext propagated) {
+                      AtomicReference<@Nullable CompletionStage<@Nullable String>> active, PropagatedContext propagated) {
         if (result.isDone()) {
             return;
         }
@@ -262,27 +262,25 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             result.complete(null);
             return;
         }
-        CompletableFuture<@Nullable String> lookup;
         try {
-            lookup = propagated.propagate(() -> stores.get(index).find(id).toCompletableFuture());
+            CompletionStage<@Nullable String> lookup = propagated.propagate(() -> stores.get(index).find(id));
+            active.set(lookup);
+            if (result.isCancelled()) {
+                cancelQuietly(lookup);
+                return;
+            }
+            lookup.whenComplete((document, e) -> {
+                if (e != null) {
+                    result.completeExceptionally(e);
+                } else if (document != null) {
+                    result.complete(document);
+                } else {
+                    find(id, index + 1, result, active, propagated);
+                }
+            });
         } catch (Throwable e) {
             result.completeExceptionally(e);
-            return;
         }
-        active.set(lookup);
-        if (result.isCancelled()) {
-            lookup.cancel(false);
-            return;
-        }
-        lookup.whenComplete((document, e) -> {
-            if (e != null) {
-                result.completeExceptionally(e);
-            } else if (document != null) {
-                result.complete(document);
-            } else {
-                find(id, index + 1, result, active, propagated);
-            }
-        });
     }
 
     /**
@@ -317,7 +315,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             found.cancel(false);
             CompletionStage<ExecutionResult> stage = following.get();
             if (stage != null) {
-                stage.toCompletableFuture().cancel(false);
+                cancelQuietly(stage);
             }
         });
         return result;
@@ -332,7 +330,15 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
         if (result.isDone()) {
             // cancelled meanwhile
+            cancelQuietly(stage);
+        }
+    }
+
+    private static void cancelQuietly(CompletionStage<?> stage) {
+        try {
             stage.toCompletableFuture().cancel(false);
+        } catch (UnsupportedOperationException e) {
+            // a stage of a store or an interceptor that cannot be converted cannot be cancelled either
         }
     }
 

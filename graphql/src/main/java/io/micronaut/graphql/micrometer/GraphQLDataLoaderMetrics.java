@@ -25,6 +25,7 @@ import org.dataloader.BatchLoaderEnvironment;
 import org.dataloader.DataLoader;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
 import org.dataloader.instrumentation.DataLoaderInstrumentationContext;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -61,7 +62,7 @@ final class GraphQLDataLoaderMetrics implements DataLoaderInstrumentation {
         long start = registry.config().clock().monotonicTime();
         return new DataLoaderInstrumentationContext<>() {
             @Override
-            public void onCompleted(List<?> result, Throwable error) {
+            public void onCompleted(@Nullable List<?> result, @Nullable Throwable error) {
                 batches.withTags(
                                 GraphQLMetrics.LOADER_TAG, name,
                                 GraphQLMetrics.OUTCOME_TAG, error == null ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR,

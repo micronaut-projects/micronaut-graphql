@@ -253,6 +253,10 @@ class GraphQLSseSpec extends Specification {
         "text/event-stream"                            | "text/event-stream"
         "text/event-stream;q=1, application/json;q=0.8, text/event-stream;q=0.2" | "text/event-stream"
         "text/event-stream;q=0.2, application/json;q=0.8, text/event-stream;q=1" | "text/event-stream"
+        // the events are written in UTF-8, and the range with the most parameters decides
+        "text/event-stream;charset=utf-8, application/json;q=0.5" | "text/event-stream"
+        "text/event-stream;charset=utf-16, application/json;q=0.5" | "application/json"
+        "text/event-stream, application/json;q=0.5, text/event-stream;charset=utf-8;q=0.2" | "application/json"
     }
 
     void "a client that accepts text/event-stream as much as JSON gets a stream for a subscription: #description"() {
