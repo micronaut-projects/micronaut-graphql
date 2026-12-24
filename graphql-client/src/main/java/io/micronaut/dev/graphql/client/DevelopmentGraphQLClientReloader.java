@@ -26,6 +26,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.dev.DevRuntime;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.compile.SourceKind;
+import io.micronaut.dev.graphql.compile.ChangedFilesCompiler;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
 import io.micronaut.graphql.client.interceptor.PreparedOperation;
@@ -41,7 +42,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
@@ -93,30 +93,13 @@ final class DevelopmentGraphQLClientReloader {
      */
     private static final String DIRECTORY_OPTION = "-Amicronaut.graphql.client.dir=";
 
-    /**
-     * How often to look whether a compilation that failed was recovered from.
-     */
-    private static final Duration RECOVERY_INTERVAL = Duration.ofMillis(200);
-
     private final BeanContext beanContext;
     private final DevRuntime runtime;
+    private final ChangedFilesCompiler compiler;
     /**
      * The resource roots of every kind, as the watches tell them.
      */
     private final Set<Path> roots = ConcurrentHashMap.newKeySet();
-    /**
-     * The files changed that were not checked since: those of every change that shares a compilation, and those of the
-     * compilations that failed. It guards the two fields below.
-     */
-    private final Set<Path> changed = new LinkedHashSet<>();
-    /**
-     * Whether a compilation is asked for that has not started, which takes every file changed until it does.
-     */
-    private boolean requested;
-    /**
-     * How many compilations started.
-     */
-    private int compilations;
 
     /**
      * @param beanContext The context, watched when it can be
@@ -125,6 +108,8 @@ final class DevelopmentGraphQLClientReloader {
     DevelopmentGraphQLClientReloader(BeanContext beanContext, DevRuntime runtime) {
         this.beanContext = beanContext;
         this.runtime = runtime;
+        this.compiler = new ChangedFilesCompiler(runtime, "GraphQL client files",
+            (context, files) -> warnIfStale(files, directories(), clients(context)));
         if (beanContext instanceof WatchableBeanContext watchable) {
             // every file, as a client may name a schema of any extension, in a resource root of any kind
             for (ResourceKind kind : ResourceKind.values()) {
@@ -148,7 +133,7 @@ final class DevelopmentGraphQLClientReloader {
             .toList();
         if (!files.isEmpty()) {
             LOG.info("Compiling the application again for the GraphQL client files {}, which are compiled into its clients", files);
-            compile(files);
+            compiler.compile(files);
         }
     }
 
@@ -206,80 +191,6 @@ final class DevelopmentGraphQLClientReloader {
     private static boolean hasExtension(Path file, List<String> extensions) {
         String name = file.getFileName().toString();
         return extensions.stream().anyMatch(name::endsWith);
-    }
-
-    /**
-     * Compiles every source once the runtime applied the change it is applying now, even when that restarted the
-     * application: a source saved together with a file is compiled alone, unless it is a client that the file is
-     * compiled into. It waits for the runtime on a thread of its own: a watch runs on the thread that applies the changes.
-     *
-     * @param files The files changed
-     */
-    private void compile(List<Path> files) {
-        synchronized (changed) {
-            changed.addAll(files);
-            if (requested) {
-                return;
-            }
-            requested = true;
-        }
-        runtime.whenReady().thenRunAsync(this::compileChanged, task -> Thread.ofVirtual().name("graphql-client-compiler").start(task))
-            .exceptionally(e -> {
-                LOG.warn("Could not compile the changed GraphQL client files: {}", e.getMessage(), e);
-                return null;
-            });
-    }
-
-    private void compileChanged() {
-        int compilation;
-        synchronized (changed) {
-            // a file changed from now on asks for another compilation
-            requested = false;
-            compilation = ++compilations;
-        }
-        runtime.reload();
-        if (!awaitCompiled(compilation)) {
-            return;
-        }
-        List<Path> files;
-        synchronized (changed) {
-            if (requested || compilation != compilations) {
-                // checked once the later compilation has run
-                return;
-            }
-            files = List.copyOf(changed);
-            changed.clear();
-        }
-        runtime.context().filter(BeanContext::isRunning).ifPresent(context -> warnIfStale(files, directories(), clients(context)));
-    }
-
-    /**
-     * Waits while a compilation that failed was not recovered from. A source that is fixed is compiled without this bean,
-     * which the runtime does not tell of it: it may not even change a class.
-     *
-     * @param compilation The number of the compilation
-     * @return Whether the sources compiled, rather than that a later compilation replaced this one or the runtime closed
-     */
-    private boolean awaitCompiled(int compilation) {
-        while (runtime.lastFailure().isPresent()) {
-            synchronized (changed) {
-                if (compilation != compilations) {
-                    return false;
-                }
-            }
-            if (!runtime.isReloading() && runtime.context().filter(BeanContext::isRunning).isEmpty()) {
-                return false;
-            }
-            try {
-                Thread.sleep(RECOVERY_INTERVAL);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
-        // the failure is cleared before the application restarts
-        runtime.whenReady().join();
-        return true;
     }
 
     private static void warnIfStale(List<Path> files, Set<Path> directories, Collection<BeanDefinition<Object>> clients) {

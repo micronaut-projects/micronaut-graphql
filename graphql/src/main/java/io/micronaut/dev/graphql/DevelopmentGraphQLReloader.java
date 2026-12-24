@@ -34,6 +34,7 @@ import io.micronaut.context.watch.ConfigurationChange;
 import io.micronaut.context.watch.ReloadingConfigurationWatcher;
 import io.micronaut.context.watch.ResourceChange;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.dev.graphql.compile.ChangedFilesCompiler;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLController;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
@@ -202,7 +203,7 @@ final class DevelopmentGraphQLReloader {
     private static final Logger LOG = LoggerFactory.getLogger(DevelopmentGraphQLReloader.class);
 
     private final BeanContext beanContext;
-    private final @Nullable SchemaCompiler schemaCompiler;
+    private final @Nullable ChangedFilesCompiler schemaCompiler;
 
     /**
      * @param beanContext The context, watched when it can be
@@ -210,7 +211,7 @@ final class DevelopmentGraphQLReloader {
      */
     DevelopmentGraphQLReloader(BeanContext beanContext, @Nullable SchemaCompiler schemaCompiler) {
         this.beanContext = beanContext;
-        this.schemaCompiler = schemaCompiler;
+        this.schemaCompiler = schemaCompiler == null ? null : schemaCompiler.forFiles(DevelopmentGraphQLReloader::warnIfStale);
         if (beanContext instanceof WatchableBeanContext watchable) {
             // the first batch is what the GraphQL bean was, or will be, built from: only what changes after it matters
             Stream.concat(WIRING_TYPES.stream(), SCHEMA_TYPES.stream()).forEach(type ->
@@ -250,7 +251,7 @@ final class DevelopmentGraphQLReloader {
         } else {
             // even for a file with the content it was compiled with: undoing an edit that did not compile clears the failure
             LOG.info("Compiling the application again for the GraphQL schema files {}, which are compiled into its classes", compiled);
-            schemaCompiler.compile(compiled, DevelopmentGraphQLReloader::warnIfStale);
+            schemaCompiler.compile(compiled);
         }
     }
 
