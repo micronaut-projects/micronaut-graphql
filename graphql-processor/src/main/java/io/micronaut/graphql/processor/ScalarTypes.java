@@ -22,6 +22,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -93,12 +94,22 @@ final class ScalarTypes {
     private final Map<String, String> configuredScalars;
 
     /**
+     * The conflicts that are not reported yet, by Java type.
+     */
+    private final Map<String, String> conflicts;
+    private final Element fallback;
+
+    /**
      * @param context           the visitor context
      * @param configuredScalars custom scalar mappings from build options
+     * @param conflicts         the Java types whose mappings conflict, with the error
+     * @param fallback          the element on which to report a conflict of a use without one
      */
-    ScalarTypes(VisitorContext context, Map<String, String> configuredScalars) {
+    ScalarTypes(VisitorContext context, Map<String, String> configuredScalars, Map<String, String> conflicts, Element fallback) {
         this.context = context;
         this.configuredScalars = configuredScalars;
+        this.conflicts = new HashMap<>(conflicts);
+        this.fallback = fallback;
     }
 
     /**
@@ -139,7 +150,19 @@ final class ScalarTypes {
         if (mapped.hasAnnotation(GraphQLScalar.class)) {
             return annotatedName(mapped, mapped);
         }
-        return id ? null : configuredScalars.get(mapped.getName());
+        return id ? null : configured(mapped.getName(), at);
+    }
+
+    /**
+     * @return the scalar that the build options or the descriptors map the type to, after failing
+     * the build, once for each type, if the descriptors disagree on it
+     */
+    private @Nullable String configured(String javaType, @Nullable Element at) {
+        String conflict = conflicts.remove(javaType);
+        if (conflict != null) {
+            context.fail(conflict, at != null ? at : fallback);
+        }
+        return configuredScalars.get(javaType);
     }
 
     /**
@@ -156,7 +179,7 @@ final class ScalarTypes {
         if (type.isArray() || !(JavaTypes.isCollection(type) || JavaTypes.isMulti(type))) {
             return null;
         }
-        String configured = configuredScalars.get(type.getName());
+        String configured = configured(type.getName(), null);
         if (configured != null) {
             return configured;
         }

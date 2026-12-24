@@ -42,8 +42,9 @@ import java.util.TreeMap;
  * {@value #RESOURCE_PATH} entries (sorted by URL), so resource descriptors override compile-time
  * class descriptors.</p>
  *
- * <p>Two descriptors of the same kind that map one Java type to different scalars fail the build,
- * unless the {@code micronaut.graphql.schema.scalars} option maps the type.</p>
+ * <p>Two descriptors of the same kind that map one Java type to different scalars are a conflict,
+ * unless the {@code micronaut.graphql.schema.scalars} option maps the type. {@link ScalarTypes}
+ * fails the build for a conflict if the type is used.</p>
  */
 final class ScalarDescriptors {
 
@@ -59,9 +60,9 @@ final class ScalarDescriptors {
      * @param context  the visitor context for reporting malformed entries
      * @param fallback the element on which to report errors
      * @param chosen   the Java types that the build option maps, whose descriptors may disagree
-     * @return the discovered Java-type-to-GraphQL-scalar mappings
+     * @return the discovered Java-type-to-GraphQL-scalar mappings and their conflicts
      */
-    static Map<String, String> load(VisitorContext context, Element fallback, Set<String> chosen) {
+    static Discovered load(VisitorContext context, Element fallback, Set<String> chosen) {
         Mappings annotations = new Mappings();
         loadAnnotations(context, annotations);
         Map<String, URL> urls = new TreeMap<>();
@@ -77,11 +78,10 @@ final class ScalarDescriptors {
         Map<String, String> conflicts = new TreeMap<>(annotations.conflicts);
         conflicts.putAll(resources.conflicts);
         conflicts.keySet().removeAll(chosen);
-        conflicts.values().forEach(message -> context.fail(message, fallback));
         Map<String, String> scalars = new LinkedHashMap<>();
         annotations.scalars.forEach((type, mapping) -> scalars.put(type, mapping.scalar()));
         resources.scalars.forEach((type, mapping) -> scalars.put(type, mapping.scalar()));
-        return scalars.isEmpty() ? Map.of() : Map.copyOf(scalars);
+        return new Discovered(Map.copyOf(scalars), Map.copyOf(conflicts));
     }
 
     private static void loadAnnotations(VisitorContext context, Mappings target) {
@@ -156,6 +156,13 @@ final class ScalarDescriptors {
         } catch (IOException e) {
             context.fail("Unable to scan classpath for " + RESOURCE_PATH + ": " + e.getMessage(), fallback);
         }
+    }
+
+    /**
+     * @param scalars   the Java-type-to-GraphQL-scalar mappings
+     * @param conflicts the Java types that descriptors disagree on, with the error
+     */
+    record Discovered(Map<String, String> scalars, Map<String, String> conflicts) {
     }
 
     private record Mapping(String scalar, String source) {

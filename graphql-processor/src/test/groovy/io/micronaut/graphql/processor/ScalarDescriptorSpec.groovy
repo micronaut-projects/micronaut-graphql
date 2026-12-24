@@ -245,6 +245,9 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
                 class Api {
                     @Query
                     URI homepage() { return URI.create("https://micronaut.io"); }
+
+                    @Query
+                    URI mirror() { return homepage(); }
                 }
             ''')
         } catch (RuntimeException e) {
@@ -259,6 +262,7 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
             assert failure.contains("'Url' in " + urls[0])
             assert failure.contains("'Link' in " + urls[1])
             assert failure.contains(GraphQLApiVisitor.SCALARS_OPTION)
+            assert failure.count("Conflicting GraphQL scalar mappings") == 1
         }
 
         cleanup:
@@ -272,7 +276,42 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
         "they agree after all" | "Url" | "Url"  | null                | "Url"
     }
 
-    void "two entries of @GraphQLScalars that disagree on a type fail the build"() {
+    void "two scalar descriptors that disagree on a type that the schema does not use build"() {
+        given:
+        List<URL> urls = ["Url", "Link"].withIndex().collect { scalar, i ->
+            Path descriptor = tempDir.resolve("lib$i").resolve(ScalarDescriptors.RESOURCE_PATH)
+            Files.createDirectories(descriptor.parent)
+            Files.writeString(descriptor, "java.net.URI=$scalar\n")
+            tempDir.resolve("lib$i").toUri().toURL()
+        }
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+        options[ModuleWriter.MODULE_OPTION] = "unusedConflict"
+        ClassLoader previous = Thread.currentThread().getContextClassLoader()
+        URLClassLoader descriptorLoader = new URLClassLoader(urls as URL[], previous)
+        Thread.currentThread().setContextClassLoader(descriptorLoader)
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String hello() { return "hi"; }
+            }
+        ''')
+
+        then:
+        sdl.contains("hello: String")
+
+        cleanup:
+        Thread.currentThread().setContextClassLoader(previous)
+        descriptorLoader.close()
+    }
+
+    void "two entries of @GraphQLScalars that disagree on a used type fail the build"() {
         given:
         Path library = Files.createTempDirectory(tempDir, "scalars-lib")
         Path descriptorSource = library.resolve("ConflictingScalars.java")
@@ -301,7 +340,7 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
             @GraphQLApi
             class Api {
                 @Query
-                String hello() { return "hi"; }
+                java.net.URI homepage() { return java.net.URI.create("https://micronaut.io"); }
             }
         ''')
 

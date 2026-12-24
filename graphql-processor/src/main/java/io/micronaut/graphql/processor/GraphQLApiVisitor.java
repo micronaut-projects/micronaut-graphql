@@ -319,12 +319,13 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      */
     private static ScalarTypes scalarTypes(ScalarNames names, VisitorContext context, ClassElement fallback) {
         Map<String, String> configured = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback);
-        Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, fallback, configured.keySet()));
+        ScalarDescriptors.Discovered discovered = ScalarDescriptors.load(context, fallback, configured.keySet());
+        Map<String, String> scalars = new LinkedHashMap<>(discovered.scalars());
         if (names == ScalarNames.MICROPROFILE) {
             MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
         }
         scalars.putAll(configured);
-        return new ScalarTypes(context, scalars);
+        return new ScalarTypes(context, scalars, discovered.conflicts(), fallback);
     }
 
     /**
