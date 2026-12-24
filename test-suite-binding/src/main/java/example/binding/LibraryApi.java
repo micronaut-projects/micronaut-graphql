@@ -131,7 +131,8 @@ public class LibraryApi {
 
     @Subscription
     public Publisher<Book> bookAdded() {
-        return library.added.asFlux();
+        // the sink drops an event that the subscriber has not asked for yet
+        return library.added.asFlux().onBackpressureBuffer();
     }
 
     @Subscription

@@ -58,8 +58,7 @@ class InFlightFetchCancellationSpec extends Specification {
         start(timeout)
 
         when:
-        CompletableFuture<ExecutionResult> result = execute("{ pending }")
-        STARTED.await(5, TimeUnit.SECONDS)
+        CompletableFuture<ExecutionResult> result = executeUntilFetching("{ pending }")
         if (cancel) {
             result.cancel(false)
         }
@@ -82,8 +81,7 @@ class InFlightFetchCancellationSpec extends Specification {
         start(timeout)
 
         when:
-        CompletableFuture<ExecutionResult> result = execute("{ publisher }")
-        STARTED.await(5, TimeUnit.SECONDS)
+        CompletableFuture<ExecutionResult> result = executeUntilFetching("{ publisher }")
         if (cancel) {
             result.cancel(false)
         }
@@ -102,8 +100,7 @@ class InFlightFetchCancellationSpec extends Specification {
         start(timeout)
 
         when:
-        CompletableFuture<ExecutionResult> result = execute("{ offloaded }")
-        STARTED.await(5, TimeUnit.SECONDS)
+        CompletableFuture<ExecutionResult> result = executeUntilFetching("{ offloaded }")
         if (cancel) {
             result.cancel(false)
         }
@@ -125,7 +122,7 @@ class InFlightFetchCancellationSpec extends Specification {
         ExecutionResult result = execute("subscription { tick { pending } }").get(5, TimeUnit.SECONDS)
         List<ExecutionResult> received = new CopyOnWriteArrayList<>()
         Disposable subscription = Flux.from(result.getData() as Publisher<ExecutionResult>).subscribe { received.add(it) }
-        STARTED.await(5, TimeUnit.SECONDS)
+        assert STARTED.await(5, TimeUnit.SECONDS)
         subscription.dispose()
 
         then:
@@ -174,7 +171,11 @@ class InFlightFetchCancellationSpec extends Specification {
 
         then:
         result.data == [quick: "done"]
-        (CONTEXT.get().get(InFlightFetches.KEY) as InFlightFetches).isEmpty()
+
+        and: "the value is removed when it completes, but after the request that waited for it"
+        conditions.eventually {
+            assert (CONTEXT.get().get(InFlightFetches.KEY) as InFlightFetches).isEmpty()
+        }
 
         where:
         timeout << [null, "30s"]
@@ -186,6 +187,22 @@ class InFlightFetchCancellationSpec extends Specification {
             properties["graphql.execution.timeout"] = timeout
         }
         context = ApplicationContext.run(properties)
+    }
+
+    /**
+     * Executes a request until its data fetcher has started. On a busy machine a request can time out
+     * before that, with nothing to cancel, and is executed again.
+     */
+    private CompletableFuture<ExecutionResult> executeUntilFetching(String document) {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            CompletableFuture<ExecutionResult> result = execute(document)
+            while (!STARTED.await(10, TimeUnit.MILLISECONDS) && !result.done) {
+            }
+            if (STARTED.count == 0) {
+                return result
+            }
+        }
+        throw new IllegalStateException("Each request timed out before its data fetcher started")
     }
 
     private CompletableFuture<ExecutionResult> execute(String document) {
