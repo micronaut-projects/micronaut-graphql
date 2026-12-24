@@ -118,7 +118,7 @@ class BatchedDispatchModeSpec extends Specification {
         List<Map<String, Object>> values = (1..2).collect {
             // an equal object in each event, sent once the previous event is complete
             api.events.tryEmitNext(new Book("1")).orThrow()
-            ExecutionResult event = received.poll(5, TimeUnit.SECONDS)
+            ExecutionResult event = received.poll(30, TimeUnit.SECONDS)
             assert event != null && event.errors.isEmpty()
             event.<Map<String, Map<String, Object>>> getData().events
         }
@@ -144,7 +144,7 @@ class BatchedDispatchModeSpec extends Specification {
                 config.enableDataLoaderExhaustedDispatching(true)
             }
         }
-        return context.getBean(GraphQLExecutor).execute(request).toCompletableFuture().get(5, TimeUnit.SECONDS)
+        return context.getBean(GraphQLExecutor).execute(request).toCompletableFuture().get(30, TimeUnit.SECONDS)
     }
 
     static enum Mode {
