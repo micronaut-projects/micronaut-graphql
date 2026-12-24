@@ -88,16 +88,23 @@ class GraphQLScalarProviderSpec extends Specification {
         resolved["Date"].is(overrideDate)
     }
 
-    void "a warning names the providers of equal order that provide the winning scalar: #description"() {
+    void "a warning names providers of equal order that disagree on a scalar of the schema: #description"() {
         given:
         Logger log = (Logger) LoggerFactory.getLogger(GraphQLApiFactory)
         ListAppender<ILoggingEvent> logged = new ListAppender<>()
         logged.start()
         log.addAppender(logged)
+        def shared = scalar("Tag", "T")
+        def providers = orders.collect { new OrderedProvider(it, [same ? shared : scalar(name, "T")]) }
+        def wiring = RuntimeWiring.newRuntimeWiring()
+        if (configured) {
+            wiring.scalar(scalar("Tag", "CONFIGURER"))
+        }
 
         when:
-        GraphQLApiFactory.effectiveScalars(new GraphQLSchemaConfiguration.ScalarsConfiguration(),
-            orders.collect { new OrderedProvider(it, [scalar("Tag", "T")]) })
+        GraphQLApiFactory.wireScalars(new SchemaParser().parse("scalar Tag type Query { tag: Tag }"),
+            GraphQLApiFactory.effectiveScalars(new GraphQLSchemaConfiguration.ScalarsConfiguration(), providers),
+            providers, wiring)
 
         then:
         logged.list.size() == warnings
@@ -107,10 +114,13 @@ class GraphQLScalarProviderSpec extends Specification {
         log.detachAppender(logged)
 
         where:
-        description                              | orders    | warnings
-        "equal order"                            | [1, 1]    | 1
-        "different order"                        | [1, 2]    | 0
-        "a tie beneath a provider that wins"     | [2, 2, 1] | 0
+        description                          | orders    | name    | same  | configured | warnings
+        "equal order"                        | [1, 1]    | "Tag"   | false | false      | 1
+        "different order"                    | [1, 2]    | "Tag"   | false | false      | 0
+        "a tie beneath a provider that wins" | [2, 2, 1] | "Tag"   | false | false      | 0
+        "the same instance"                  | [1, 1]    | "Tag"   | true  | false      | 0
+        "a scalar the schema never declares" | [1, 1]    | "Other" | false | false      | 0
+        "a scalar that a configurer wires"   | [1, 1]    | "Tag"   | false | true       | 0
     }
 
     void "RuntimeWiringConfigurer overrides GraphQLScalarProvider"() {
