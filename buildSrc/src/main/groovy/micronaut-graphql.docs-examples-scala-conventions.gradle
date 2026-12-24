@@ -34,5 +34,5 @@ tasks.withType(ScalaCompile).configureEach {
     scalaCompileOptions.additionalParameters.add('-release:25')
     scalaCompileOptions.forkOptions.jvmArgs.add('--add-modules=java.compiler')
     // The GraphQL processor needs all the @GraphQLApi classes at once, and Scala recompiles only those that changed
-    doFirst { delete(destinationDirectory) }
+    doFirst { it.destinationDirectory.get().asFile.deleteDir() }
 }

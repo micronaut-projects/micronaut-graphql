@@ -6,6 +6,7 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /** The service that the client calls, in the same application for the tests. */
@@ -16,6 +17,7 @@ class LibraryApi:
     "1", Book("1", "Excession", 451),
     "2", Book("2", "Ancillary Justice", 386)
   ))
+  private val lastId = AtomicInteger(library.size)
 
   @Query
   def books(): java.util.List[Book] = library.values.asScala.toSeq.sortBy(_.id).asJava
@@ -30,7 +32,7 @@ class LibraryApi:
 
   @Mutation
   def addBook(input: BookInput): Book =
-    val book = Book(s"${library.size + 1}", input.title, input.pages)
+    val book = Book(s"${lastId.incrementAndGet()}", input.title, input.pages)
     library.put(book.id, book)
     book
 

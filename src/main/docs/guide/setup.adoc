@@ -52,7 +52,7 @@ The Scala compiler recompiles only the classes that changed, which https://micro
 [source,groovy]
 ----
 tasks.withType(ScalaCompile).configureEach {
-    doFirst { delete(destinationDirectory) }
+    doFirst { it.destinationDirectory.get().asFile.deleteDir() }
 }
 ----
 --
