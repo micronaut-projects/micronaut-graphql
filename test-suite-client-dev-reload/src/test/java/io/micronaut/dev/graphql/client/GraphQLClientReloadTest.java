@@ -29,7 +29,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.AnnotatedElementContext;
+import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.io.TempDirFactory;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -213,17 +216,19 @@ class GraphQLClientReloadTest {
 
     @Test
     void theDirectoryThatASystemPropertyNamesForGroovyClientsIsFollowed() throws Exception {
-        assertGroovyClientFollowsItsDocument(project.resolve("src/main/resources/books").toString(), "schema.graphqls", CLIENT);
+        assertGroovyClientFollowsItsDocument(project, project.resolve("src/main/resources/books").toString(), "schema.graphqls", CLIENT);
     }
 
     @Test
-    void anEmptySystemPropertyNamesTheProjectDirectoryForGroovyClients() throws Exception {
-        // the directory of the project is the one that the application runs in, which is that of this JVM
-        String books = Path.of("").toAbsolutePath().relativize(project.resolve("src/main/resources/books")).toString().replace('\\', '/');
-        assertGroovyClientFollowsItsDocument("", books + "/schema.graphqls", CLIENT.replace("\"book\"", "\"" + books + "/book\""));
+    void anEmptySystemPropertyNamesTheProjectDirectoryForGroovyClients(@TempDir(factory = InWorkingDirectory.class) Path sources) throws Exception {
+        // the directory of the project is the one that the application runs in, which is that of this JVM. The sources are
+        // in it: a name with .. segments may lead to the document from the default directory too
+        String books = Path.of("").toAbsolutePath().relativize(sources.resolve("src/main/resources/books")).toString().replace('\\', '/');
+        assertFalse(books.contains(".."), books);
+        assertGroovyClientFollowsItsDocument(sources, "", books + "/schema.graphqls", CLIENT.replace("\"book\"", "\"" + books + "/book\""));
     }
 
-    private void assertGroovyClientFollowsItsDocument(String directory, String schema, String client) throws Exception {
+    private void assertGroovyClientFollowsItsDocument(Path project, String directory, String schema, String client) throws Exception {
         // groovyc has no processor options: the runtime compiles Groovy in this JVM, whose system property is read
         System.setProperty("micronaut.graphql.client.dir", directory);
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
@@ -470,6 +475,17 @@ class GraphQLClientReloadTest {
         while (!condition.getAsBoolean()) {
             assertTrue(System.nanoTime() < deadline, what + " within " + RELOAD_TIMEOUT);
             Thread.sleep(20);
+        }
+    }
+
+    /**
+     * Creates a temporary directory in the build directory of this module, which the tests run in.
+     */
+    static final class InWorkingDirectory implements TempDirFactory {
+
+        @Override
+        public Path createTempDirectory(AnnotatedElementContext element, ExtensionContext context) throws IOException {
+            return Files.createTempDirectory(Files.createDirectories(Path.of("build", "tmp").toAbsolutePath()), "junit-");
         }
     }
 }
