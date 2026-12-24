@@ -24,10 +24,12 @@ import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * Has the development runtime compile the application again for a changed SDL file that the annotation processor
@@ -52,13 +54,18 @@ final class SchemaCompiler {
 
     private final DevRuntime runtime;
     /**
+     * The files changed that were not handed on since: those of every change that shares a compilation, and those of the
+     * compilations that failed. It guards the two fields below.
+     */
+    private final Set<Path> changed = new LinkedHashSet<>();
+    /**
      * Whether a compilation is asked for that has not started, which takes every file changed until it does.
      */
-    private final AtomicBoolean requested = new AtomicBoolean();
+    private boolean requested;
     /**
      * How many compilations started.
      */
-    private final AtomicInteger compilations = new AtomicInteger();
+    private int compilations;
 
     /**
      * @param runtime The development runtime
@@ -74,23 +81,45 @@ final class SchemaCompiler {
      * such as for an SDL file that is not valid. It waits for the runtime on a thread of its own: a watch runs on the
      * thread that applies the changes.
      *
-     * @param compiled Given the context that runs once the sources compiled
+     * @param files The files changed
+     * @param compiled Given the context that runs once the sources compiled, and every file changed since the last time
      */
-    void compile(Consumer<BeanContext> compiled) {
-        if (!requested.compareAndSet(false, true)) {
+    void compile(List<Path> files, BiConsumer<BeanContext, List<Path>> compiled) {
+        synchronized (changed) {
+            changed.addAll(files);
+            if (requested) {
+                return;
+            }
+            requested = true;
+        }
+        runtime.whenReady().thenRunAsync(() -> compileChanged(compiled), task -> Thread.ofVirtual().name("graphql-schema-compiler").start(task))
+            .exceptionally(e -> {
+                LOG.warn("Could not compile the changed GraphQL schema files: {}", e.getMessage(), e);
+                return null;
+            });
+    }
+
+    private void compileChanged(BiConsumer<BeanContext, List<Path>> compiled) {
+        int compilation;
+        synchronized (changed) {
+            // a file changed from now on asks for another compilation
+            requested = false;
+            compilation = ++compilations;
+        }
+        runtime.reload();
+        if (!awaitCompiled(compilation)) {
             return;
         }
-        runtime.whenReady().thenRunAsync(() -> {
-            requested.set(false);
-            int compilation = compilations.incrementAndGet();
-            runtime.reload();
-            if (awaitCompiled(compilation)) {
-                runtime.context().filter(BeanContext::isRunning).ifPresent(compiled);
+        List<Path> files;
+        synchronized (changed) {
+            if (requested || compilation != compilations) {
+                // handed on once the later compilation has run
+                return;
             }
-        }, task -> Thread.ofVirtual().name("graphql-schema-compiler").start(task)).exceptionally(e -> {
-            LOG.warn("Could not compile the changed GraphQL schema files: {}", e.getMessage(), e);
-            return null;
-        });
+            files = List.copyOf(changed);
+            changed.clear();
+        }
+        runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, files));
     }
 
     /**
@@ -102,7 +131,12 @@ final class SchemaCompiler {
      */
     private boolean awaitCompiled(int compilation) {
         while (runtime.lastFailure().isPresent()) {
-            if (compilation != compilations.get() || !runtime.isReloading() && runtime.context().filter(BeanContext::isRunning).isEmpty()) {
+            synchronized (changed) {
+                if (compilation != compilations) {
+                    return false;
+                }
+            }
+            if (!runtime.isReloading() && runtime.context().filter(BeanContext::isRunning).isEmpty()) {
                 return false;
             }
             try {

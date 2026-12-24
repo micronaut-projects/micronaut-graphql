@@ -250,7 +250,7 @@ final class DevelopmentGraphQLReloader {
         } else {
             // even for a file with the content it was compiled with: undoing an edit that did not compile clears the failure
             LOG.info("Compiling the application again for the GraphQL schema files {}, which are compiled into its classes", compiled);
-            schemaCompiler.compile(context -> warnIfStale(context, compiled));
+            schemaCompiler.compile(compiled, DevelopmentGraphQLReloader::warnIfStale);
         }
     }
 

@@ -47,6 +47,7 @@ import java.net.http.WebSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -541,7 +542,7 @@ class GraphQLReloadTest {
     }
 
     @Test
-    void aSchemaFileThatWasNotCompiledIsToldOfOnceASourceThatDidNotCompileIsFixed() throws Exception {
+    void schemaFilesThatWereNotCompiledAreToldOfOnceASourceThatDidNotCompileIsFixed() throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             Path compiled = Files.createDirectories(project.resolve("compiled/src/main/resources/graphql"));
@@ -552,22 +553,26 @@ class GraphQLReloadTest {
             startBooks(harness);
             assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
 
-            // a source that has nothing to do with the schema fails the compilation that the reloader asks for. The
-            // harness would fail these reloads, for the last failure
+            // a source that has nothing to do with the schema fails the compilations that the reloader asks for, one for
+            // each schema file. The harness would fail these reloads, for the last failure
             int generation = harness.generation();
             Path source = Files.writeString(project.resolve("src/main/java/example/Other.java"), "package example; public clas Other { }");
             harness.runtime().changed(Set.of(source), Set.of());
             await("The source does not compile", () -> harness.runtime().lastFailure().isPresent());
-            Object failure = harness.runtime().lastFailure().orElseThrow();
-            Path schema = Files.writeString(project.resolve("src/main/resources").resolve(SCHEMA_FILE), BOOK_SCHEMA_WITH_PAGES);
-            harness.runtime().changed(Set.of(schema), Set.of());
-            await("The sources do not compile for the schema", () -> harness.runtime().lastFailure().filter(last -> last != failure).isPresent());
-            assertFalse(warned(appender, "schema.graphqls"), "The reloader warns before the sources compile");
+            Path schema = project.resolve("src/main/resources").resolve(SCHEMA_FILE);
+            for (Path file : List.of(schema, schema.resolveSibling("more.graphqls"))) {
+                Object failure = harness.runtime().lastFailure().orElseThrow();
+                Files.writeString(file, file.equals(schema) ? BOOK_SCHEMA_WITH_PAGES : "extend type Book { more: String }");
+                harness.runtime().changed(Set.of(file), Set.of());
+                await("The sources do not compile for " + file, () -> harness.runtime().lastFailure().filter(last -> last != failure).isPresent());
+            }
+            assertFalse(warned(appender, "graphqls"), "The reloader warns before the sources compile");
 
             // the edit of the source is undone: no class changed, so the application goes on with the old schema
             Files.writeString(source, other);
             harness.runtime().changed(Set.of(source), Set.of());
-            await("The reloader warns of the schema file", () -> warned(appender, "schema.graphqls"));
+            await("The reloader warns of the last schema file", () -> warned(appender, "more.graphqls"));
+            assertTrue(warned(appender, "schema.graphqls"), "The reloader warns of the first schema file too");
             assertEquals(generation, harness.generation());
         } finally {
             detachAppender(appender);
