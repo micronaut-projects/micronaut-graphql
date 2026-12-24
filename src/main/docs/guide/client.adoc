@@ -194,7 +194,7 @@ snippet::io.micronaut.graphql.docs.BranchClientConfiguration,io.micronaut.graphq
 
 For the other members of `@Client`, such as `plaintextMode`, `alpnModes` or its `path`, a prefix of the paths of `@GraphQLClient`, add a `@Client` without an ID to the interface or to a method. As with `@Client` alone, its `path` replaces a path in the URL or in the configuration of the service, so write the whole path there: `@Client(path = "/v2")` beside `@GraphQLClient("https://example.com/shop")` calls `https://example.com/v2/graphql`. The requests still go to the service that `@GraphQLClient` names, and a `@Client` that names another one fails the build. Set `configuration` on either of the two: if both name different classes, the build fails.
 
-A filter can tell the operations apart: the client sets the type of each, `query`, `mutation` or `subscription`, and the name that its document gives it, on the request as attributes, under the names in api:graphql.client.GraphQLClientAttributes[]. An anonymous operation has no name.
+A filter can tell the operations that are sent over HTTP apart: the client sets the type of each, `query`, `mutation` or `subscription`, and the name that its document gives it, on the request as attributes, under the names in api:graphql.client.GraphQLClientAttributes[]. An anonymous operation has no name.
 
 snippet::io.micronaut.graphql.docs.OperationFilter[project-base="docs-examples/client", tags="clazz"]
 

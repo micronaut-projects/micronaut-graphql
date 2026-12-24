@@ -171,11 +171,16 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         BeanDefinition<?> definition = build('''
             @GraphQLOperation(documentName = "library", operationName = "BookById")
             @Nullable Book book(String id);
+
+            @GraphQLOperation("query Only { books { title } }")
+            java.util.List<Title> only();
             ''')
 
         then:
         prepared(definition, "book").stringValue(PreparedOperation, "operationName").get() == "BookById"
-        prepared(definition, "book").stringValue(PreparedOperation, "name").get() == "BookById"
+        prepared(definition, "book").booleanValue(PreparedOperation, "sendOperationName").get()
+        prepared(definition, "only").stringValue(PreparedOperation, "operationName").get() == "Only"
+        !prepared(definition, "only").booleanValue(PreparedOperation, "sendOperationName").get()
         prepared(definition, "book").stringValue(PreparedOperation, "document").get().contains("fragment BookFields")
     }
 

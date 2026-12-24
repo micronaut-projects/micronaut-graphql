@@ -323,18 +323,15 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     private static void annotate(MethodElement method, String document, Document parsed, OperationDefinition operation,
                                  ClientOperationChecker.Result result, boolean useGet, List<String> allHeaders) {
         String sent = result.changedText() == null ? document : result.changedText();
-        // a document of several operations names the one to run
-        String sentName = parsed.getDefinitionsOfType(OperationDefinition.class).size() > 1 ? operation.getName() : null;
         String sha256 = sha256(sent);
         boolean defer = hasIncrementalDirective(parsed, operation, List.of());
         boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, result.path());
         method.annotate(PREPARED_OPERATION, builder -> {
             builder.member("document", sent);
-            if (sentName != null) {
-                builder.member("operationName", sentName);
-            }
             if (operation.getName() != null) {
-                builder.member("name", operation.getName());
+                builder.member("operationName", operation.getName());
+                // a document of several operations names the one to run
+                builder.member("sendOperationName", parsed.getDefinitionsOfType(OperationDefinition.class).size() > 1);
             }
             builder.member("type", operation.getOperation().name().toLowerCase(Locale.ROOT));
             builder.member("variables", result.variables().toArray(String[]::new));
