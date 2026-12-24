@@ -29,6 +29,7 @@ import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
 import graphql.schema.SingletonPropertyDataFetcher;
+import graphql.schema.idl.NoopWiringFactory;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.ScalarInfo;
 import graphql.schema.idl.SchemaGenerator;
@@ -167,6 +168,7 @@ final class GraphQLApiFactory {
         }
         wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), wiring);
         RuntimeWiring runtimeWiring = buildWiring(wiring, defaultDataFetcher);
+        checkRenamedScalars(registry, runtimeWiring, configuration.getScalars().getAliases());
         if (configuration.isCheckUnwiredDirectives() && schemaFactory == null) {
             SchemaDirectiveCheck.check(registry, runtimeWiring, configuration.getInertDirectives());
         }
@@ -220,6 +222,26 @@ final class GraphQLApiFactory {
                 wiring.scalar(scalar);
             }
         }
+    }
+
+    /**
+     * Says why a scalar that the schema declares under the name of a built-in scalar has no
+     * implementation: an alias renames the built-in when the application runs, after the schema,
+     * written by hand or generated at compile time, has named it.
+     */
+    private static void checkRenamedScalars(TypeDefinitionRegistry registry, RuntimeWiring wiring, Map<String, String> aliases) {
+        if (!(wiring.getWiringFactory() instanceof NoopWiringFactory)) {
+            // the factory may provide the scalar
+            return;
+        }
+        aliases.forEach((name, alias) -> {
+            if (registry.scalars().containsKey(name) && !wiring.getScalars().containsKey(name)) {
+                throw new ConfigurationException(("The GraphQL schema declares the scalar '%1$s', but %3$s.%1$s renames the built-in"
+                        + " scalar to '%2$s'. A schema generated from classes needs the name at compile time too: set the annotation"
+                        + " processor option micronaut.graphql.schema.scalars, such as java.time.LocalDate=LocalDate. An SDL file"
+                        + " declares 'scalar %2$s' itself.").formatted(name, alias.strip(), ALIASES));
+            }
+        });
     }
 
     private static RuntimeWiring buildWiring(RuntimeWiring.Builder wiring, DataFetcherFactory<Object> defaultDataFetcher) {
