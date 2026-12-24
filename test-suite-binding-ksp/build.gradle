@@ -13,6 +13,13 @@ micronaut {
     testRuntime("junit5")
 }
 
+graalvmNative {
+    binaries.configureEach {
+        // a native image has the data of the default locale only, and the suite formats a number in German
+        buildArgs.add("-H:IncludeLocales=de")
+    }
+}
+
 // the sources, schema and tests of the kapt suite
 def kotlinSuite = rootProject.file("test-suite-binding-kotlin")
 sourceSets {
