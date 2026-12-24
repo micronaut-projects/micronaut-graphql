@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -499,6 +500,29 @@ class GraphQLGradlePluginFunctionalTest {
         result = runAndFail("graphqlGenerateClient");
         assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
         assertTrue(result.getOutput().contains("must not overlap"), result.getOutput());
+    }
+
+    @Test
+    void rejectsAnOverlappingOutputDirectoryWhenTheBuildCacheHasTheOutput() {
+        write("settings.gradle", "rootProject.name = 'test'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("operations/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        String build = BUILD + "\ngraphql { operationFiles.setFrom(file('operations')); client { packageName = 'example.client'%s } }\n";
+        write("build.gradle", build.formatted(""));
+        assertEquals(TaskOutcome.SUCCESS, run("--build-cache", "graphqlGenerateClient").task(":graphqlGenerateClient").getOutcome());
+
+        // the sources are the same in any directory, so that a cached output fits each of them
+        write("build.gradle", build.formatted("; outputDirectory = layout.projectDirectory.dir('generated')"));
+        assertEquals(TaskOutcome.FROM_CACHE, run("--build-cache", "graphqlGenerateClient").task(":graphqlGenerateClient").getOutcome());
+
+        Map.of("src/generated", "must not overlap the source directory", "operations/generated", "must not overlap operation input")
+            .forEach((directory, message) -> {
+                write("build.gradle", build.formatted("; outputDirectory = layout.projectDirectory.dir('" + directory + "')"));
+                BuildResult result = runAndFail("--build-cache", "graphqlGenerateClient");
+                assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+                assertTrue(result.getOutput().contains(message), result.getOutput());
+                assertFalse(Files.exists(projectDir.resolve(directory + "/example")));
+            });
     }
 
     @Test
