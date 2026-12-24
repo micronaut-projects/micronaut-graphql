@@ -213,9 +213,21 @@ class GraphQLClientReloadTest {
 
     @Test
     void theDirectoryThatASystemPropertyNamesForGroovyClientsIsFollowed() throws Exception {
+        assertGroovyClientFollowsItsDocument(project.resolve("src/main/resources/books").toString(), "schema.graphqls", CLIENT);
+    }
+
+    @Test
+    void anEmptySystemPropertyNamesTheProjectDirectoryForGroovyClients() throws Exception {
+        // the directory of the project is the one that the application runs in, which is that of this JVM
+        String books = Path.of("").toAbsolutePath().relativize(project.resolve("src/main/resources/books")).toString().replace('\\', '/');
+        assertGroovyClientFollowsItsDocument("", books + "/schema.graphqls", CLIENT.replace("\"book\"", "\"" + books + "/book\""));
+    }
+
+    private void assertGroovyClientFollowsItsDocument(String directory, String schema, String client) throws Exception {
         // groovyc has no processor options: the runtime compiles Groovy in this JVM, whose system property is read
-        System.setProperty("micronaut.graphql.client.dir", project.resolve("src/main/resources/books").toString());
+        System.setProperty("micronaut.graphql.client.dir", directory);
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.manifest("project-dir", Path.of("").toAbsolutePath().toString());
             harness.manifest("sources.groovy", "src/main/groovy");
             harness.manifest("compile.groovy.output", "build/classes");
             harness.resource("books/schema.graphqls", SCHEMA);
@@ -223,7 +235,7 @@ class GraphQLClientReloadTest {
             harness.property("micronaut.server.port", "-1");
             harness.source("example.Book", BOOK);
             Path sources = Files.createDirectories(project.resolve("src/main/groovy/example"));
-            Files.writeString(sources.resolve("BookClient.groovy"), CLIENT.formatted(serviceUrl(), "schema.graphqls"));
+            Files.writeString(sources.resolve("BookClient.groovy"), client.formatted(serviceUrl(), schema));
             Files.writeString(sources.resolve("Caller.groovy"), CALLER);
             harness.start();
             assertEquals("first", title(harness));

@@ -162,7 +162,7 @@ final class DevelopmentGraphQLClientReloader {
         // groovyc has no processor options: the processor reads a system property of the JVM that compiles, which is this
         // one. The other compilers ignore the property
         String property = System.getProperty(DIRECTORY_OPTION);
-        if (property != null && !property.isEmpty() && !manifest.sourceRoots(SourceKind.GROOVY).isEmpty()) {
+        if (property != null && !manifest.sourceRoots(SourceKind.GROOVY).isEmpty()) {
             directories.add(manifest.projectDir().resolve(property).normalize());
         }
         // of every root, not only those of the file that changed: a client may name a file of another root
