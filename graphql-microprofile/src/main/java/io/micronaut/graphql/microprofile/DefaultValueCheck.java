@@ -277,17 +277,21 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
         }
         ParsePosition position = new ParsePosition(0);
         if (numberFormat.parse(text, position) instanceof BigDecimal decimal && position.getIndex() == text.length()) {
-            if (INTEGER_BITS.containsKey(type.getName())) {
-                integer(text, decimal, type);
-                if ("java.math.BigInteger".equals(type.getName())) {
-                    // its text is parsed as a decimal, whose digits count with those of its fraction
-                    checkDigits(text, decimal);
-                }
-            } else {
-                checkDecimal(text, decimal, type);
-            }
+            checkParsedNumber(text, decimal, type);
         } else if (locale != null) {
             throw new IllegalArgumentException(text + " does not match the number format '" + format.pattern() + "'");
+        }
+    }
+
+    private static void checkParsedNumber(String text, BigDecimal number, ClassElement type) {
+        if (!INTEGER_BITS.containsKey(type.getName())) {
+            checkDecimal(text, number, type);
+            return;
+        }
+        integer(text, number, type);
+        if ("java.math.BigInteger".equals(type.getName())) {
+            // its text is parsed as a decimal, whose digits count with those of its fraction
+            checkDigits(text, number);
         }
     }
 
