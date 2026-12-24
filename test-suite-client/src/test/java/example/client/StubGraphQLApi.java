@@ -27,7 +27,12 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A stub GraphQL over HTTP service, without the GraphQL server module: it answers with canned
@@ -39,6 +44,7 @@ public class StubGraphQLApi {
     private static final MediaType GRAPHQL_RESPONSE = MediaType.of("application/graphql-response+json");
 
     private final JsonMapper jsonMapper;
+    private final Map<Object, String> persisted = new ConcurrentHashMap<>();
 
     StubGraphQLApi(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
@@ -46,7 +52,22 @@ public class StubGraphQLApi {
 
     @Post(consumes = MediaType.APPLICATION_JSON, produces = {"application/graphql-response+json", MediaType.TEXT_EVENT_STREAM})
     HttpResponse<String> respond(@Body Map<String, Object> body, @Nullable @Header("Accept") String accept) {
+        Object hash = body.get("extensions") instanceof Map<?, ?> extensions
+            && extensions.get("persistedQuery") instanceof Map<?, ?> persistedQuery ? persistedQuery.get("sha256Hash") : null;
         String query = String.valueOf(body.get("query"));
+        if (hash != null) {
+            // automatic persisted queries
+            if (body.get("query") != null) {
+                if (!hash.equals(sha256(query))) {
+                    return graphql(HttpStatus.OK, "{\"errors\":[{\"message\":\"The hash is not that of the query\"}]}");
+                }
+                persisted.put(hash, query);
+            } else if (persisted.containsKey(hash)) {
+                query = persisted.get(hash);
+            } else {
+                return graphql(HttpStatus.OK, "{\"errors\":[{\"message\":\"PersistedQueryNotFound\"}]}");
+            }
+        }
         Map<?, ?> variables = body.get("variables") instanceof Map<?, ?> map ? map : Map.of();
         if (query.startsWith("subscription")) {
             int count = ((Number) variables.get("count")).intValue();
@@ -66,6 +87,12 @@ public class StubGraphQLApi {
             // the JSON of the patch, as a text
             return graphql(HttpStatus.OK, "{\"data\":{\"updateBook\":" + write(write(variables.get("patch"))) + "}}");
         }
+        if (query.contains("items")) {
+            // as a service does, the type is named only when the document asks for it
+            boolean typed = query.contains("__typename");
+            return graphql(HttpStatus.OK, "{\"data\":{\"items\":[{" + (typed ? "\"__typename\":\"Book\"," : "") + "\"title\":\"Excession\"},{"
+                + (typed ? "\"__typename\":\"Film\"," : "") + "\"minutes\":90}]}}");
+        }
         if (query.contains("fail")) {
             return graphql(HttpStatus.OK, "{\"errors\":[{\"message\":\"Boom\",\"path\":[\"fail\"]}],\"data\":{\"fail\":null}}");
         }
@@ -78,6 +105,14 @@ public class StubGraphQLApi {
             return graphql(HttpStatus.OK, "{\"data\":{\"book\":{\"id\":\"1\",\"title\":\"Excession\",\"tags\":[\"sf\"]}}}");
         }
         return graphql(HttpStatus.OK, "{\"data\":{\"book\":null}}");
+    }
+
+    private static String sha256(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private String write(@Nullable Object value) {

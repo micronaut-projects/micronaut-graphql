@@ -1,7 +1,10 @@
 type Query {
     book(id: ID!): Book
     fail: String
+    items: [Item!]!
 }
+
+union Item = Book | Film
 
 type Mutation {
     addBook(input: BookInput!): Book!
@@ -16,6 +19,10 @@ type Book {
     id: ID!
     title: String!
     tags: [String!]!
+}
+
+type Film {
+    minutes: Int!
 }
 
 input BookPatch {

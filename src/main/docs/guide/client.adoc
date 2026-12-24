@@ -83,6 +83,35 @@ Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
 
 Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
 
+=== Interfaces and unions
+
+A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `__typename`, the processor adds it to the operation:
+
+[source,java]
+----
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+@JsonSubTypes({
+    @JsonSubTypes.Type(value = Book.class, name = "Book"),
+    @JsonSubTypes.Type(value = Film.class, name = "Film")
+})
+@Serdeable
+public sealed interface Item permits Book, Film {
+}
+
+@GraphQLOperation("""
+    { items { ... on Book { title } ... on Film { minutes } } }
+    """)
+List<Item> items();
+----
+
+The client sends this as `{ items { __typename ... on Book { title } ... on Film { minutes } } }`. The field is inserted into the text of the document, inside its fragments too, so comments and layout stay. Nothing is added where the operation always selects `__typename`, for another property than `__typename`, which the operation must select itself, or without a schema (`schema = ""`). No other field can take the alias `__typename` there.
+
+Adding the field changes the hash of the document, which Automatic Persisted Queries take from the text that is sent. The compiler reports each changed document in a note with the text sent. For <<persisted-documents, trusted documents>>, the manifest needs that text, so write `__typename` yourself to keep it the same as the text of your file.
+
+A subtype whose name is no object type of the schema is a warning, unless it is the default class. The name comes from `@JsonSubTypes`, `@JsonTypeName` or the class name without the package, which for a nested class is `Outer$Book`. The processor adds `__typename` to what a subtype holds too, when `@JsonSubTypes` lists the subtype, a sealed type permits it, or it is in the package of its supertype. For any other, select it yourself.
+
+A class that refuses unknown properties, with `@JsonIgnoreProperties(ignoreUnknown = false)`, cannot read a field of a fragment that `__typename` is added to for another class. Select it beside the spread instead, as in `{ left { ...Shelf item { __typename } } right { ...Shelf } }`, and the fragment stays as it is.
+
 == Documents and variables
 
 Operations can be stored in `.graphql` or `.gql` files (such as `src/main/resources/graphql-client/bookById.graphql`) instead of inline strings:

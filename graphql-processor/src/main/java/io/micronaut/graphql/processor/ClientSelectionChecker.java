@@ -77,6 +77,7 @@ final class ClientSelectionChecker {
     private final MethodElement method;
     private final Map<String, FragmentDefinition> fragments;
     private final Set<String> reportedCycles = new HashSet<>();
+    private final @Nullable ClientTypenames typenames;
     private boolean elements;
     // whether what the method gives may lack a deferred field: a value given before the last payload
     // does, and a response may have the error of the field in its place
@@ -92,10 +93,18 @@ final class ClientSelectionChecker {
         this.operation = operation;
         this.method = method;
         this.fragments = fragments;
+        this.typenames = schema == null ? null : new ClientTypenames(this, parent, schema);
     }
 
     boolean isElements() {
         return elements;
+    }
+
+    /**
+     * @return where each selection set begins that {@code __typename} is added to
+     */
+    Set<SourceLocation> typenames() {
+        return typenames == null ? Set.of() : typenames.selectionSets();
     }
 
     void checkFragmentCycles() {
@@ -129,6 +138,7 @@ final class ClientSelectionChecker {
         }
         checkOutput(resultType, selected.selections(), returned.type(), returned.nonNull(), selected.what(),
             "the return type of " + parent.describe());
+        typenames.add(resultType, selected.selections(), returned.type(), null);
         return selected.path();
     }
 
@@ -363,8 +373,9 @@ final class ClientSelectionChecker {
                 + ", which is not a class with properties");
             return;
         }
-        if (type.isInterface() || type.isAbstract()) {
-            // a polymorphic type, whose subtypes Micronaut Serialization picks
+        // KSP does not report a sealed class of Kotlin as abstract
+        if (type.isInterface() || type.isAbstract() || type.isSealed()) {
+            // a polymorphic type, whose subtypes the JSON mapper picks
             return;
         }
         if (!parent.isDeserializable(type)) {
@@ -386,8 +397,7 @@ final class ClientSelectionChecker {
     }
 
     private void checkProperty(Selection selection, String fieldWhat, Element property, String propertyWhat) {
-        ClassElement propertyType = property instanceof ParameterElement parameter ? parameter.getGenericType()
-            : ((PropertyElement) property).getGenericType();
+        ClassElement propertyType = propertyType(property);
         boolean nonNull = JavaTypes.isNonNull(property, propertyType);
         GraphQLOutputType fieldType = selection.type();
         if (selection.conditional() && fieldType instanceof GraphQLNonNull nonNullType) {
@@ -407,7 +417,12 @@ final class ClientSelectionChecker {
         checkOutput(fieldType, selection.selections(), propertyType, nonNull, fieldWhat, propertyWhat);
     }
 
-    private static Map<String, Element> readProperties(ClassElement type) {
+    static ClassElement propertyType(Element property) {
+        return property instanceof ParameterElement parameter ? parameter.getGenericType()
+            : ((PropertyElement) property).getGenericType();
+    }
+
+    static Map<String, Element> readProperties(ClassElement type) {
         Map<String, Element> properties = new LinkedHashMap<>();
         Map<String, PropertyElement> beanProperties = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
@@ -437,7 +452,7 @@ final class ClientSelectionChecker {
         return new Selections(List.of(new Occurrence(operation.getSelectionSet(), Set.of())), 0);
     }
 
-    private Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents) {
+    Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents) {
         Map<String, Gathered> gathered = new LinkedHashMap<>();
         for (Occurrence occurrence : parents.occurrences()) {
             gather(parentType, occurrence.selectionSet(), occurrence.conditions(), parents.depth(), gathered, new HashSet<>());
@@ -727,16 +742,16 @@ final class ClientSelectionChecker {
                             String what) {
     }
 
-    private record Selection(String name, GraphQLOutputType type, Selections selections, boolean conditional) {
+    record Selection(String name, GraphQLOutputType type, Selections selections, boolean conditional) {
     }
 
-    private record Selections(List<Occurrence> occurrences, int depth) {
+    record Selections(List<Occurrence> occurrences, int depth) {
     }
 
-    private record Occurrence(@Nullable SelectionSet selectionSet, Set<Condition> conditions) {
+    record Occurrence(@Nullable SelectionSet selectionSet, Set<Condition> conditions) {
     }
 
-    private sealed interface Condition permits Literal, Atom {
+    sealed interface Condition permits Literal, Atom {
     }
 
     private record Literal(String variable, boolean value) implements Condition {

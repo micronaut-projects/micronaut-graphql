@@ -1,0 +1,90 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.client.it;
+
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonTypeName;
+import io.micronaut.graphql.client.annotation.GraphQLClient;
+import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.serde.annotation.Serdeable;
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+
+/**
+ * One operation for each kind of document that the processor adds {@code __typename} to.
+ */
+@GraphQLClient(value = "/", schema = "typename.graphqls")
+public interface TypenameClient {
+
+    @GraphQLOperation("{ node { id } }")
+    @Nullable Item missing();
+
+    @GraphQLOperation("{ thing { ... on Book { __typename id } ... on Film { id } } }")
+    @Nullable Item missingForOneType();
+
+    @GraphQLOperation("query ($named: Boolean!) { node { id __typename @include(if: $named) } }")
+    @Nullable Item underACondition(boolean named);
+
+    @GraphQLOperation("{ node { id } }")
+    @Nullable OpenItem subtypesNotKnown();
+
+    @GraphQLOperation("{ node { ...Fields } } fragment Fields on Node { id }")
+    @Nullable Item besideAFragment();
+
+    @GraphQLOperation("{ node { id } node { ... on Book { title } } }")
+    @Nullable Item selectedTwice();
+
+    @GraphQLOperation("{ things { ... on Book { id } ... on Film { id } } }")
+    List<Item> elements();
+
+    @GraphQLOperation("{ shelf { ...Fields } } fragment Fields on Shelf { item { id } }")
+    Shelf nestedInAFragment();
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+    @Serdeable
+    sealed interface Item {
+    }
+
+    @Serdeable
+    @JsonTypeName("Book")
+    record BookItem(String id, @Nullable String title) implements Item {
+    }
+
+    @Serdeable
+    @JsonTypeName("Film")
+    record FilmItem(String id) implements Item {
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+    @Serdeable
+    interface OpenItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("Book")
+    record OpenBook(String id) implements OpenItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("Film")
+    record OpenFilm(String id) implements OpenItem {
+    }
+
+    @Serdeable
+    record Shelf(@Nullable Item item) {
+    }
+}

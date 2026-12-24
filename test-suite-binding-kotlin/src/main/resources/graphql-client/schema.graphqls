@@ -1,0 +1,12 @@
+type Query {
+    node: Node
+}
+
+interface Node {
+    id: ID!
+}
+
+type Book implements Node {
+    id: ID!
+    related: [Node!]
+}

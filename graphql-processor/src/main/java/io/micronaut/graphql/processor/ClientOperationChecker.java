@@ -20,6 +20,7 @@ import graphql.language.FragmentDefinition;
 import graphql.language.ListType;
 import graphql.language.NonNullType;
 import graphql.language.OperationDefinition;
+import graphql.language.SourceLocation;
 import graphql.language.Type;
 import graphql.language.TypeName;
 import graphql.language.VariableDefinition;
@@ -37,6 +38,7 @@ import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
 import graphql.schema.idl.TypeInfo;
 import graphql.schema.idl.ScalarInfo;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.Element;
@@ -51,6 +53,7 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.annotation.Annotation;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -61,7 +64,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Checks a method of a GraphQL client against its operation: its parameters against the
@@ -100,6 +105,8 @@ final class ClientOperationChecker {
     // the type arguments with which each input type is being checked against each generic class
     // on the validation path, as the lengths of their descriptions, innermost last
     private final Map<String, Deque<Integer>> activeInputs = new HashMap<>();
+    // by package
+    private final Map<String, List<AnnotationValue<Annotation>>> serdeImportsOf = new HashMap<>();
     private final ClientSelectionChecker selectionChecker;
     private boolean failed;
 
@@ -130,7 +137,8 @@ final class ClientOperationChecker {
         if (failed || path == null) {
             return null;
         }
-        return new Result(variables.names(), variables.defaulted(), variables.headerParameters(), path, selectionChecker.isElements());
+        return new Result(variables.names(), variables.defaulted(), variables.headerParameters(), path, selectionChecker.isElements(),
+            selectionChecker.typenames());
     }
 
     private Variables checkVariables() {
@@ -544,6 +552,32 @@ final class ClientOperationChecker {
         return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(SERIALIZABLE);
     }
 
+    /**
+     * @return the mixins that a {@code @SerdeImport} in the package of the client or of the type gives the type
+     */
+    Stream<ClassElement> mixins(ClassElement type) {
+        return Stream.of(method.getOwningType().getPackageName(), type.getPackageName()).distinct()
+            .flatMap(name -> serdeImportsOf.computeIfAbsent(name, this::serdeImports).stream())
+            .filter(serdeImport -> serdeImport.stringValue().filter(type.getName()::equals).isPresent())
+            .flatMap(serdeImport -> serdeImport.stringValue("mixin").flatMap(this::classElement).stream());
+    }
+
+    private List<AnnotationValue<Annotation>> serdeImports(String packageName) {
+        return Stream.of(context.getClassElements(packageName, GraphQLClientVisitor.SERDE_IMPORT, GraphQLClientVisitor.SERDE_IMPORT_REPEATED))
+            .flatMap(type -> type.getAnnotationMetadata().getAnnotationValuesByName(GraphQLClientVisitor.SERDE_IMPORT).stream()).toList();
+    }
+
+    /**
+     * @return the classes in the package of a type
+     */
+    Stream<ClassElement> packageClasses(ClassElement type) {
+        return Stream.of(context.getClassElements(type.getPackageName(), "*"));
+    }
+
+    Optional<ClassElement> classElement(String name) {
+        return context.getClassElement(name).or(() -> context.getClassElement(name.replace('$', '.')));
+    }
+
     boolean isDeserializable(ClassElement type) {
         return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(DESERIALIZABLE);
     }
@@ -797,8 +831,10 @@ final class ClientOperationChecker {
      * @param headerParameters header names bound from parameters, or empty strings
      * @param path             the response keys of the value the method returns
      * @param elements         whether the method returns a publisher of list elements
+     * @param typenames        where each selection set begins that {@code __typename} is added to
      */
-    record Result(List<String> variables, List<String> defaulted, List<String> headerParameters, List<String> path, boolean elements) {
+    record Result(List<String> variables, List<String> defaulted, List<String> headerParameters, List<String> path, boolean elements,
+                  Set<SourceLocation> typenames) {
     }
 
     /**

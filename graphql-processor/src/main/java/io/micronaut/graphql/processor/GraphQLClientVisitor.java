@@ -58,10 +58,10 @@ import java.util.stream.Collectors;
 /**
  * Compiles the methods of {@code @GraphQLClient} interfaces: reads the document of each method,
  * validates it against the schema of the service, checks the parameters of the method against the
- * variables of the operation and its return type against the fields the operation selects, and
- * records what the client needs at runtime in the method's {@code @PreparedOperation}, so that
- * nothing is parsed when the application runs. Every mismatch fails the build, reported on the
- * method.
+ * variables of the operation and its return type against the fields the operation selects, adds
+ * {@code __typename} where the return type reads it, and records what the client needs at runtime
+ * in the method's {@code @PreparedOperation}, so that nothing is parsed when the application runs.
+ * Every mismatch fails the build, reported on the method.
  *
  * <p>The schema and the documents are in the directory of the GraphQL client files,
  * {@code src/main/resources/graphql-client}, or the directory that the
@@ -235,14 +235,19 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (result == null) {
             return;
         }
+        String sent = schema == null || result.typenames().isEmpty() ? document
+            : withTypenames(method, document, result.typenames(), schema, context);
+        if (sent == null) {
+            return;
+        }
         // a document of several operations names the one to run
         String sentName = operations.size() > 1 ? operation.getName() : null;
         List<String> allHeaders = mergeHeaders(classHeaders, collectHeaders(method));
-        String sha256 = sha256(document);
+        String sha256 = sha256(sent);
         boolean defer = hasIncrementalDirective(parsed, operation, List.of());
         boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, result.path());
         method.annotate(PREPARED_OPERATION, builder -> {
-            builder.member("document", document);
+            builder.member("document", sent);
             if (sentName != null) {
                 builder.member("operationName", sentName);
             }
@@ -260,6 +265,23 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             }
             builder.member("headerParameters", result.headerParameters().toArray(String[]::new));
         });
+    }
+
+    /**
+     * @return the document with {@code __typename} added, or null if another field has that key
+     */
+    private static @Nullable String withTypenames(MethodElement method, String document, Set<SourceLocation> selectionSets,
+                                                  GraphQLSchema schema, VisitorContext context) {
+        String text = TypenameInjector.inject(document, selectionSets);
+        List<ValidationError> errors = ParseAndValidate.validate(schema, ClientDocuments.parse(text), Locale.ENGLISH);
+        if (!errors.isEmpty()) {
+            context.fail(documentOf(method) + " gives the key __typename, by which the client tells the class of a value, to another field."
+                + " Choose another alias: " + errors.stream().map(GraphQLClientVisitor::message).collect(Collectors.joining("; ")), method);
+            return null;
+        }
+        // a server that accepts only known documents needs this text
+        context.info(describe(method) + " sends its document with __typename added:\n" + text, method);
+        return text;
     }
 
     /**
