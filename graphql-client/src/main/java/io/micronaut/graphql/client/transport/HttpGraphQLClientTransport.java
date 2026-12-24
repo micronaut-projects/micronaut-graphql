@@ -457,14 +457,15 @@ public final class HttpGraphQLClientTransport {
 
     private JsonNode read(String json, boolean incremental) {
         String what = incremental ? "A payload of the incremental GraphQL response" : "An event of the GraphQL subscription";
-        JsonNode response;
+        @Nullable JsonNode response;
         try {
             response = jsonMapper.readValue(json, RESPONSE);
         } catch (IOException | RuntimeException e) {
             // describes the payload, rather than quoting it as the error of the parser does
             throw new IllegalStateException(what + " is not JSON");
         }
-        if (incremental ? !GraphQLResponses.isIncrementalPayload(response) : !GraphQLResponses.isResponse(response)) {
+        if (response == null
+            || (incremental ? !GraphQLResponses.isIncrementalPayload(response) : !GraphQLResponses.isResponse(response))) {
             throw new IllegalStateException(what + " is not a GraphQL response: " + GraphQLResponses.REQUIREMENTS);
         }
         return response;
@@ -478,19 +479,6 @@ public final class HttpGraphQLClientTransport {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException | RuntimeException e) {
             return null;
-        }
-    }
-
-    /**
-     * @param jsonMapper a mapper
-     * @param response   a response
-     * @return the response as a map
-     */
-    public static Map<String, Object> toMap(JsonMapper jsonMapper, JsonNode response) {
-        try {
-            return jsonMapper.readValueFromTree(response, Argument.mapOf(String.class, Object.class));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
     }
 }

@@ -37,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 @Internal
 @ClientWebSocket(subprotocol = WebSocketGraphQLClientTransport.PROTOCOL)
 @Requires(classes = WebSocketClient.class)
+@SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock
 public abstract class GraphQLWsClientEndpoint implements AutoCloseable {
 
     /**

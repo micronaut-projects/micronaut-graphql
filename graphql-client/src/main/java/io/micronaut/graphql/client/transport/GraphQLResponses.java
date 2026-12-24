@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * What the transports know of GraphQL responses, including incremental delivery ({@code @defer} / {@code @stream}).
@@ -212,7 +213,7 @@ public final class GraphQLResponses {
 
     private static Map<String, Object> toMap(JsonMapper jsonMapper, JsonNode node) {
         try {
-            return jsonMapper.readValueFromTree(node, MAP);
+            return Objects.requireNonNull(jsonMapper.readValueFromTree(node, MAP));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
