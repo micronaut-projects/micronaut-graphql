@@ -18,9 +18,12 @@ package io.micronaut.graphql.client.it
 import io.micronaut.context.ApplicationContext
 import io.micronaut.http.client.exceptions.ReadTimeoutException
 import io.micronaut.runtime.server.EmbeddedServer
+import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+
+import java.time.Duration
 
 class GraphQLClientBindingSpec extends Specification {
 
@@ -62,6 +65,19 @@ class GraphQLClientBindingSpec extends Specification {
 
         then:
         thrown(ReadTimeoutException)
+    }
+
+    void "a filter bound to one method keeps the subscriptions of a client on one connection"() {
+        given:
+        SharedSocketClient client = context.getBean(SharedSocketClient)
+        CannedWebSocket service = server.applicationContext.getBean(CannedWebSocket)
+        service.resetTracking(0)
+
+        when:
+        Flux.zip(client.plain("multiplex-a"), client.bound("multiplex-b")).blockFirst(Duration.ofSeconds(10))
+
+        then:
+        service.connections == 1
     }
 
     void "the HTTP client's own advice does not run, so the registry is asked once for the client of a method"() {
