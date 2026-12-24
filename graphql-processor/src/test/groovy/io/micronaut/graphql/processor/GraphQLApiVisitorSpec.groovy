@@ -162,11 +162,10 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 title: String''' + declared + '''
                 limit: Int = 10
                 genre: Genre = SCIENCE_FICTION
-                since: Date = "2020-01-31"
+                since: ''' + date + ''' = "2020-01-31"
             }
             enum Genre { FICTION SCIENCE_FICTION }
-            scalar Date
-            ''')
+            scalar ''' + date)
 
         when:
         Exception failure = null
@@ -204,10 +203,11 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         }
 
         where:
-        description        | declared      | message
-        "the same default" | ' = "Dune"'   | null
-        "another default"  | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
-        "no default"       | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
+        description        | date        | declared      | message
+        "the same default" | 'Date'      | ' = "Dune"'   | null
+        "a renamed scalar" | 'LocalDate' | ' = "Dune"'   | null
+        "another default"  | 'Date'      | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
+        "no default"       | 'Date'      | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
     }
 
     void "the property each field is read from is indexed for each class of its type, but for a field a resolver resolves"() {

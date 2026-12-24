@@ -129,6 +129,15 @@ final class BindableDefaults {
                     if (javaType.isEnum()) {
                         yield enumValue(stripped, javaType);
                     }
+                    // a built-in scalar that the build renames, such as LocalDate for Date
+                    Function<String, TemporalAccessor> parser = temporalOfRenamed(javaType);
+                    if (parser != null) {
+                        yield temporal(stripped, parser);
+                    }
+                    if (javaType.getName().equals("java.util.UUID")) {
+                        // a UUID that the build maps to a scalar of its own rather than ID
+                        yield id(raw, stripped, javaType);
+                    }
                     throw new IllegalArgumentException("the type " + named.getName() + " has no default value from @Bindable,"
                             + " which gives one to an input field of type String, ID, Int, Float, Boolean, an enum, or a date, time"
                             + " or number scalar of Micronaut GraphQL");
@@ -270,6 +279,17 @@ final class BindableDefaults {
     private static Value<?> temporal(String value, Function<String, TemporalAccessor> parser) {
         parser.apply(value);
         return new StringValue(value);
+    }
+
+    private static @Nullable Function<String, TemporalAccessor> temporalOfRenamed(ClassElement javaType) {
+        return switch (javaType.getName()) {
+            case "java.time.LocalDate" -> LocalDate::parse;
+            case "java.time.LocalTime" -> LocalTime::parse;
+            case "java.time.OffsetTime" -> OffsetTime::parse;
+            case "java.time.LocalDateTime" -> LocalDateTime::parse;
+            case "java.time.OffsetDateTime", "java.time.ZonedDateTime", "java.time.Instant" -> dateTime(javaType);
+            default -> null;
+        };
     }
 
     private static Value<?> enumValue(String value, ClassElement javaType) {

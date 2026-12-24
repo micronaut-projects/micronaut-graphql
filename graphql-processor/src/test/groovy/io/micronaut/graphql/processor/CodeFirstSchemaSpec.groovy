@@ -435,6 +435,44 @@ enum Genre {
         AstPrinter.printAst(filter.fieldDefinitions.find { it.name == "limit" }.type) == 'Int!'
     }
 
+    void "@Bindable(defaultValue) works on a temporal input field whose built-in scalar the build renames"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.time.LocalDate=LocalDate"
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(generate(BINDABLE_DEFAULTS))
+
+        then:
+        inputField(registry, "SearchInput", "since") == 'since: LocalDate = "2020-01-31"'
+    }
+
+    void "@Bindable(defaultValue) works on a UUID input field that the build maps to a UUID scalar"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.util.UUID=UUID"
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.UUID;
+
+            @Introspected
+            record Search(@Bindable(defaultValue = "00000000-0000-0000-0000-000000000001") UUID owner) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            '''))
+
+        then:
+        inputField(registry, "SearchInput", "owner") == 'owner: UUID = "00000000-0000-0000-0000-000000000001"'
+    }
+
     void "a default value of @Bindable that is not valid for the type of the input field fails the build: #description"() {
         when:
         generate('''
