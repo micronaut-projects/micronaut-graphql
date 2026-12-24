@@ -1,4 +1,5 @@
 # tag::clazz[]
+from java.lang import String
 from java.util.concurrent import CopyOnWriteArrayList
 from micronaut.graphql.client import GraphQLClientAttributes
 from micronaut.http import MutableHttpRequest
@@ -16,7 +17,7 @@ class OperationFilter:
 
     @RequestFilter
     def record(self, request: MutableHttpRequest) -> None:
-        kind = request.getAttribute(GraphQLClientAttributes.OPERATION_TYPE, str).orElseThrow()
-        name = request.getAttribute(GraphQLClientAttributes.OPERATION_NAME, str).orElse("anonymous")
+        kind = request.getAttribute(GraphQLClientAttributes.OPERATION_TYPE, String).orElseThrow()
+        name = request.getAttribute(GraphQLClientAttributes.OPERATION_NAME, String).orElse("anonymous")
         self.operations.add(f"{kind} {name}")
 # end::clazz[]
