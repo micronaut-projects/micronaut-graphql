@@ -27,10 +27,18 @@ class TokenInterceptorTest @Inject() (server: EmbeddedServer, interceptor: Token
     assertTrue(operation(server, "token-root", "{ me accounts }").contains("\"accounts\":42"))
 
   @Test
-  def aConnectionWithAnUnknownTokenIsRejected(): Unit =
+  def aConnectionWithAnUnknownTokenIsRejected(): Unit = assertRejected(java.util.Map.of("token", "nope"))
+
+  @Test
+  def aConnectionWithATokenThatIsNoStringIsRejected(): Unit = assertRejected(java.util.Map.of("token", 42))
+
+  @Test
+  def aConnectionWithoutATokenIsRejected(): Unit = assertRejected(java.util.Map.of())
+
+  private def assertRejected(payload: java.util.Map[String, Object]): Unit =
     val context = GraphQLContext.newContext().build()
     // the session is null: the interceptor keeps nothing in it
-    val ack = Mono.from(interceptor.onConnectionInit(java.util.Map.of("token", "nope"), null, context))
+    val ack = Mono.from(interceptor.onConnectionInit(payload, null, context))
     assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(classOf[HttpStatusException], () => ack.block()).getStatus)
     assertFalse(context.hasKey(PRINCIPAL_CONTEXT_KEY))
 

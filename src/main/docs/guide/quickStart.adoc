@@ -53,13 +53,15 @@ snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-f
 
 [.multi-language-text.lang-scala]
 --
-NOTE: The processor does not accept a Scala `enum` as an argument or an input field yet, because its class is abstract. That is why the Scala versions of `BookInput` and of the `books` method have no `genre`. Leave `(genre: SCIENCE_FICTION)` out of the query below, which then returns all three books. A Scala `enum` works in the types that resolvers return, as in `Book`.
+NOTE: The processor does not accept a Scala `enum` as an argument or an input field yet, because its class is abstract. That is why the Scala versions of `BookInput` and of the `books` method have no `genre`. A Scala `enum` works in the types that resolvers return, as in `Book`.
 --
 
 NOTE: Prefer wiring a `graphql.GraphQL` bean directly with GraphQL Java instead of using annotations? See <<graphql-bean, Configuring the GraphQL Bean>>.
 
 Start your application (`./gradlew run`), open http://localhost:8080/graphiql[http://localhost:8080/graphiql], and execute a query:
 
+[.multi-language-text.lang-java.lang-groovy.lang-kotlin.lang-python.lang-typescript]
+--
 [source,graphql]
 ----
 query {
@@ -92,3 +94,45 @@ Returns:
   }
 }
 ----
+--
+
+[.multi-language-text.lang-scala]
+--
+[source,graphql]
+----
+query {
+  books {
+    id
+    title
+    summary
+  }
+}
+----
+
+Returns:
+
+[source,json]
+----
+{
+  "data": {
+    "books": [
+      {
+        "id": "1",
+        "title": "Excession",
+        "summary": "Excession (120000 sold)"
+      },
+      {
+        "id": "2",
+        "title": "Wolf Hall",
+        "summary": "Wolf Hall (900000 sold)"
+      },
+      {
+        "id": "3",
+        "title": "Ancillary Justice",
+        "summary": "Ancillary Justice (300000 sold)"
+      }
+    ]
+  }
+}
+----
+--
