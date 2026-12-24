@@ -18,6 +18,9 @@ package io.micronaut.graphql
 import graphql.ErrorType
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.execution.DataFetcherExceptionHandler
+import graphql.execution.DataFetcherExceptionHandlerParameters
+import graphql.execution.DataFetcherExceptionHandlerResult
 import graphql.schema.DataFetcher
 import graphql.schema.TypeResolver
 import graphql.schema.idl.RuntimeWiring
@@ -30,6 +33,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.annotation.GraphQLError
 import jakarta.inject.Singleton
+import org.reactivestreams.FlowAdapters
 import org.reactivestreams.Publisher
 import org.reactivestreams.Subscriber
 import org.reactivestreams.Subscription
@@ -63,6 +67,7 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
         "handled"   | "Handled"
         "thrown"    | "Handled"
         "deferred"  | "Handled"
+        "flow"      | "Handled"
         "assertion" | "Internal server error"
     }
 
@@ -87,6 +92,15 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
         then:
         signals.size() == 1
         signals[0].throwable.message == "No type"
+    }
+
+    void "the exception handler of the application gets the failure of a future source as it is"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("subscription { failed }").build()).toCompletableFuture().join()
+
+        then:
+        result.errors*.message == ["IllegalStateException"]
     }
 
     private List<Signal<ExecutionResult>> signals(String field) {
@@ -125,7 +139,8 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                 interface Named { name: String }
                 type Thing implements Named { name: String }
                 type Subscription {
-                    handled: Int, thrown: Int, deferred: Int, assertion: Int, fatal: Int, fatalThrow: Int, unresolved: Named
+                    handled: Int, thrown: Int, deferred: Int, assertion: Int, fatal: Int, fatalThrow: Int, unresolved: Named,
+                    flow: Int, failed: Int
                 }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -137,12 +152,27 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                             .dataFetcher("deferred", {
                                 CompletableFuture.completedFuture(Flux.error(new IllegalStateException()))
                             } as DataFetcher)
+                            .dataFetcher("flow", {
+                                FlowAdapters.toFlowPublisher(Flux.error(new IllegalStateException()))
+                            } as DataFetcher)
+                            .dataFetcher("failed", {
+                                CompletableFuture.failedFuture(new IllegalStateException())
+                            } as DataFetcher)
                             .dataFetcher("assertion", { Flux.error(new AssertionError()) } as DataFetcher)
                             .dataFetcher("fatal", { Flux.error(new OutOfMemoryError()) } as DataFetcher)
                             .dataFetcher("fatalThrow", { throwing(new OutOfMemoryError()) } as DataFetcher)
                             .dataFetcher("unresolved", { Flux.just([name: "x"]) } as DataFetcher))
                     .build()
-            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring))
+                    .defaultDataFetcherExceptionHandler({ DataFetcherExceptionHandlerParameters parameters ->
+                        CompletableFuture.completedFuture(DataFetcherExceptionHandlerResult.newResult()
+                                .error(graphql.GraphQLError.newError()
+                                        .message(parameters.exception.class.simpleName)
+                                        .errorType(ErrorType.DataFetchingException)
+                                        .build())
+                                .build())
+                    } as DataFetcherExceptionHandler)
+                    .build()
         }
     }
 

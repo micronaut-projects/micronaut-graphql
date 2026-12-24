@@ -15,22 +15,10 @@
  */
 package io.micronaut.graphql.ws
 
-import graphql.ErrorType
-import graphql.GraphQL
-import graphql.schema.DataFetcher
-import graphql.schema.DataFetchingEnvironment
-import graphql.schema.idl.RuntimeWiring
-import graphql.schema.idl.SchemaGenerator
-import graphql.schema.idl.SchemaParser
-import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
-import io.micronaut.context.annotation.Bean
-import io.micronaut.context.annotation.Factory
-import io.micronaut.context.annotation.Requires
-import io.micronaut.graphql.annotation.GraphQLError
+import io.micronaut.graphql.SourceErrorsFixture
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.websocket.WebSocketClient
-import jakarta.inject.Singleton
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -40,8 +28,9 @@ class GraphQLWsSourceErrorsSpec extends Specification {
     @AutoCleanup
     EmbeddedServer embeddedServer = ApplicationContext.run(EmbeddedServer, [
             "spec.name": "GraphQLWsSourceErrorsSpec",
+            "spec.source-errors": true,
             "graphql.graphql-ws.enabled": true,
-            "graphql.execution.errors.show-messages-for": [ShownException.name]])
+            "graphql.execution.errors.show-messages-for": [SourceErrorsFixture.ShownException.name]])
 
     void "the #field failure of a source ends the operation with the error of the field"() {
         given:
@@ -94,57 +83,5 @@ class GraphQLWsSourceErrorsSpec extends Specification {
 
         cleanup:
         client.close()
-    }
-
-    @Factory
-    @Requires(property = "spec.name", value = "GraphQLWsSourceErrorsSpec")
-    static class SchemaFactory {
-
-        @Bean
-        @Singleton
-        GraphQL graphQL() {
-            def registry = new SchemaParser().parse("""
-                type Query { hello: String }
-                type Subscription { handled: Int, shown: Int, masked: Int, silent: Int }
-            """)
-            def wiring = RuntimeWiring.newRuntimeWiring()
-                    .type(TypeRuntimeWiring.newTypeWiring("Subscription")
-                            .dataFetcher("handled", { Flux.just(1).concatWith(Flux.error(new HandledException())) } as DataFetcher)
-                            .dataFetcher("shown", { Flux.error(new ShownException()) } as DataFetcher)
-                            .dataFetcher("masked", { Flux.error(new IllegalStateException("internal detail")) } as DataFetcher)
-                            .dataFetcher("silent", { Flux.error(new SilencedException()) } as DataFetcher))
-                    .build()
-            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
-        }
-    }
-
-    @Singleton
-    @Requires(property = "spec.name", value = "GraphQLWsSourceErrorsSpec")
-    static class Errors {
-
-        @GraphQLError
-        graphql.GraphQLError handled(HandledException exception, DataFetchingEnvironment environment) {
-            return graphql.GraphQLError.newError()
-                    .message("Handled " + environment.field.name)
-                    .errorType(ErrorType.DataFetchingException)
-                    .build()
-        }
-
-        @GraphQLError
-        List<graphql.GraphQLError> silenced(SilencedException exception) {
-            return []
-        }
-    }
-
-    static class SilencedException extends RuntimeException {
-    }
-
-    static class HandledException extends RuntimeException {
-    }
-
-    static class ShownException extends RuntimeException {
-        ShownException() {
-            super("Shown to the client")
-        }
     }
 }

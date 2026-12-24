@@ -35,12 +35,15 @@ import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.FlowAdapters;
 import org.reactivestreams.Publisher;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 
 /**
  * Refuses to execute an operation whose type the request does not allow, such as a mutation
@@ -163,7 +166,19 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @SuppressWarnings("unchecked")
     private static @Nullable Object recordingFailure(@Nullable Object source, GraphQLContext context) {
         if (source instanceof CompletionStage<?> stage) {
-            return stage.thenApply(value -> recordingFailure(value, context));
+            // not thenApply, which would give the exception handler a CompletionException
+            CompletableFuture<@Nullable Object> recorded = new CompletableFuture<>();
+            stage.whenComplete((value, failure) -> {
+                if (failure != null) {
+                    recorded.completeExceptionally(failure);
+                } else {
+                    recorded.complete(recordingFailure(value, context));
+                }
+            });
+            return recorded;
+        }
+        if (source instanceof Flow.Publisher<?> publisher) {
+            return recordingFailure(FlowAdapters.toPublisher(publisher), context);
         }
         if (source instanceof DataFetcherResult<?> result) {
             return ((DataFetcherResult<Object>) result).transform(builder -> builder.data(recordingFailure(result.getData(), context)));
