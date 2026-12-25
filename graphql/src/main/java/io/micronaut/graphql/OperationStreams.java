@@ -34,6 +34,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
+import reactor.core.publisher.SynchronousSink;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -345,18 +346,7 @@ final class OperationStreams {
             // of a subscriber that took longer than what was left for it, would be a second last payload
             return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)),
                             payload -> payload.hasNext() ? Mono.delay(untilDeadline(deadlineNanos)) : Mono.never())
-                    // a payload that arrives once the deadline has passed, before the timer fires,
-                    // is not delivered either, and its fragments are reported as timed out
-                    .handle((payload, sink) -> {
-                        if (System.nanoTime() - deadlineNanos >= 0) {
-                            sink.error(new TimeoutException());
-                        } else {
-                            if (fragments != null) {
-                                fragments.delivered(payload);
-                            }
-                            sink.next(payload);
-                        }
-                    });
+                    .handle((payload, sink) -> deliverInTime(payload, sink, deadlineNanos, fragments));
         });
         return payloads.onErrorResume(TimeoutException.class, t -> {
             // the deferred fragments in progress are stopped, as the rest of the request would be
@@ -365,6 +355,22 @@ final class OperationStreams {
             threads.interrupt();
             return Mono.just(mapErrors.apply(timedOut(fragments, threads)));
         });
+    }
+
+    /**
+     * Delivers a payload, unless it arrives once the deadline has passed, before the timer fires: its
+     * fragments are then reported as timed out.
+     */
+    private static void deliverInTime(DelayedIncrementalPartialResult payload, SynchronousSink<DelayedIncrementalPartialResult> sink,
+                                      long deadlineNanos, @Nullable DeferredFragments fragments) {
+        if (System.nanoTime() - deadlineNanos >= 0) {
+            sink.error(new TimeoutException());
+            return;
+        }
+        if (fragments != null) {
+            fragments.delivered(payload);
+        }
+        sink.next(payload);
     }
 
     private static DelayedIncrementalPartialResult timedOut(@Nullable DeferredFragments fragments, OwnThreads threads) {
@@ -480,13 +486,15 @@ final class OperationStreams {
                             }
                         })
                         .takeUntilOther(signal.asMono())
-                        .doOnNext(element -> {
-                            if (isLast.test(element)) {
-                                lastDelivered = element;
-                            }
-                        })
+                        .doOnNext(element -> deliver(element, isLast))
                         .concatWith(Mono.defer(() -> terminated.get() || lastDelivered != null ? Mono.empty() : Mono.just(last.get())));
             });
+        }
+
+        private void deliver(T element, Predicate<T> isLast) {
+            if (isLast.test(element)) {
+                lastDelivered = element;
+            }
         }
     }
 }
