@@ -1,0 +1,24 @@
+extend type Query {
+    events(first: Int!): EventConnection!
+}
+
+type EventConnection {
+    edges: [EventEdge!]!
+    pageInfo: PageInfo!
+}
+
+type EventEdge {
+    node: Event!
+    cursor: String!
+}
+
+type Event {
+    name: String!
+}
+
+type PageInfo {
+    hasNextPage: Boolean!
+    hasPreviousPage: Boolean!
+    startCursor: String
+    endCursor: String
+}

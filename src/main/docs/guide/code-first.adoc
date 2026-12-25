@@ -157,7 +157,7 @@ These settings are read when the application runs. A schema file names the new s
 -Amicronaut.graphql.schema.scalars=java.time.LocalDate=LocalDate,java.time.OffsetDateTime=OffsetDateTime,java.time.ZonedDateTime=OffsetDateTime,java.time.Instant=OffsetDateTime
 ----
 
-Without the option, the application does not start, and the error names both settings.
+Without the option, the schema cannot be built (see <<schema-errors, When the schema is built>>), and the error names both settings.
 
 Libraries that ship `GraphQLScalarProvider` beans can also declare their compile-time scalar mappings in two ways so code-first schema generation discovers them automatically:
 
@@ -168,7 +168,9 @@ Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars`
 
 For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
 
-To send a date, time or number in a format of your own, map it to a `String` with `@GraphQLScalar("String")` and annotate it with Micronaut's `@Format`, as in `@GraphQLScalar("String") @Format("dd/MM/yyyy") LocalDate birthday`. A field whose resolver method or property has `@Format` is formatted with the pattern, and an argument or input field is parsed from it: a date or time by the conversion service, a number by a `java.text.DecimalFormat` of the pattern. A number has at most 1000 digits and an exponent within `[-1000, 1000]`, as a `BigDecimal` does; the field has an error otherwise. The format of a list applies to each element. The default locale is used unless `@GraphQLFormatLocale` on the same element gives a BCP 47 language tag, as in `+@Format("#,##0.00") @GraphQLFormatLocale("de-DE") BigDecimal price+`, which gives `1.234,50`. A GraalVM native image has the data of its default locale only, and formats and parses in another one as if it had no locale of its own, `1,234.50` here, unless the image is built with it, as in `-H:IncludeLocales=de`. A value that does not match the format is the client's error: the field fails with a `BAD_REQUEST` error that names the argument, or the input field or list element within it, as an error of a value that cannot be converted does, with the message of the parse error, such as `Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0`. Its `argument` extension holds the name.
+A `BigDecimal` keeps its digits when it is written in the document, or sent as a JSON string in the variables. A JSON number with a fraction or an exponent does not: the JSON mapper reads the variables without their types, and such a number as a `double`, so that `98765432109876543.21` becomes `9.876543210987654E16`. Send a value that needs more than about 15 digits as a string, such as `"98765432109876543.21"`. With Jackson Databind, instead of the default Micronaut Serialization, `jackson.deserialization-features.use-big-decimal-for-floats` set to `true` reads every such number as a `BigDecimal`.
+
+To send a date, time or number in a format of your own, map it to a `String` with `@GraphQLScalar("String")` and annotate it with Micronaut's `@Format`, as in `@GraphQLScalar("String") @Format("dd/MM/yyyy") LocalDate birthday`. A field whose resolver method or property has `@Format` is formatted with the pattern, and an argument or input field is parsed from it: a date or time by the conversion service, a number by a `java.text.DecimalFormat` of the pattern. A number has at most 1000 digits and an exponent within `[-1000, 1000]`, as a `BigDecimal` does; the field has an error otherwise. The format of a list applies to each element, and that of an `Optional` or an `InputValue` to its value. The default locale is used unless `@GraphQLFormatLocale` on the same element gives a BCP 47 language tag, as in `+@GraphQLScalar("String") @Format("#,##0.00") @GraphQLFormatLocale("de-DE") BigDecimal price+`, which gives `1.234,50`. A GraalVM native image has the data of its default locale only, and formats and parses in another one as if it had no locale of its own, `1,234.50` here, unless the image is built with it, as in `-H:IncludeLocales=de`. A value that does not match the format is the client's error: the field fails with a `BAD_REQUEST` error that names the argument, or the input field or list element within it, as an error of a value that cannot be converted does, with the message of the parse error, such as `Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0`. Its `argument` extension holds the name.
 
 [[code-first-nullability]]
 Values are nullable unless primitive or annotated non-null (`@NonNull`, `@NotNull`, or `@Nonnull` from any package, including Kotlin compiler nullability annotations). Place type-use non-null annotations inside type arguments to mark list elements non-null, e.g. `List<@NonNull Book>`. Under KSP, a Kotlin type argument is non-null as Kotlin declares it: `List<Book>` gives `[Book!]!` and `List<Book?>` gives `[Book]!`.
@@ -220,7 +222,7 @@ input BookSearchInput {
 }
 ----
 
-The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list, an input object or a custom scalar of another Java type. A date, a time or a `UUID` keeps its default when the build maps it to another scalar, renamed or custom: the default is written as ISO-8601 or UUID text, so that scalar must read such text. The build cannot check this, and the application does not start with a scalar that cannot. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive and a Kotlin type that is not nullable, which take the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
+The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list, an input object or a custom scalar of another Java type. A date, a time or a `UUID` keeps its default when the build maps it to another scalar, renamed or custom: the default is written as ISO-8601 or UUID text, so that scalar must read such text. The build cannot check this, and the schema cannot be built with a scalar that cannot. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive and a Kotlin type that is not nullable, which take the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
 
 Without `@GraphQLDescription`, the documentation comment of the element describes it:
 
@@ -299,6 +301,16 @@ type Product @key(fields: "id") {
   id: ID!
   name: String!
 }
+----
+
+The schema cannot be built when it applies a directive that has no `SchemaDirectiveWiring`. List a directive that only describes the schema, such as `@key` here, as inert (see <<annotated-resolvers, Annotated Resolvers>>):
+
+[configuration]
+----
+graphql:
+  schema:
+    inert-directives:
+      - key
 ----
 
 A `@GraphQLApi` class is not a type of the schema, so `@GraphQLDirective`, `@GraphQLDescription`, `@GraphQLScalar` and `@GraphQLName` on it have no effect, which the processor warns of: put the first three on its methods, and name their fields in `@Query`, `@Mutation`, `@Subscription` or `@Field`.
