@@ -20,6 +20,7 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.BeanDefinition;
 
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -101,6 +102,18 @@ public final class CompiledSchema {
      */
     public boolean isStale() {
         return !SchemaFilesCheck.problems(classLoader, modules).isEmpty();
+    }
+
+    /**
+     * @param file an SDL file that changed while the application runs
+     * @return whether the file was deleted since a module was compiled with it. {@link #isStale()}
+     * does not find that of the only file of a module, as an application may be packaged without its
+     * SDL files
+     */
+    public boolean isDeleted(Path file) {
+        return modules.stream()
+                .flatMap(module -> module.files().stream())
+                .anyMatch(compiled -> file.endsWith(compiled.path()) && classLoader.getResource(compiled.path()) == null);
     }
 
     /**

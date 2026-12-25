@@ -181,6 +181,80 @@ class GraphQLReloadTest {
         }
         """;
 
+    /**
+     * Defines the schema as a bean of its own, with a subscription that goes on until it is cancelled.
+     */
+    private static final String TICKS_FACTORY = """
+        package example;
+
+        import graphql.GraphQL;
+        import graphql.schema.GraphQLSchema;
+        import graphql.schema.idl.RuntimeWiring;
+        import graphql.schema.idl.SchemaGenerator;
+        import graphql.schema.idl.SchemaParser;
+        import io.micronaut.context.annotation.Factory;
+        import io.micronaut.core.io.ResourceResolver;
+        import jakarta.inject.Singleton;
+        import reactor.core.publisher.Flux;
+
+        import java.io.IOException;
+        import java.io.InputStreamReader;
+        import java.io.Reader;
+        import java.nio.charset.StandardCharsets;
+        import java.time.Duration;
+
+        @Factory
+        public class GraphQLFactory {
+            @Singleton
+            public GraphQLSchema schema(ResourceResolver resourceResolver) throws IOException {
+                try (Reader schema = new InputStreamReader(resourceResolver.getResourceAsStream("classpath:graphql/schema.graphqls").orElseThrow(), StandardCharsets.UTF_8)) {
+                    RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
+                        .type("Query", type -> type.defaultDataFetcher(environment -> environment.getField().getName()))
+                        .type("Subscription", type -> type.dataFetcher("ticks", environment ->
+                            Flux.interval(Duration.ofMillis(50)).map(tick -> java.util.Map.of("ticks", tick))))
+                        .build();
+                    return new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(schema), wiring);
+                }
+            }
+
+            @Singleton
+            public GraphQL graphQL(GraphQLSchema schema) {
+                return GraphQL.newGraphQL(schema).build();
+            }
+        }
+        """;
+
+    /**
+     * Uses the schema of each operation, which it looks up.
+     */
+    private static final String SCHEMA_INTERCEPTOR = """
+        package example;
+
+        import graphql.ExecutionResult;
+        import graphql.schema.GraphQLSchema;
+        import io.micronaut.context.BeanProvider;
+        import io.micronaut.graphql.GraphQLInterceptor;
+        import io.micronaut.graphql.GraphQLRequest;
+        import jakarta.inject.Singleton;
+
+        import java.util.concurrent.CompletionStage;
+
+        @Singleton
+        public class SchemaInterceptor implements GraphQLInterceptor {
+            private final BeanProvider<GraphQLSchema> schema;
+
+            public SchemaInterceptor(BeanProvider<GraphQLSchema> schema) {
+                this.schema = schema;
+            }
+
+            @Override
+            public CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+                String fields = String.valueOf(schema.get().getQueryType().getFieldDefinitions().size());
+                return chain.proceed(request).thenApply(result -> result.transform(builder -> builder.addExtension("fields", fields)));
+            }
+        }
+        """;
+
     private static final String BOOK = """
         package example;
 
@@ -454,6 +528,7 @@ class GraphQLReloadTest {
 
     @Test
     void theFirstSchemaFileOfACodeFirstModuleIsCompiledIntoTheApplication() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.property("micronaut.server.port", "-1");
             harness.source("example.Book", BOOK);
@@ -476,6 +551,18 @@ class GraphQLReloadTest {
             harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
             assertEquals("{\"data\":{\"book\":{\"title\":\"two\"}}}", query(harness, "{ book { title } }"));
             assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+
+            // and loses it: the schema is derived from the classes again
+            generation = harness.generation();
+            Path schema = project.resolve("src/main/resources").resolve(SCHEMA_FILE);
+            Files.delete(schema);
+            harness.runtime().changed(Set.of(), Set.of(schema));
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"two\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
+        } finally {
+            detachAppender(appender);
         }
     }
 
@@ -608,6 +695,77 @@ class GraphQLReloadTest {
             harness.reload();
             assertEquals(generation + 1, harness.generation());
             assertTrue(post(harness, "/gql", "{ book { title } }").body().contains("The document is longer than the maximum of 5 characters"));
+        }
+    }
+
+    @Test
+    void aRunningSubscriptionGoesOnWhenAnInterceptorLooksTheChangedSchemaUp() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1").property("graphql.graphql-ws.enabled", "true");
+            harness.resource(SCHEMA_FILE, "type Query { hello: String } type Subscription { ticks: Int }");
+            harness.source("example.GraphQLFactory", TICKS_FACTORY);
+            harness.source("example.SchemaInterceptor", SCHEMA_INTERCEPTOR);
+            harness.start();
+            assertTrue(query(harness, "{ hello }").contains("\"fields\":\"1\""));
+            GraphQLWs ws = GraphQLWs.connect(client, uri(harness, "/graphql-ws"));
+            assertTrue(ws.subscribe("1", "subscription { ticks }").contains("\"ticks\""));
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, "type Query { hello: String added: String } type Subscription { ticks: Int }");
+            harness.reload();
+            assertEquals(generation, harness.generation());
+            // the interceptor looks up the schema that was created again
+            assertTrue(query(harness, "{ added }").contains("\"fields\":\"2\""));
+            ws.messages.clear();
+            for (int i = 0; i < 5; i++) {
+                String message = ws.next();
+                assertTrue(message.contains("\"next\"") && message.contains("\"ticks\""), message);
+            }
+            ws.close();
+        }
+    }
+
+    @Test
+    void aSchemaFileTheApplicationParsesThatIsNotValidFailsTheRequestsUntilItIsRepaired() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("graphql.schema.locations", "classpath:" + SCHEMA_FILE);
+            startBooks(harness);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES.replace("Int", "Missing"));
+            harness.reload();
+            for (int i = 0; i < 2; i++) {
+                assertEquals(500, post(harness, "/graphql", "{ book { title } }").statusCode());
+            }
+
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES);
+            harness.reload();
+            assertEquals(generation, harness.generation());
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+        }
+    }
+
+    @Test
+    void theDeveloperIsToldToCompileTheModuleWhenItsOnlySchemaFileIsDeleted() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            // as when the build tool compiles the module: see theDeveloperIsToldToCompileTheModuleWhenTheDevelopmentRuntimeDoesNot
+            Path compiled = Files.createDirectories(project.resolve("compiled/src/main/resources/graphql"));
+            Files.writeString(compiled.resolve("schema.graphqls"), BOOK_SCHEMA);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=" + compiled);
+            startBooks(harness);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            int generation = harness.generation();
+            Path schema = project.resolve("src/main/resources").resolve(SCHEMA_FILE);
+            Files.delete(schema);
+            harness.runtime().changed(Set.of(), Set.of(schema));
+            await("The reloader warns that the module must be compiled", () -> warned(appender, "Compile the module with the build tool"));
+            assertEquals(generation, harness.generation());
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+        } finally {
+            detachAppender(appender);
         }
     }
 
@@ -747,6 +905,16 @@ class GraphQLReloadTest {
             assertTrue(next.contains("\"next\""), next);
             String complete = next();
             assertTrue(complete.contains("\"complete\""), complete);
+            return next;
+        }
+
+        /**
+         * Starts a subscription and returns its first {@code next} message.
+         */
+        String subscribe(String id, String subscription) throws Exception {
+            send("{\"id\":\"" + id + "\",\"type\":\"subscribe\",\"payload\":{\"query\":\"" + subscription + "\"}}");
+            String next = next();
+            assertTrue(next.contains("\"next\""), next);
             return next;
         }
 

@@ -50,6 +50,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -132,8 +133,10 @@ class GraphQLClientReloadTest {
         service.createContext("/graphql", exchange -> {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             String title = request.contains("title: subtitle") ? "changed" : "first";
-            byte[] response = ("{\"data\":{\"book\":{\"title\":\"" + title + "\"}}}").getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            String result = "{\"data\":{\"book\":{\"title\":\"" + title + "\"}}}";
+            boolean subscription = request.contains("subscription");
+            byte[] response = (subscription ? "event: next\ndata: " + result + "\n\nevent: complete\n\n" : result).getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", subscription ? "text/event-stream" : "application/json");
             exchange.sendResponseHeaders(200, response.length);
             try (var body = exchange.getResponseBody()) {
                 body.write(response);
@@ -395,6 +398,30 @@ class GraphQLClientReloadTest {
             assertEquals("first!", title(harness));
         } finally {
             detachAppender(appender);
+        }
+    }
+
+    @Test
+    void theConfigurationOfAClientThatWasUsedRestartsTheApplication() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1");
+            harness.resource(SCHEMA_FILE, SCHEMA + " type Subscription { book: Book }");
+            harness.resource(DOCUMENT_FILE, "subscription " + DOCUMENT);
+            harness.source("example.Book", BOOK);
+            harness.source("example.BookClient", CLIENT.formatted(serviceUrl(), "schema.graphqls")
+                .replace("schema =", "subscriptionTransport = GraphQLClient.SubscriptionTransport.SSE, schema =")
+                .replace("Book book()", "org.reactivestreams.Publisher<Book> book()"));
+            harness.source("example.Caller", CALLER.replace("client.book()", "reactor.core.publisher.Flux.from(client.book()).blockFirst()"));
+            harness.start();
+            assertEquals("first", title(harness));
+
+            // the transport of the client copied the maximum when the client was first used: nothing else changes here
+            int generation = harness.generation();
+            harness.resource("application.properties", "micronaut.server.port=-1\ngraphql.client.max-event-size=10\n");
+            harness.reload();
+            assertEquals(generation + 1, harness.generation());
+            RuntimeException refused = assertThrows(RuntimeException.class, () -> title(harness));
+            assertTrue(refused.getMessage().contains("10 bytes"), refused.getMessage());
         }
     }
 

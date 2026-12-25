@@ -262,7 +262,7 @@ final class DevelopmentGraphQLReloader {
     }
 
     private static void warnIfStale(BeanContext context, List<Path> compiled) {
-        if (CompiledSchema.of(context).filter(CompiledSchema::isStale).isPresent()) {
+        if (CompiledSchema.of(context).filter(schema -> schema.isStale() || compiled.stream().anyMatch(schema::isDeleted)).isPresent()) {
             LOG.warn("The GraphQL schema files {} are compiled into the application by the annotation processor, and the development"
                 + " runtime did not compile their module: the application keeps serving the schema it was compiled with. Compile the"
                 + " module with the build tool, with its schema directory declared as an input of the compilation", compiled);

@@ -20,6 +20,7 @@ import io.micronaut.context.WatchableBeanContext;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.env.DevelopmentActive;
+import io.micronaut.context.watch.ReloadingConfigurationWatcher;
 import io.micronaut.context.watch.ResourceChange;
 import io.micronaut.context.reload.ResourceKind;
 import io.micronaut.core.annotation.Internal;
@@ -27,6 +28,7 @@ import io.micronaut.dev.DevRuntime;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.graphql.compile.ChangedFilesCompiler;
+import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
 import io.micronaut.graphql.client.interceptor.PreparedOperation;
@@ -59,6 +61,9 @@ import java.util.stream.Stream;
  * <p>The runtime restarts the application when a client changed, and reports a document that is not valid as it reports a
  * source that does not compile. When it does not compile the clients, as when the build tool does, a changed document is
  * found by its hash, which the processor recorded, and a warning says that the module must be compiled.</p>
+ *
+ * <p>A change of the configuration under {@code graphql.client} asks for a restart: a client copies some of it when it is
+ * first used, and creating the client again would end the subscriptions it holds, as a restart does.</p>
  *
  * @author graemerocher
  * @since 6.0.0
@@ -120,6 +125,10 @@ final class DevelopmentGraphQLClientReloader {
             for (ResourceKind kind : ResourceKind.values()) {
                 watchable.resources(kind).watch(this::onChange);
             }
+            watchable.configuration(GraphQLClientConfiguration.PREFIX).watchReloading(_ -> {
+                LOG.debug("The configuration of the GraphQL clients changed: a restart applies it");
+                return ReloadingConfigurationWatcher.Outcome.REQUIRES_RESTART;
+            });
         }
     }
 
