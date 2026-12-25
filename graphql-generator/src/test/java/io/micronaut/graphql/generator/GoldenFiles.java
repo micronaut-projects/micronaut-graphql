@@ -58,7 +58,7 @@ public final class GoldenFiles {
         }
         try (Stream<Path> walk = Files.walk(directory)) {
             Map<String, String> contents = new TreeMap<>();
-            walk.filter(Files::isRegularFile).forEach(file -> {
+            walk.filter(file -> Files.isRegularFile(file) && file.toString().endsWith(suffix)).forEach(file -> {
                 String name = directory.relativize(file).toString().replace('\\', '/');
                 contents.put(name.substring(0, name.length() - suffix.length()), Fixtures.read(file));
             });
