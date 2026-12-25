@@ -21,6 +21,7 @@ import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
 import graphql.execution.DataFetcherResult;
 import graphql.execution.ExecutionContext;
+import graphql.execution.SubscriptionExecutionStrategy;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
@@ -54,6 +55,9 @@ import java.util.Set;
  * execution's {@link InFlightFetches}, which cancelling the execution cancels. Each event of a
  * subscription starts with empty caches in the data loaders of the {@link DataLoaderRegistrar}
  * beans, whose batch functions run in the propagated context of the operation.</p>
+ *
+ * <p>The events of a subscription keep the order of its source, unless the execution's context
+ * already says otherwise.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -101,6 +105,12 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                     .message("This request cannot execute a " + operation.name().toLowerCase(Locale.ROOT) + " operation")
                     .errorType(GraphQLErrorType.OPERATION_NOT_ALLOWED)
                     .build()));
+        }
+        if (operation == OperationDefinition.Operation.SUBSCRIPTION) {
+            // GraphQL Java gives an event when its fields complete, and so out of order when they do
+            // not complete in the order of the source, unless told to keep it; the application may
+            // have decided otherwise
+            executionContext.getGraphQLContext().computeIfAbsent(SubscriptionExecutionStrategy.KEEP_SUBSCRIPTION_EVENTS_ORDERED, key -> true);
         }
         return super.beginExecuteOperation(parameters, state);
     }
