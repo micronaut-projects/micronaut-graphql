@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * Finds the object types of the schema that the values of its interfaces and unions can have, and
@@ -159,8 +160,11 @@ final class ObjectTypes {
     }
 
     private List<ClassElement> renamedClasses(String packageName) {
+        // Groovy finds the classes of the subpackages, too
         return renamed.computeIfAbsent(packageName,
-                name -> List.of(context.getClassElements(name, GraphQLName.class.getName())));
+                name -> Stream.of(context.getClassElements(name, GraphQLName.class.getName()))
+                        .filter(candidate -> candidate.getPackageName().equals(name))
+                        .toList());
     }
 
     private static void addClasses(ClassElement type, Map<String, ClassElement> implementations) {

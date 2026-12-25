@@ -438,6 +438,56 @@ type Shelf {
         !e.message.contains("own")
     }
 
+    void "a class of a library that is renamed to a possible type of an interface is checked only in the package of the interface: #name"() {
+        given: "a library whose implementation of the interface has no property for a field"
+        Path library = Files.createDirectory(schemaDir.resolve("library"))
+        Path node = Files.writeString(library.resolve("Node.java"), "package lib; public interface Node { String getId(); }")
+        Path source = Files.writeString(library.resolve("BookImpl.java"), "package " + name.substring(0, name.lastIndexOf('.')) + ";"
+                + " @io.micronaut.core.annotation.Introspected @io.micronaut.graphql.annotation.GraphQLName(\"Book\")"
+                + " public class BookImpl implements lib.Node { public String getId() { return null; } }")
+        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), node.toString(), source.toString()) == 0
+
+        and:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            ''')
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = Files.createDirectory(schemaDir.resolve("classes")).toFile()
+        GroovyClassLoader loader = new GroovyClassLoader(getClass().classLoader)
+        loader.addURL(library.toUri().toURL())
+        CompilationUnit unit = new CompilationUnit(configuration, null, loader)
+        unit.addSource("GroovyApi.groovy", '''
+            package test
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<lib.Node> search() { [] }
+            }
+            ''')
+
+        when:
+        String message = null
+        try {
+            unit.compile()
+        } catch (MultipleCompilationErrorsException e) {
+            message = e.message
+        }
+
+        then:
+        checked ? message?.contains("No resolver method or property resolves the field Book.title: " + name + " has no property title") : message == null
+
+        where:
+        name                    | checked
+        "lib.BookImpl"          | true
+        "lib.internal.BookImpl" | false
+    }
+
     void "a Groovy module counts the resolvers of a library on its classpath"() {
         given: "a field that only the test library resolves"
         Files.writeString(schemaDir.resolve("schema.graphqls"), '''
