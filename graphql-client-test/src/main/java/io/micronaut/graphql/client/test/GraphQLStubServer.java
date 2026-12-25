@@ -63,7 +63,7 @@ import java.util.concurrent.Executors;
  * its document. An anonymous operation cannot be stubbed. A request that matches no stub is
  * answered with a GraphQL error that names the stubbed operations, and one whose document has no
  * operation of the name it gives with status {@code 422}, as is one with neither a document nor
- * the identifier or hash of a persisted one.</p>
+ * the hash of a persisted one.</p>
  *
  * <p>The stub serves every path and takes {@code POST} requests of {@code application/json} and
  * {@code GET} requests, which run a query only and otherwise get status {@code 405}. It answers
@@ -201,6 +201,9 @@ public final class GraphQLStubServer implements AutoCloseable {
         String query = body.get("query") instanceof String text ? text : null;
         String operationName = string("operationName", body.get("operationName"));
         String documentId = string("documentId", body.get("documentId"));
+        if (query != null && documentId != null) {
+            throw new IllegalArgumentException("it has both a query and a documentId");
+        }
         OperationDefinition operation = query == null ? null : operation(Parser.parse(query), operationName);
         if (operationName == null && operation != null) {
             operationName = operation.getName();
@@ -210,7 +213,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
             Collections.unmodifiableMap(headers), query, operationName,
             object(body.get("variables")), object(body.get("extensions")));
-        return new Request(recorded, operation, documentId != null);
+        return new Request(recorded, operation);
     }
 
     private static @Nullable OperationDefinition operation(Document document, @Nullable String operationName) {
@@ -287,10 +290,8 @@ public final class GraphQLStubServer implements AutoCloseable {
                     "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
                 return;
             }
-            if (!request.persistedDocument()) {
-                refuse(exchange, 422, "The query parameter is required");
-                return;
-            }
+            refuse(exchange, 422, "The query parameter is required");
+            return;
         }
         String name = received.operationName();
         // a name that the request gives must be that of an operation of its document
@@ -533,7 +534,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
     }
 
-    private record Request(StubRequest recorded, @Nullable OperationDefinition operation, boolean persistedDocument) {
+    private record Request(StubRequest recorded, @Nullable OperationDefinition operation) {
 
         boolean subscription() {
             return operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;

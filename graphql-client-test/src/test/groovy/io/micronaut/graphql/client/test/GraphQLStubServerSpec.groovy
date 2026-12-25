@@ -404,14 +404,16 @@ class GraphQLStubServerSpec extends Specification {
         "GET"  | "operationName=Book"
         "POST" | '{"operationName":"Book"}'
         "POST" | '{"query":1,"operationName":"Book"}'
+        "POST" | '{"documentId":"abc","operationName":"Book"}'
     }
 
-    void "a persisted document is named instead of sent"() {
+    void "a request with both a document and a documentId is refused"() {
         given:
-        stub.on("Book").thenData('{"book":null}')
+        stub.on("Book").thenData(BOOK)
 
         expect:
-        send(post('{"documentId":"abc","operationName":"Book"}')).body() == '{"data":{"book":null}}'
+        send(post('{"query":"query Book { book }","documentId":"abc"}')).statusCode() == 400
+        stub.requests().empty
     }
 
     void "parameters of a wrong type are refused: #method #request"() {
