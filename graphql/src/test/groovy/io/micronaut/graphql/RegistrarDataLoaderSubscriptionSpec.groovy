@@ -39,6 +39,7 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Sinks
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.CompletableFuture
@@ -121,19 +122,23 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         when: "the second event arrives"
         registrar.price = 30
         api.events.tryEmitNext(new Item("2")).orThrow()
+
+        then: "it loads its price again, before the first event is complete"
+        new PollingConditions(timeout: 5).eventually {
+            assert registrar.batches.count { it.contains("price") } == 2
+        }
+        received.isEmpty()
+
+        when: "the first event completes, which the second one is held back for"
+        api.release.countDown()
+        ExecutionResult first = received.poll(5, TimeUnit.SECONDS)
         ExecutionResult second = received.poll(5, TimeUnit.SECONDS)
 
         then:
-        second.errors.isEmpty()
-        second.<Map<String, Map<String, Object>>> getData().item.price == 30
-
-        when:
-        api.release.countDown()
-        ExecutionResult first = received.poll(5, TimeUnit.SECONDS)
-
-        then:
-        first.errors.isEmpty()
+        first != null && first.errors.isEmpty()
         first.<Map<String, Map<String, Object>>> getData().item.price == 20
+        second != null && second.errors.isEmpty()
+        second.<Map<String, Map<String, Object>>> getData().item.price == 30
 
         cleanup:
         api.release.countDown()
