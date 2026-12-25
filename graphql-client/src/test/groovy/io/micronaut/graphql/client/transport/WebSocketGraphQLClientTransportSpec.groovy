@@ -969,7 +969,7 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
                 }
             }
         }
-        def transport = new WebSocketGraphQLClientTransport(client, "/graphql-ws", jsonMapper, Duration.ofMillis(50), { Mono.empty() })
+        def transport = new WebSocketGraphQLClientTransport(client, "/graphql-ws", jsonMapper, Duration.ofMillis(300), { Mono.empty() })
         def errors = new CopyOnWriteArrayList<Throwable>()
         def endpoint = new FakeEndpoint(jsonMapper)
 
@@ -978,7 +978,7 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
 
         then: "every subscription that waits for the connection fails"
         new PollingConditions(timeout: 3).eventually { assert errors.size() == 2 }
-        errors*.message.unique() == ["The GraphQL service did not open the WebSocket connection within 50ms"]
+        errors*.message.unique() == ["The GraphQL service did not open the WebSocket connection within 300ms"]
         cancelled.get() == 1
 
         when:
@@ -995,15 +995,16 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
     }
 
     void "a connection that does not open in time is opened again while reconnect attempts are left"() {
-        given: "a service that answers the second time"
+        given: "a service that opens and acknowledges the connection the second time, or never"
         def attempts = new AtomicInteger()
         def endpoint = new FakeEndpoint(jsonMapper)
+        endpoint.acknowledging = true
         WebSocketClient client = Stub(WebSocketClient) {
             connect(GraphQLWsClientEndpoint, _ as MutableHttpRequest) >> {
                 (Publisher) (attempts.incrementAndGet() == answered ? Mono.just(endpoint) : Mono.never())
             }
         }
-        def transport = new WebSocketGraphQLClientTransport(client, "/graphql-ws", jsonMapper, Duration.ofMillis(50), { Mono.empty() },
+        def transport = new WebSocketGraphQLClientTransport(client, "/graphql-ws", jsonMapper, Duration.ofMillis(200), { Mono.empty() },
             null, 1, Duration.ofMillis(10))
         def errors = new CopyOnWriteArrayList<Throwable>()
 
@@ -1012,18 +1013,11 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
 
         then:
         new PollingConditions(timeout: 3).eventually {
-            assert attempts.get() == 2
-            assert endpoint.init() != null || errors.size() == 1
+            assert endpoint.subscribed().size() == 1 || errors.size() == 1
         }
-
-        when:
-        if (answered == 2) {
-            endpoint.acknowledge()
-        }
-
-        then:
+        attempts.get() == 2
         endpoint.subscribed().size() == (answered == 2 ? 1 : 0)
-        errors*.message == (answered == 2 ? [] : ["The GraphQL service did not open the WebSocket connection within 50ms"])
+        errors*.message == (answered == 2 ? [] : ["The GraphQL service did not open the WebSocket connection within 200ms"])
 
         cleanup:
         transport.close()
@@ -1078,6 +1072,8 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         final List<Map<String, Object>> sent = new CopyOnWriteArrayList<>()
         volatile Listener listener
         Runnable onFirstSubscribe
+        // whether the service acknowledges a connection as soon as it receives its connection_init
+        boolean acknowledging
 
         FakeEndpoint(JsonMapper jsonMapper) {
             this.jsonMapper = jsonMapper
@@ -1092,6 +1088,9 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         CompletableFuture<?> send(String message) {
             Map<String, Object> parsed = jsonMapper.readValue(message, Map)
             sent << parsed
+            if (parsed.type == "connection_init" && acknowledging) {
+                acknowledge()
+            }
             if (parsed.type == "subscribe" && onFirstSubscribe != null) {
                 Runnable action = onFirstSubscribe
                 onFirstSubscribe = null
