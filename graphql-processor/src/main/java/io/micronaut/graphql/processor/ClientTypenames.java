@@ -101,8 +101,9 @@ final class ClientTypenames {
             case GraphQLCompositeType composite when JavaTypes.isMap(valueType) -> {
                 ClassElement fieldType = valueType.getTypeArguments("java.util.Map").get("V");
                 if (fieldType != null) {
+                    // both mappers take the @JsonTypeInfo of a map for its values
                     ClientSelectionChecker.possibleTypes(schema, composite).forEach(object -> checker.collectOf(object, selections).values()
-                        .forEach(field -> add(field.type(), field.selections(), fieldType, null)));
+                        .forEach(field -> add(field.type(), field.selections(), fieldType, property)));
                 }
             }
             case GraphQLCompositeType composite when ClientOperationChecker.isBean(valueType) ->

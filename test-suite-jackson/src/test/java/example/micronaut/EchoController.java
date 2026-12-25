@@ -32,6 +32,10 @@ class EchoController {
             return Map.of("data", Map.of("box", Map.of("__typename", "Box", "topItem", top)));
         }
         Map<String, Object> book = query.contains("__typename") ? Map.of("__typename", "Book", "title", "Matter") : Map.of("title", "Matter");
+        if (query.contains("shelf")) {
+            Map<String, Object> first = query.contains("first { __typename") ? Map.of("__typename", "Book", "title", "Matter") : Map.of("title", "Matter");
+            return Map.of("data", Map.of("shelf", Map.of("first", first), "item", Map.of("title", "Matter")));
+        }
         return Map.of("data", Map.of(query.contains("book") ? "book" : "item", book));
     }
 

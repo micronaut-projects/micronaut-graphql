@@ -25,6 +25,8 @@ import io.micronaut.graphql.client.annotation.GraphQLOperation;
 import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.serde.config.naming.SnakeCaseStrategy;
 
+import java.util.Map;
+
 /**
  * A client that Jackson Databind reads the values of an interface for, by the {@code __typename}
  * that the processor adds to the operations.
@@ -63,6 +65,12 @@ public interface ItemClient {
     NamedBook namedBook();
 
     /**
+     * @return a library, whose property says how the values of its map are read
+     */
+    @GraphQLOperation("{ shelf { first { title } } item { title } }")
+    Library library();
+
+    /**
      * An item.
      */
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
@@ -95,6 +103,34 @@ public interface ItemClient {
     @Serdeable
     @ReflectiveAccess
     record NamedBook(@JsonProperty("__typename") String type, String title) {
+    }
+
+    /**
+     * A library.
+     *
+     * @param shelf the items on its shelf, by their places
+     */
+    @Serdeable
+    @ReflectiveAccess
+    record Library(@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename") Map<String, Listed> shelf) {
+    }
+
+    /**
+     * What a library lists.
+     */
+    @JsonSubTypes(@JsonSubTypes.Type(value = ListedBook.class, name = "Book"))
+    @Serdeable
+    interface Listed {
+    }
+
+    /**
+     * A book that a library lists.
+     *
+     * @param title the title
+     */
+    @Serdeable
+    @ReflectiveAccess
+    record ListedBook(String title) implements Listed {
     }
 
     /**

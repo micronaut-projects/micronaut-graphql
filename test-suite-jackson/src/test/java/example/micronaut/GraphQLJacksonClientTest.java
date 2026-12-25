@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -80,6 +81,11 @@ class GraphQLJacksonClientTest {
     @Test
     void aClassMayHaveTheTypeNameThatTheProcessorAddsAsAProperty(ItemClient client) {
         assertEquals(new ItemClient.NamedBook("Book", "Matter"), client.namedBook());
+    }
+
+    @Test
+    void theJsonTypeInfoOfAMapIsForItsValues(ItemClient client) {
+        assertEquals(Map.of("first", new ItemClient.ListedBook("Matter")), client.library().shelf());
     }
 
     @Test

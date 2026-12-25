@@ -16,6 +16,7 @@
 package io.micronaut.graphql.client.it;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.JsonTypeName;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
@@ -24,6 +25,7 @@ import io.micronaut.serde.annotation.Serdeable;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * One operation for each kind of document that the processor adds {@code __typename} to.
@@ -57,6 +59,9 @@ public interface TypenameClient {
 
     @GraphQLOperation("{ left: shelf { ...Fields } right: shelf { ...Fields } } fragment Fields on Shelf { item { id } }")
     Shelves inAFragmentThatAStrictClassReadsToo();
+
+    @GraphQLOperation("{ shelf { item { id } } node { id } }")
+    Catalog valuesOfAMap();
 
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
     @Serdeable
@@ -109,5 +114,22 @@ public interface TypenameClient {
 
     @Serdeable
     record Shelves(Shelf left, StrictBookShelf right) {
+    }
+
+    @JsonSubTypes({@JsonSubTypes.Type(value = ListedBook.class, name = "Book"), @JsonSubTypes.Type(value = ListedFilm.class, name = "Film")})
+    @Serdeable
+    interface ListedItem {
+    }
+
+    @Serdeable
+    record ListedBook(String id) implements ListedItem {
+    }
+
+    @Serdeable
+    record ListedFilm(String id) implements ListedItem {
+    }
+
+    @Serdeable
+    record Catalog(@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename") Map<String, ListedItem> shelf) {
     }
 }

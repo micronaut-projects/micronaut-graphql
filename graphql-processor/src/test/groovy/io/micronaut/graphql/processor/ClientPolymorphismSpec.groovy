@@ -250,6 +250,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
                 + "@JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id) {}", "Named",
             "{ node { id near { id } ... on Book { near { __typename } } } }",
             "{ node { __typename id near { id } ... on Book { near { __typename } } } }"],
+        ["the values of a map whose property says how they are read",
+            NAMED.replace(INFO, "") + "@Serdeable record Data(" + INFO + "java.util.@Nullable Map<String, Named> shelf, @Nullable F other) {}", "Data",
+            "{ shelf { item { id } } other: node { id ... on Film { minutes } } }",
+            "{ shelf { item { __typename id } } other: node { id ... on Film { minutes } } }"],
         ["a class that has the type name as a property",
             """@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "__typename", visible = true)
                 @Serdeable class Named { private final String type; private final String id;
