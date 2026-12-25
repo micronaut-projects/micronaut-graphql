@@ -157,7 +157,7 @@ These settings are read when the application runs. A schema file names the new s
 -Amicronaut.graphql.schema.scalars=java.time.LocalDate=LocalDate,java.time.OffsetDateTime=OffsetDateTime,java.time.ZonedDateTime=OffsetDateTime,java.time.Instant=OffsetDateTime
 ----
 
-Without the option, the application does not start, and the error names both settings.
+Without the option, the schema cannot be built (see <<schema-errors, When the schema is built>>), and the error names both settings.
 
 Libraries that ship `GraphQLScalarProvider` beans can also declare their compile-time scalar mappings in two ways so code-first schema generation discovers them automatically:
 
@@ -222,7 +222,7 @@ input BookSearchInput {
 }
 ----
 
-The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list, an input object or a custom scalar of another Java type. A date, a time or a `UUID` keeps its default when the build maps it to another scalar, renamed or custom: the default is written as ISO-8601 or UUID text, so that scalar must read such text. The build cannot check this, and the application does not start with a scalar that cannot. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive and a Kotlin type that is not nullable, which take the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
+The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list, an input object or a custom scalar of another Java type. A date, a time or a `UUID` keeps its default when the build maps it to another scalar, renamed or custom: the default is written as ISO-8601 or UUID text, so that scalar must read such text. The build cannot check this, and the schema cannot be built with a scalar that cannot. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive and a Kotlin type that is not nullable, which take the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
 
 Without `@GraphQLDescription`, the documentation comment of the element describes it:
 
