@@ -26,7 +26,10 @@ import spock.lang.Timeout
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.WebSocket
+import java.net.http.WebSocketHandshakeException
 import java.time.Duration
+import java.util.concurrent.CompletionException
 
 /**
  * The stub server, driven by the declarative client.
@@ -252,15 +255,17 @@ class GraphQLStubServerSpec extends Specification {
         e.errors*.message() == ["The GraphQL stub server answers queries and mutations only, not subscriptions"]
     }
 
-    void "a subscription over a WebSocket fails"() {
-        given:
-        stub.on("Ticks").thenData('{"ticks":1}')
-
+    void "a WebSocket handshake is refused with 501"() {
         when:
-        context.getBean(BookClient.OverWebSocket).ticks(1).collectList().block(WAIT)
+        HttpClient.newHttpClient().withCloseable {
+            it.newWebSocketBuilder()
+                .buildAsync(URI.create("ws://${stub.uri().authority}/graphql"), [:] as WebSocket.Listener)
+                .join()
+        }
 
         then:
-        thrown(RuntimeException)
+        def e = thrown(CompletionException)
+        (e.cause as WebSocketHandshakeException).response.statusCode() == 501
         stub.requests().empty
     }
 
