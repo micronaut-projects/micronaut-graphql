@@ -78,6 +78,11 @@ class GraphQLJacksonClientTest {
     }
 
     @Test
+    void aClassMayHaveTheTypeNameThatTheProcessorAddsAsAProperty(ItemClient client) {
+        assertEquals(new ItemClient.NamedBook("Book", "Matter"), client.namedBook());
+    }
+
+    @Test
     void theTypeNameIsAddedBelowAPropertyThatANamingStrategyRenames(ItemClient client) {
         assertEquals(new ItemClient.Box(new ItemClient.Book("Matter")), client.box());
     }

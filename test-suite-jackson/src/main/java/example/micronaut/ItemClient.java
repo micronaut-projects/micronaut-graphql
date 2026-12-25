@@ -15,8 +15,10 @@
  */
 package example.micronaut;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonTypeName;
 import io.micronaut.core.annotation.ReflectiveAccess;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
@@ -55,6 +57,12 @@ public interface ItemClient {
     Item snakeCaseBox();
 
     /**
+     * @return a book that has its type name as a property
+     */
+    @GraphQLOperation("{ book { title } }")
+    NamedBook namedBook();
+
+    /**
      * An item.
      */
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
@@ -74,6 +82,19 @@ public interface ItemClient {
     @Serdeable
     @ReflectiveAccess
     record Book(String title) implements Item {
+    }
+
+    /**
+     * A book that has its type name.
+     *
+     * @param type  the type name
+     * @param title the title
+     */
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "__typename", visible = true)
+    @JsonTypeName("Book")
+    @Serdeable
+    @ReflectiveAccess
+    record NamedBook(@JsonProperty("__typename") String type, String title) {
     }
 
     /**

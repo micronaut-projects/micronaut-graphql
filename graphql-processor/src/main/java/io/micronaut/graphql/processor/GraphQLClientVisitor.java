@@ -236,7 +236,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             return;
         }
         String sent = schema == null || result.typenames().isEmpty() ? document
-            : withTypenames(method, document, result.typenames(), schema, context);
+            : withTypenames(method, TypenameInjector.inject(document, parsed, operation, result.typenames()), schema, context);
         if (sent == null) {
             return;
         }
@@ -268,11 +268,10 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     }
 
     /**
-     * @return the document with {@code __typename} added, or null if another field has that key
+     * @param text the document with {@code __typename} added
+     * @return the document, or null if another field has that key
      */
-    private static @Nullable String withTypenames(MethodElement method, String document, Set<SourceLocation> selectionSets,
-                                                  GraphQLSchema schema, VisitorContext context) {
-        String text = TypenameInjector.inject(document, selectionSets);
+    private static @Nullable String withTypenames(MethodElement method, String text, GraphQLSchema schema, VisitorContext context) {
         List<ValidationError> errors = ParseAndValidate.validate(schema, ClientDocuments.parse(text), Locale.ENGLISH);
         if (!errors.isEmpty()) {
             context.fail(documentOf(method) + " gives the key __typename, by which the client tells the class of a value, to another field."

@@ -20,7 +20,6 @@ import graphql.language.FragmentDefinition;
 import graphql.language.ListType;
 import graphql.language.NonNullType;
 import graphql.language.OperationDefinition;
-import graphql.language.SourceLocation;
 import graphql.language.Type;
 import graphql.language.TypeName;
 import graphql.language.VariableDefinition;
@@ -878,10 +877,10 @@ final class ClientOperationChecker {
      * @param headerParameters header names bound from parameters, or empty strings
      * @param path             the response keys of the value the method returns
      * @param elements         whether the method returns a publisher of list elements
-     * @param typenames        where each selection set begins that {@code __typename} is added to
+     * @param typenames        the selection sets that {@code __typename} is added to
      */
     record Result(List<String> variables, List<String> defaulted, List<String> headerParameters, List<String> path, boolean elements,
-                  Set<SourceLocation> typenames) {
+                  Set<ClientSelectionChecker.Place> typenames) {
     }
 
     /**

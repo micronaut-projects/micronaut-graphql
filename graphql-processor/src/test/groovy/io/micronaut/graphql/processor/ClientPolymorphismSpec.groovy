@@ -30,11 +30,11 @@ import java.security.MessageDigest
 class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     static final String SCHEMA = '''
-        type Query { node: Node nodes: [[Node!]!] thing: Thing things: [Thing!]! book: Book find(q: String): Node shelf: Shelf }
+        type Query { node: Node nodes: [[Node!]!] thing: Thing things: [Thing!]! book: Book find(q: String): Node shelf: Shelf events: Subscription }
         type Shelf { id: ID! item: Node }
-        interface Node { id: ID! }
-        type Book implements Node { id: ID! title: String related: [Thing!] }
-        type Film implements Node { id: ID! minutes: Int }
+        interface Node { id: ID! near: Node }
+        type Book implements Node { id: ID! near: Node title: String related: [Thing!] }
+        type Film implements Node { id: ID! near: Node minutes: Int related: [Thing!] }
         union Thing = Book | Film
         type Subscription { changed: Node }
         directive @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
@@ -74,6 +74,13 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
     static final String LIST = "java.util.List<Named>"
 
     static final String SHELF = SEALED + '@Serdeable record Shelf(@Nullable Named item) {}'
+
+    // a type with the property item that is read by the type name, and one that refuses the type name there
+    static final String SHELVES = SHELF + '''
+        @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id) {}
+        @Serdeable record StrictShelf(@Nullable Strict item) {}
+        @Serdeable record Shelves(@Nullable Shelf left, @Nullable StrictShelf right) {}
+        '''
 
     // description, types, return type, document, the document sent
     static final List<List<String>> TYPENAME_ADDED = [
@@ -210,7 +217,52 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["an interface whose subtypes are not known",
             SEALED.replace("sealed interface Named permits SB, SF", "interface Named"), "Named",
             "{ node { id } }",
-            "{ node { __typename id } }"]
+            "{ node { __typename id } }"],
+        ["a fragment that another class reads without it",
+            SHELVES, "Shelves",
+            "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { ...F_2 } right: shelf { ...F } } fragment F on Shelf { item { id } }\nfragment F_2 on Shelf { item { __typename id } }"],
+        ["a fragment that two classes read by it",
+            SHELVES.replace("StrictShelf right", "Shelf right"), "Shelves",
+            "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { __typename id } }"],
+        ["a fragment in a fragment that another class reads without it, under conditions",
+            SHELVES, "Shelves",
+            "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... # c\r\n,F @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n",
+            "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... # c\r\n,F_3 @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n"
+                + "\nfragment F_2_2 on Shelf { item @skip(if: \$a) { __typename id } }\nfragment F_3 on Shelf { ...F_2_2 }\n# the item"],
+        ["a deferred fragment with a label, of a fragment that another class reads without it",
+            SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
+            '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }',
+            '{ left: shelf { ...F_2 } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }\nfragment F_2 on Shelf { ... @defer(label: "x") { item { __typename id } } }'],
+        ["a field that only one subtype reads by it",
+            INFO + """
+                @JsonSubTypes({@JsonSubTypes.Type(value = RB.class, name = "Book"), @JsonSubTypes.Type(value = RF.class, name = "Film")})
+                @Serdeable sealed interface Named permits RB, RF {}
+                @Serdeable record RB(java.util.@Nullable List<Named> related) implements Named {}
+                @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(@Nullable String id) {}
+                @Serdeable record RF(java.util.@Nullable List<Strict> related) implements Named {}
+                """, LIST,
+            "{ things { ... on Book { related { ... on Book { id } } } ... on Film { related { ... on Book { id } } } } }",
+            "{ things { __typename ... on Book { related { __typename ... on Book { id } } } ... on Film { related { ... on Book { id } } } } }"],
+        ["a field that one subtype reads by it, where the operation selects it for that subtype",
+            NAMED.replace("@Nullable String title", "@Nullable Named near").replace("@Nullable Integer minutes", "@Nullable Strict near")
+                + "@JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id) {}", "Named",
+            "{ node { id near { id } ... on Book { near { __typename } } } }",
+            "{ node { __typename id near { id } ... on Book { near { __typename } } } }"],
+        ["a class that has the type name as a property",
+            """@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "__typename", visible = true)
+                @Serdeable class Named { private final String type; private final String id;
+                    @JsonCreator Named(@JsonProperty("__typename") String type, @JsonProperty("id") String id) { this.type = type; this.id = id; }
+                    @JsonProperty("__typename") public String getType() { return type; } public String getId() { return id; } }""", "Named",
+            "{ node { id } }",
+            "{ node { __typename id } }"],
+        ["the type of subscriptions as the result of a query",
+            INFO + """@JsonSubTypes(@JsonSubTypes.Type(value = Changed.class, name = "Subscription")) @Serdeable interface Events {}
+                @Serdeable record Changed(@Nullable Plain changed) implements Events {}
+                @Serdeable record Plain(String id) {}""", "Events",
+            "{ events { changed { id } } }",
+            "{ events { __typename changed { id } } }"]
     ]
 
     @TempDir
@@ -478,7 +530,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     private static String operation(String returnType, String document) {
         String operationName = document.startsWith("query A") ? ', operationName = "A"' : ""
-        String nullable = returnType.startsWith("java.") ? "" : "@Nullable "
+        String nullable = returnType.contains(".") ? "" : "@Nullable "
         String parameters = document.contains('$a') ? "boolean a" : ""
         "@GraphQLOperation(documentName = \"op\"$operationName) $nullable$returnType named($parameters);"
     }

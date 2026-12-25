@@ -60,6 +60,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Checks the return type of a {@code @GraphQLClient} method against the fields selected by its
@@ -101,10 +102,17 @@ final class ClientSelectionChecker {
     }
 
     /**
-     * @return where each selection set begins that {@code __typename} is added to
+     * @return the selection sets that {@code __typename} is added to
      */
-    Set<SourceLocation> typenames() {
-        return typenames == null ? Set.of() : typenames.selectionSets();
+    Set<Place> typenames() {
+        return typenames == null ? Set.of() : typenames.places();
+    }
+
+    /**
+     * @return whether the selections are those of the root of a subscription, where GraphQL does not allow {@code __typename}
+     */
+    boolean isSubscriptionRoot(Selections selections) {
+        return selections.depth() == 0 && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
     }
 
     void checkFragmentCycles() {
@@ -136,9 +144,10 @@ final class ClientSelectionChecker {
         if (elements) {
             resultType = (GraphQLOutputType) ((GraphQLList) GraphQLTypeUtil.unwrapNonNull(resultType)).getWrappedType();
         }
+        // first, as a class may have the added field as a property
+        typenames.add(resultType, selected.selections(), returned.type(), null);
         checkOutput(resultType, selected.selections(), returned.type(), returned.nonNull(), selected.what(),
             "the return type of " + parent.describe());
-        typenames.add(resultType, selected.selections(), returned.type(), null);
         return selected.path();
     }
 
@@ -473,13 +482,29 @@ final class ClientSelectionChecker {
     }
 
     private Selections rootSelections() {
-        return new Selections(List.of(new Occurrence(operation.getSelectionSet(), Set.of())), 0);
+        return new Selections(List.of(new Occurrence(operation.getSelectionSet(), Set.of(), List.of())), 0);
     }
 
-    Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents) {
+    private Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents) {
+        return collect(parentType, parents, false);
+    }
+
+    /**
+     * @return what an object of the type has in the response, without what fragments on other types select
+     */
+    Map<String, Selection> collectOf(GraphQLObjectType object, Selections parents) {
+        return collect(object, parents, true);
+    }
+
+    private Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents, boolean exact) {
         Map<String, Gathered> gathered = new LinkedHashMap<>();
         for (Occurrence occurrence : parents.occurrences()) {
-            gather(parentType, occurrence.selectionSet(), occurrence.conditions(), parents.depth(), gathered, new HashSet<>());
+            gather(parentType, occurrence, parents.depth(), gathered, exact);
+            if (typenames().contains(occurrence.place())) {
+                gathered.computeIfAbsent(Introspection.TypeNameMetaFieldDef.getName(),
+                    name -> new Gathered(name, Introspection.TypeNameMetaFieldDef.getType(), new ArrayList<>()))
+                    .occurrences().add(new Occurrence(null, occurrence.conditions(), occurrence.spreads()));
+            }
         }
         Map<String, Selection> fields = new LinkedHashMap<>();
         for (Map.Entry<String, Gathered> entry : gathered.entrySet()) {
@@ -537,30 +562,47 @@ final class ClientSelectionChecker {
         return true;
     }
 
-    private void gather(GraphQLCompositeType parentType, SelectionSet selectionSet, Set<Condition> conditions, int depth,
-                        Map<String, Gathered> fields, Set<String> visited) {
-        for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
-            Set<Condition> here = withDirectives(conditions, selection);
+    /**
+     * @param exact whether the parent type is that of the object, to which other fragments than those that cover it do not apply
+     */
+    private void gather(GraphQLCompositeType parentType, Occurrence parentOccurrence, int depth, Map<String, Gathered> fields, boolean exact) {
+        List<FragmentSpread> spreads = parentOccurrence.spreads();
+        for (graphql.language.Selection<?> selection : parentOccurrence.selectionSet().getSelections()) {
+            Set<Condition> here = withDirectives(parentOccurrence.conditions(), selection);
             if (selection instanceof Field field) {
                 GraphQLOutputType type = fieldType(parentType, field.getName());
                 if (type != null) {
                     fields.computeIfAbsent(field.getResultKey(), key -> new Gathered(field.getName(), type, new ArrayList<>()))
-                        .occurrences().add(new Occurrence(field.getSelectionSet(), here));
+                        .occurrences().add(new Occurrence(field.getSelectionSet(), here, spreads));
                 }
             } else if (selection instanceof InlineFragment fragment) {
-                TypeName condition = fragment.getTypeCondition();
-                GraphQLCompositeType fragmentType = condition == null ? parentType : compositeType(condition.getName(), parentType);
-                gather(fragmentType, fragment.getSelectionSet(), withTypeCondition(here, fragmentType, parentType, depth), depth, fields,
-                    visited);
+                gatherFragment(parentType, fragment.getTypeCondition(), new Occurrence(fragment.getSelectionSet(), here, spreads), depth,
+                    fields, exact);
             } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())
-                && visited.add(spread.getName())) {
+                && spreads.stream().noneMatch(outer -> outer.getName().equals(spread.getName()))) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
-                GraphQLCompositeType fragmentType = compositeType(fragment.getTypeCondition().getName(), parentType);
-                gather(fragmentType, fragment.getSelectionSet(), withTypeCondition(here, fragmentType, parentType, depth), depth, fields,
-                    visited);
-                visited.remove(spread.getName());
+                gatherFragment(parentType, fragment.getTypeCondition(),
+                    new Occurrence(fragment.getSelectionSet(), here, through(spreads, spread)), depth, fields, exact);
             }
         }
+    }
+
+    private void gatherFragment(GraphQLCompositeType parentType, @Nullable TypeName condition, Occurrence fragment, int depth,
+                                Map<String, Gathered> fields, boolean exact) {
+        GraphQLCompositeType fragmentType = condition == null ? parentType : compositeType(condition.getName(), parentType);
+        if (!exact) {
+            gather(fragmentType, new Occurrence(fragment.selectionSet(),
+                withTypeCondition(fragment.conditions(), fragmentType, parentType, depth), fragment.spreads()), depth, fields, false);
+        } else if (covers(fragmentType, parentType)) {
+            gather(parentType, fragment, depth, fields, true);
+        }
+    }
+
+    /**
+     * @return the spreads that lead into the fragment of a spread, the outermost first
+     */
+    static List<FragmentSpread> through(List<FragmentSpread> spreads, FragmentSpread spread) {
+        return Stream.concat(spreads.stream(), Stream.of(spread)).toList();
     }
 
     /**
@@ -774,7 +816,20 @@ final class ClientSelectionChecker {
     record Selections(List<Occurrence> occurrences, int depth) {
     }
 
-    record Occurrence(@Nullable SelectionSet selectionSet, Set<Condition> conditions) {
+    record Occurrence(@Nullable SelectionSet selectionSet, Set<Condition> conditions, List<FragmentSpread> spreads) {
+
+        Place place() {
+            return new Place(spreads, selectionSet);
+        }
+    }
+
+    /**
+     * A selection set of an operation, which each spread of a fragment has of its own.
+     *
+     * @param spreads      the spreads that lead to it from the operation, the outermost first
+     * @param selectionSet the selection set in the document
+     */
+    record Place(List<FragmentSpread> spreads, SelectionSet selectionSet) {
     }
 
     sealed interface Condition permits Literal, Atom {

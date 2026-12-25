@@ -55,6 +55,9 @@ public interface TypenameClient {
     @GraphQLOperation("{ shelf { ...Fields } } fragment Fields on Shelf { item { id } }")
     Shelf nestedInAFragment();
 
+    @GraphQLOperation("{ left: shelf { ...Fields } right: shelf { ...Fields } } fragment Fields on Shelf { item { id } }")
+    Shelves inAFragmentThatAStrictClassReadsToo();
+
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
     @Serdeable
     sealed interface Item {
@@ -85,7 +88,7 @@ public interface TypenameClient {
     record OpenFilm(String id) implements OpenItem {
     }
 
-    // no operation reads it, as nothing is added for it
+    // refuses the type name, so nothing is added for it
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
     @JsonIgnoreProperties(ignoreUnknown = false)
     @Serdeable
@@ -98,5 +101,13 @@ public interface TypenameClient {
 
     @Serdeable
     record Shelf(@Nullable Item item) {
+    }
+
+    @Serdeable
+    record StrictBookShelf(@Nullable StrictBook item) {
+    }
+
+    @Serdeable
+    record Shelves(Shelf left, StrictBookShelf right) {
     }
 }

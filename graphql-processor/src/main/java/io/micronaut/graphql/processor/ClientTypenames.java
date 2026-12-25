@@ -18,7 +18,6 @@ package io.micronaut.graphql.processor;
 import graphql.introspection.Introspection;
 import graphql.language.Field;
 import graphql.language.SelectionSet;
-import graphql.language.SourceLocation;
 import graphql.schema.GraphQLCompositeType;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLObjectType;
@@ -26,6 +25,7 @@ import graphql.schema.GraphQLOutputType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.graphql.processor.ClientSelectionChecker.Place;
 import io.micronaut.graphql.processor.ClientSelectionChecker.Selection;
 import io.micronaut.graphql.processor.ClientSelectionChecker.Selections;
 import io.micronaut.inject.ast.ClassElement;
@@ -40,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -53,6 +54,7 @@ final class ClientTypenames {
     private static final String TYPENAME = Introspection.TypeNameMetaFieldDef.getName();
     private static final String TYPE_INFO = "com.fasterxml.jackson.annotation.JsonTypeInfo";
     private static final String SUB_TYPES = "com.fasterxml.jackson.annotation.JsonSubTypes";
+    private static final String TYPE_NAME = "com.fasterxml.jackson.annotation.JsonTypeName";
     /**
      * The members that name the class of a value whose {@code __typename} is not that of a subtype.
      */
@@ -65,7 +67,7 @@ final class ClientTypenames {
     private final ClientSelectionChecker checker;
     private final ClientOperationChecker parent;
     private final GraphQLSchema schema;
-    private final Set<SourceLocation> selectionSets = new LinkedHashSet<>();
+    private final Set<Place> places = new LinkedHashSet<>();
     private final Set<Read> read = new HashSet<>();
 
     ClientTypenames(ClientSelectionChecker checker, ClientOperationChecker parent, GraphQLSchema schema) {
@@ -75,10 +77,10 @@ final class ClientTypenames {
     }
 
     /**
-     * @return where each selection set begins that {@code __typename} is added to
+     * @return the selection sets that {@code __typename} is added to
      */
-    Set<SourceLocation> selectionSets() {
-        return selectionSets;
+    Set<Place> places() {
+        return places;
     }
 
     /**
@@ -99,7 +101,8 @@ final class ClientTypenames {
             case GraphQLCompositeType composite when JavaTypes.isMap(valueType) -> {
                 ClassElement fieldType = valueType.getTypeArguments("java.util.Map").get("V");
                 if (fieldType != null) {
-                    checker.collect(composite, selections).values().forEach(field -> add(field.type(), field.selections(), fieldType, null));
+                    ClientSelectionChecker.possibleTypes(schema, composite).forEach(object -> checker.collectOf(object, selections).values()
+                        .forEach(field -> add(field.type(), field.selections(), fieldType, null)));
                 }
             }
             case GraphQLCompositeType composite when ClientOperationChecker.isBean(valueType) ->
@@ -120,36 +123,50 @@ final class ClientTypenames {
         boolean plain = parent.isSerde() && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
             && (javaType.isFinal() || (property == null || !property.hasStereotype(TYPE_INFO))
                 && Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO)));
+        String include = typeInfo == null ? "" : typeInfo.stringValue(TYPE_INFO, "include").orElse("");
         boolean byTypename = !plain && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
-            // Jackson reads the name from the key of the wrapping object
-            && !typeInfo.stringValue(TYPE_INFO, "include").filter("WRAPPER_OBJECT"::equals).isPresent();
+            // the name is the key of the wrapping object
+            && !include.equals("WRAPPER_OBJECT");
         // the subtypes of a type may hold the type again
         if (!read.add(new Read(JavaTypes.describe(javaType), byTypename, type.getName(), selections))) {
             return;
         }
-        Map<String, Selection> fields = checker.collect(type, selections);
+        List<GraphQLObjectType> objects = ClientSelectionChecker.possibleTypes(schema, type);
         // nothing to add where a value of every possible type has the key without a condition
-        if (byTypename && !isSubscription(type) && !ClientSelectionChecker.possibleTypes(schema, type).stream()
-            .map(object -> checker.collect(object, selections).get(TYPENAME))
+        if (byTypename && !checker.isSubscriptionRoot(selections) && !objects.stream()
+            .map(object -> checker.collectOf(object, selections).get(TYPENAME))
             .allMatch(key -> key != null && !key.conditional())) {
-            selections.occurrences().stream().map(ClientSelectionChecker.Occurrence::selectionSet)
-                .filter(selectionSet -> !selectsTypename(selectionSet))
-                .forEach(selectionSet -> selectionSets.add(selectionSet.getSourceLocation()));
+            selections.occurrences().stream().filter(occurrence -> !selectsTypename(occurrence.selectionSet()))
+                .forEach(occurrence -> places.add(occurrence.place()));
         }
-        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
+        Map<String, Subtype> subtypes = new LinkedHashMap<>();
         collectSubtypes(sources, subtypes);
         if ((javaType.isInterface() || javaType.isAbstract()) && !javaType.isSealed()) {
             // kapt does not show that a type of Kotlin is sealed, nor which classes it permits
-            parent.packageClasses(javaType).forEach(found -> subtypes.putIfAbsent(found.getName(), found));
+            parent.packageClasses(javaType).forEach(found -> addSubtype(found, List.of(), subtypes));
         }
-        subtypes.values().removeIf(subtype -> !subtype.isAssignable(javaType.getName()));
-        Stream.concat(Stream.of(javaType), subtypes.values().stream().map(subtype -> withTypeArguments(subtype, javaType))).forEach(valueType ->
-            readProperties(valueType).forEach((name, read) -> {
-                Selection field = fields.get(name);
-                if (field != null) {
-                    add(field.type(), field.selections(), ClientSelectionChecker.propertyType(read), read);
+        subtypes.values().removeIf(subtype -> !subtype.type().isAssignable(javaType.getName()));
+        subtypes.computeIfAbsent(javaType.getName(), name -> new Subtype(javaType, new HashSet<>()));
+        boolean byName = byTypename && typeInfo.stringValue(TYPE_INFO, "use").filter("NAME"::equals).isPresent();
+        Set<String> typeNames = objects.stream().map(GraphQLObjectType::getName).collect(Collectors.toSet());
+        Map<Subtype, Map<String, Element>> properties = new LinkedHashMap<>();
+        subtypes.values().forEach(subtype -> properties.put(subtype,
+            readProperties(subtype.type() == javaType ? javaType : withTypeArguments(subtype.type(), javaType))));
+        for (GraphQLObjectType object : objects) {
+            Map<String, Selection> fields = checker.collectOf(object, selections);
+            boolean named = byName && subtypes.values().stream().anyMatch(subtype -> subtype.isNamed(object.getName()));
+            properties.forEach((subtype, read) -> {
+                // the classes that are named for the type read it, or else those that are named for no other
+                if (!byName || (named ? subtype.isNamed(object.getName()) : subtype.isDefault() || typeNames.stream().noneMatch(subtype::isNamed))) {
+                    read.forEach((name, holder) -> {
+                        Selection field = fields.get(name);
+                        if (field != null) {
+                            add(field.type(), field.selections(), ClientSelectionChecker.propertyType(holder), holder);
+                        }
+                    });
                 }
-            }));
+            });
+        }
     }
 
     /**
@@ -187,33 +204,52 @@ final class ClientTypenames {
     }
 
     /**
-     * GraphQL does not allow {@code __typename} on the root of a subscription.
-     */
-    private boolean isSubscription(GraphQLCompositeType type) {
-        GraphQLObjectType subscription = schema.getSubscriptionType();
-        return subscription != null && subscription.getName().equals(type.getName());
-    }
-
-    /**
      * Adds the subtypes that annotations name or a sealed type permits, and those of each.
      */
-    private void collectSubtypes(List<? extends Element> sources, Map<String, ClassElement> subtypes) {
+    private void collectSubtypes(List<? extends Element> sources, Map<String, Subtype> subtypes) {
         for (Element source : sources) {
             for (Map.Entry<String, String> member : DEFAULTS) {
-                source.stringValue(member.getKey(), member.getValue()).ifPresent(name -> parent.classElement(name).ifPresent(type -> addSubtype(type, subtypes)));
+                source.stringValue(member.getKey(), member.getValue()).flatMap(parent::classElement)
+                    .ifPresent(type -> addSubtype(type, List.of(Subtype.DEFAULT), subtypes));
             }
             for (AnnotationValue<Annotation> entry : source.findAnnotation(SUB_TYPES).map(a -> a.getAnnotations("value")).orElse(List.of())) {
-                entry.stringValue().ifPresent(name -> parent.classElement(name).ifPresent(type -> addSubtype(type, subtypes)));
+                List<String> names = Stream.concat(entry.stringValue("name").stream(), Stream.of(entry.stringValues("names"))).toList();
+                entry.stringValue().flatMap(parent::classElement).ifPresent(type -> addSubtype(type, names, subtypes));
             }
             if (source instanceof ClassElement type && type.isSealed()) {
-                type.getPermittedSubclasses().forEach(subtype -> addSubtype(subtype, subtypes));
+                type.getPermittedSubclasses().forEach(subtype -> addSubtype(subtype, List.of(), subtypes));
             }
         }
     }
 
-    private void addSubtype(ClassElement type, Map<String, ClassElement> subtypes) {
-        if (subtypes.putIfAbsent(type.getName(), type) == null) {
+    private void addSubtype(ClassElement type, List<String> names, Map<String, Subtype> subtypes) {
+        Subtype subtype = subtypes.get(type.getName());
+        if (subtype == null) {
+            subtype = new Subtype(type, new HashSet<>());
+            subtypes.put(type.getName(), subtype);
+            Stream.concat(parent.mixins(type), Stream.of(type)).flatMap(source -> source.stringValue(TYPE_NAME).stream()).forEach(subtype.names()::add);
             collectSubtypes(List.of(type), subtypes);
+        }
+        names.stream().filter(name -> !name.isEmpty()).forEach(subtype.names()::add);
+    }
+
+    /**
+     * A class that values are read into.
+     *
+     * @param type  the class
+     * @param names the type names that annotations give it, and {@link #DEFAULT} if it takes values of any other name
+     */
+    private record Subtype(ClassElement type, Set<String> names) {
+
+        private static final String DEFAULT = "*";
+
+        boolean isDefault() {
+            return names.contains(DEFAULT);
+        }
+
+        boolean isNamed(String name) {
+            return names.contains(name)
+                || names.stream().allMatch(DEFAULT::equals) && type.getName().equals(type.getPackageName() + "." + name);
         }
     }
 
