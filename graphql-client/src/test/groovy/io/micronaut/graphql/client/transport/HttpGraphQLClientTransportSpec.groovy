@@ -39,7 +39,11 @@ class HttpGraphQLClientTransportSpec extends Specification {
             service.accept().withStreams { input, output ->
                 String head = ""
                 while (!head.endsWith("\r\n\r\n")) {
-                    head += (char) input.read()
+                    int next = input.read()
+                    if (next == -1) {
+                        return
+                    }
+                    head += (char) next
                 }
                 output << "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
                 chunks.each { String chunk ->
