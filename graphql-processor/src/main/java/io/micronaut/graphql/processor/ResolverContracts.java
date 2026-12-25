@@ -47,6 +47,7 @@ import java.util.stream.Stream;
 final class ResolverContracts {
 
     private static final String ANNOTATIONS = Query.class.getPackageName() + ".";
+    private static final String MAPPER = "io.micronaut.context.annotation.Mapper";
     private static final List<Class<? extends Annotation>> KINDS = List.of(Query.class, Mutation.class, Subscription.class, Field.class);
     /**
      * The annotations of MicroProfile GraphQL that are mapped onto those that declare a resolver
@@ -115,9 +116,10 @@ final class ResolverContracts {
                 .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
                 .filter(ResolverContracts::isContract)
                 .forEach(contract -> {
-                    // an abstract class can have a method that Micronaut implements
+                    // javac may not see that the class implements an abstract method of a superclass; a mapper is for Micronaut
                     List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName()))
-                            .stream().filter(method -> !method.isAbstract() || type.isAbstract() && !method.getDeclaringType().isInterface()).toList();
+                            .stream().filter(method -> !method.isAbstract() || method.getDeclaringType().getName().equals(type.getName())
+                                    || !method.getDeclaringType().isInterface() && method.hasStereotype(MAPPER)).toList();
                     if (isImplemented(contract, namesakes, hierarchy)) {
                         return;
                     }

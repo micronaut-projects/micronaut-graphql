@@ -309,7 +309,7 @@ The build copies the annotations onto the method of the class, as if they were w
 * The annotations of other libraries follow their own rules. `@Secured` is inherited. `@RolesAllowed` and `@ExecuteOn` are not, so put them on the class, see <<security, Security and Introspection>>. Annotations of MicroProfile GraphQL that declare a resolver method are not copied. Nor are nullability annotations and Javadoc, so repeat `@Nullable` and the like on the class.
 * A `@GraphQLApi` class that extends another one takes nothing for the methods that the other one has.
 * With kapt, a method of a Kotlin class takes nothing from an interface: repeat the annotations on it, the access annotations included, or use KSP. The build fails otherwise, and names what helps. If it fails only because of an overload that is no resolver method, put `@GraphQLIgnore` on that one.
-* kapt hides a method with a value class in its signature, also one for a type variable of the interface. Use KSP for it, and name the field, as in `@Query("price")`. There is no message if the interface itself has the value class, or if another method of the same name is annotated.
+* kapt hides a method with a value class in its signature, also one for a type variable of the interface. Use KSP for it, and name the field, as in `@Query("price")`. There is no message if the interface itself has the value class, or if another method of the same name is annotated, also with `@GraphQLIgnore`.
 * With KSP, override the methods that the class implements by delegation (`by`).
 * In Groovy, a property does not take the annotations: write the getter of the interface instead. The build fails otherwise.
 * Python has no interfaces: put the annotations on the methods of the class.

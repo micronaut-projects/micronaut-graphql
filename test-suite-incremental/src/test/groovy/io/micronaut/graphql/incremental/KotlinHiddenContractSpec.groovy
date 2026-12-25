@@ -485,7 +485,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
             @GraphQLApi
             abstract class MapperBaseApi : MapperBase()
 
-            // a class that is not abstract implements each method, whether javac matches it or not
+            // the class implements the method, whether javac matches it or not
             interface Listing<T> {
                 @Query fun implementedList(ids: List<T>): String
             }
@@ -497,6 +497,11 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
             @GraphQLApi
             open class ListingApi : ListingBase<String>() {
                 @Query override fun implementedList(ids: List<String>): String = ""
+            }
+
+            @GraphQLApi
+            abstract class AbstractListingApi : ListingBase<String>() {
+                @Query("abstractList") override fun implementedList(ids: List<String>): String = ""
             }
             """)
     }
@@ -580,6 +585,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
         ["listed", "matched", "suspended", "byDefault", "own", "inherited", "overloaded", "typed", "suspending", "defaulted",
-         "optional", "mapped", "mapping", "mappedInBase", "implementedList"].every { schema.contains(it + "(") || schema.contains(it + ":") }
+         "optional", "mapped", "mapping", "mappedInBase", "implementedList",
+         "abstractList"].every { schema.contains(it + "(") || schema.contains(it + ":") }
     }
 }
