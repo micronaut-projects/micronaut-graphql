@@ -21,6 +21,7 @@ import graphql.language.BooleanValue
 import graphql.language.FloatValue
 import graphql.language.IntValue
 import graphql.language.StringValue
+import graphql.parser.Parser
 import graphql.schema.CoercingParseLiteralException
 import graphql.schema.CoercingParseValueException
 import graphql.schema.CoercingSerializeException
@@ -49,6 +50,16 @@ class BuiltInScalarsSpec extends Specification {
         'BigInteger' | '1' + '0' * 999          | new BigInteger('1' + '0' * 999)
         'BigInteger' | '1e5'                    | 100000G
         'BigDecimal' | '0.' + '1' * 999         | new BigDecimal('0.' + '1' * 999)
+    }
+
+    void "a BigDecimal keeps the digits of a literal and of a string"() {
+        given:
+        def coercing = BuiltInScalars.SCALARS['BigDecimal'].coercing
+        BigDecimal expected = new BigDecimal('98765432109876543.21')
+
+        expect:
+        coercing.parseLiteral(Parser.parseValue('98765432109876543.21'), CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT) == expected
+        coercing.parseValue('98765432109876543.21', CONTEXT, Locale.ROOT) == expected
     }
 
     void "#name rejects #description input without expanding it"() {

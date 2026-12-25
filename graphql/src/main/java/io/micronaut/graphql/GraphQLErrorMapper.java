@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.ErrorClassification;
 import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
@@ -239,7 +240,7 @@ final class GraphQLErrorMapper {
             if (handled != null) {
                 List<GraphQLError> located = new ArrayList<>(handled.size());
                 for (GraphQLError graphQLError : handled) {
-                    located.add(located(graphQLError, error));
+                    located.add(located(exception, graphQLError, error));
                 }
                 return located;
             }
@@ -281,27 +282,56 @@ final class GraphQLErrorMapper {
      * @return the error, or, if it lacks a path or locations, a copy of it with the path or the
      * locations of the error GraphQL Java made of the exception, each filled in independently
      */
-    private static GraphQLError located(GraphQLError handled, GraphQLError error) {
+    private GraphQLError located(Throwable exception, GraphQLError handled, GraphQLError error) {
         boolean hasPath = handled.getPath() != null;
         boolean hasLocations = handled.getLocations() != null && !handled.getLocations().isEmpty();
         if (hasPath && hasLocations) {
             return handled;
         }
-        return GraphqlErrorBuilder.newError()
-                .message(handled.getMessage())
-                .errorType(handled.getErrorType())
-                .extensions(handled.getExtensions())
+        return complete(exception, handled, error)
                 .path(hasPath ? handled.getPath() : error.getPath())
                 .locations(hasLocations ? handled.getLocations() : error.getLocations())
                 .build();
     }
 
+    /**
+     * Copies an error of the application, which may lack the message and the type that every error
+     * has. The exception of an error without a message is logged, as nothing else tells its cause,
+     * and the error has the id that it was logged with.
+     *
+     * @param exception the exception that the error is reported for
+     * @param own       the error of the application
+     * @param error     the error GraphQL Java made of the exception
+     * @return a copy of the application's error, without its path and locations
+     */
+    private GraphqlErrorBuilder<?> complete(Throwable exception, GraphQLError own, GraphQLError error) {
+        String message = own.getMessage();
+        ErrorClassification errorType = own.getErrorType();
+        Map<String, Object> extensions = own.getExtensions();
+        if (message == null) {
+            message = errorsConfiguration.getDefaultMessage();
+            extensions = extensions == null ? new LinkedHashMap<>(2) : new LinkedHashMap<>(extensions);
+            extensions.put(ERROR_ID, log(exception, error));
+        }
+        return GraphqlErrorBuilder.newError()
+                .message(message)
+                .errorType(errorType != null ? errorType : graphql.ErrorType.DataFetchingException)
+                .extensions(extensions);
+    }
+
+    /**
+     * @return the id that the exception was logged with, which lets the error that a client reports
+     * be found in the log
+     */
+    private static String log(Throwable exception, GraphQLError error) {
+        String errorId = UUID.randomUUID().toString();
+        LOG.error("Exception while fetching data ({}) [errorId={}]: {}", error.getPath(), errorId, exception.getMessage(), exception);
+        return errorId;
+    }
+
     private GraphQLError report(Throwable exception, GraphQLError error) {
         if (exception instanceof GraphQLError graphQLError) {
-            return GraphqlErrorBuilder.newError()
-                    .message(graphQLError.getMessage())
-                    .errorType(graphQLError.getErrorType())
-                    .extensions(graphQLError.getExtensions())
+            return complete(exception, graphQLError, error)
                     .path(error.getPath())
                     .locations(error.getLocations())
                     .build();
@@ -317,16 +347,12 @@ final class GraphQLErrorMapper {
                     .locations(error.getLocations())
                     .build();
         }
-        // the id, logged with the exception and reported with the masked error, lets the error a
-        // client reports be found in the log
-        String errorId = UUID.randomUUID().toString();
-        LOG.error("Exception while fetching data ({}) [errorId={}]: {}", error.getPath(), errorId, message, exception);
         return GraphqlErrorBuilder.newError()
                 .message(errorsConfiguration.getDefaultMessage())
                 .errorType(GraphQLErrorType.INTERNAL_ERROR)
                 .path(error.getPath())
                 .locations(error.getLocations())
-                .extensions(Map.of(ERROR_ID, errorId))
+                .extensions(Map.of(ERROR_ID, log(exception, error)))
                 .build();
     }
 
