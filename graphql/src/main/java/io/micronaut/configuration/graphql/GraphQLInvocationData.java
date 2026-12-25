@@ -34,6 +34,8 @@ public class GraphQLInvocationData {
     @Nullable
     private final String operationName;
     private final Map<String, Object> variables;
+    private final boolean queryOnly;
+    private final boolean queryOnlyChecked;
 
     /**
      * Default constructor.
@@ -43,9 +45,46 @@ public class GraphQLInvocationData {
      * @param variables     the variables
      */
     public GraphQLInvocationData(String query, @Nullable String operationName, @Nullable Map<String, Object> variables) {
+        this(query, operationName, variables, false);
+    }
+
+    /**
+     * Constructor that states whether only a query operation may be executed.
+     *
+     * @param query         the query
+     * @param operationName the operation name
+     * @param variables     the variables
+     * @param queryOnly     whether only a query operation may be executed, as for a request received over {@code GET}
+     * @since 5.2.0
+     */
+    public GraphQLInvocationData(String query, @Nullable String operationName, @Nullable Map<String, Object> variables, boolean queryOnly) {
+        this(query, operationName, variables, queryOnly, false);
+    }
+
+    private GraphQLInvocationData(String query,
+                                  @Nullable String operationName,
+                                  @Nullable Map<String, Object> variables,
+                                  boolean queryOnly,
+                                  boolean queryOnlyChecked) {
         this.query = query;
         this.operationName = operationName;
         this.variables = variables != null ? variables : Collections.emptyMap();
+        this.queryOnly = queryOnly;
+        this.queryOnlyChecked = queryOnlyChecked;
+    }
+
+    /**
+     * Creates query-only invocation data for a query and operation name that the caller has
+     * already checked to execute a query only, as {@link GraphQLController} does for a {@code GET}
+     * request.
+     *
+     * @param query         the checked query
+     * @param operationName the checked operation name
+     * @param variables     the variables
+     * @return the invocation data
+     */
+    static GraphQLInvocationData checkedQueryOnly(String query, @Nullable String operationName, @Nullable Map<String, Object> variables) {
+        return new GraphQLInvocationData(query, operationName, variables, true, true);
     }
 
     /**
@@ -74,5 +113,29 @@ public class GraphQLInvocationData {
      */
     public Map<String, Object> getVariables() {
         return variables;
+    }
+
+    /**
+     * Returns whether only a query operation may be executed. This holds for a request received
+     * over {@code GET}: a {@link GraphQLInvocation} must then not execute a mutation or
+     * subscription, including one that a {@link GraphQLExecutionInputCustomizer} put in place of
+     * the original query.
+     *
+     * @return whether only a query operation may be executed
+     * @since 5.2.0
+     */
+    public boolean isQueryOnly() {
+        return queryOnly;
+    }
+
+    /**
+     * Whether the query and operation name were already checked to execute a query only. This is
+     * only set by {@link GraphQLController}, so query-only data created through the public
+     * constructor is always checked before execution.
+     *
+     * @return whether the query and operation name were already checked
+     */
+    boolean isQueryOnlyChecked() {
+        return queryOnlyChecked;
     }
 }

@@ -17,11 +17,7 @@ package io.micronaut.configuration.graphql;
 
 import graphql.ExecutionResult;
 import graphql.language.Document;
-import graphql.language.OperationDefinition;
 import graphql.parser.InvalidSyntaxException;
-import graphql.parser.Parser;
-import graphql.parser.ParserEnvironment;
-import graphql.parser.ParserOptions;
 import jakarta.inject.Inject;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.http.HttpHeaders;
@@ -45,6 +41,7 @@ import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.core.async.publisher.Publishers;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -162,19 +159,21 @@ public class GraphQLController {
         Map<String, Object> variablesMap = convertVariablesJson(variables);
         Document document;
         try {
-            document = Parser.parse(ParserEnvironment.newParserEnvironment()
-                    .document(query)
-                    .parserOptions(ParserOptions.getDefaultOperationParserOptions())
-                    .build());
+            document = GetOperations.parse(query);
         } catch (InvalidSyntaxException e) {
             // The operation cannot be known, so the document is not executed. The syntax error is
             // reported as GraphQL Java reports it.
             return syntaxError(e);
         }
-        if (!isQueryOnly(document, operationName)) {
+        if (!GetOperations.isQueryOnly(document, operationName)) {
             return Publishers.just(methodNotAllowed());
         }
-        return executeRequest(query, operationName, variablesMap, httpRequest);
+        // a GraphQLExecutionInputCustomizer can replace the query, so the invocation checks the
+        // document it executes again, and fails with NotAllowedException if it is not a query
+        MutableHttpResponse<String> httpResponse = HttpResponse.status(HttpStatus.OK);
+        GraphQLInvocationData invocationData = GraphQLInvocationData.checkedQueryOnly(query, operationName, variablesMap);
+        return Flux.from(executeRequest(invocationData, httpRequest, httpResponse))
+                .onErrorResume(GetOperations.NotAllowedException.class, e -> Mono.just(methodNotAllowed()));
     }
 
     /**
@@ -320,33 +319,6 @@ public class GraphQLController {
         return executeRequest(body, null, null, httpRequest);
     }
 
-    /**
-     * Whether a GET request can only execute a query operation. This fails closed: unless the
-     * document holds only queries, the operation the request selects must be found without doubt,
-     * so a document that GraphQL Java could resolve to a mutation or subscription is never
-     * executed.
-     *
-     * @param document      the parsed GraphQL document
-     * @param operationName the requested operation name
-     * @return whether the request executes a query, or fails without executing anything
-     */
-    private static boolean isQueryOnly(Document document, @Nullable String operationName) {
-        List<OperationDefinition> operations = document.getDefinitionsOfType(OperationDefinition.class);
-        if (operations.stream().allMatch(operation -> operation.getOperation() == OperationDefinition.Operation.QUERY)) {
-            // whatever is selected is a query, or execution fails
-            return true;
-        }
-        List<OperationDefinition> selected;
-        if (operationName == null) {
-            selected = operations;
-        } else {
-            selected = operations.stream()
-                    .filter(operation -> operationName.equals(operation.getName()))
-                    .toList();
-        }
-        return selected.size() == 1 && selected.getFirst().getOperation() == OperationDefinition.Operation.QUERY;
-    }
-
     private Publisher<MutableHttpResponse<String>> syntaxError(InvalidSyntaxException e) {
         ExecutionResult executionResult = ExecutionResult.newExecutionResult()
                 .addError(e.toInvalidSyntaxError())
@@ -357,7 +329,7 @@ public class GraphQLController {
     }
 
     private MutableHttpResponse<String> methodNotAllowed() {
-        String message = "Only query operations can be executed over GET, use POST to execute a mutation or subscription";
+        String message = GetOperations.NOT_ALLOWED_MESSAGE;
         return HttpResponse.<String>status(METHOD_NOT_ALLOWED)
                 .header(HttpHeaders.ALLOW, HttpMethod.POST.name())
                 .contentType(MediaType.APPLICATION_JSON_TYPE)
@@ -412,7 +384,9 @@ public class GraphQLController {
                     GraphQLRequestBody batchRequest = Objects.requireNonNullElseGet(request, GraphQLRequestBody::new);
                     String query = batchRequest.getQuery() == null ? "" : batchRequest.getQuery();
                     MutableHttpResponse<String> operationHttpResponse = HttpResponse.status(HttpStatus.OK);
-                    return Flux.from(executeGraphQLRequest(query, batchRequest.getOperationName(), batchRequest.getVariables(), httpRequest, operationHttpResponse));
+                    return Flux.from(executeGraphQLRequest(
+                            new GraphQLInvocationData(query, batchRequest.getOperationName(), batchRequest.getVariables()),
+                            httpRequest, operationHttpResponse));
                 })
                 .collectList()
                 .map(graphQLResponseBodies -> batchHttpResponse.body(graphQLJsonSerializer.serialize(graphQLResponseBodies)));
@@ -529,17 +503,21 @@ public class GraphQLController {
             @Nullable Map<String, Object> variables,
             HttpRequest httpRequest) {
         MutableHttpResponse<String> httpResponse = HttpResponse.status(HttpStatus.OK);
-        Publisher<GraphQLResponseBody> responseBody = executeGraphQLRequest(query, operationName, variables, httpRequest, httpResponse);
+        return executeRequest(new GraphQLInvocationData(query, operationName, variables), httpRequest, httpResponse);
+    }
+
+    private Publisher<MutableHttpResponse<String>> executeRequest(
+            GraphQLInvocationData invocationData,
+            HttpRequest httpRequest,
+            MutableHttpResponse<String> httpResponse) {
+        Publisher<GraphQLResponseBody> responseBody = executeGraphQLRequest(invocationData, httpRequest, httpResponse);
         return Publishers.map(responseBody, graphQLResponseBody -> httpResponse.body(graphQLJsonSerializer.serialize(graphQLResponseBody)));
     }
 
     private Publisher<GraphQLResponseBody> executeGraphQLRequest(
-            String query,
-            @Nullable String operationName,
-            @Nullable Map<String, Object> variables,
+            GraphQLInvocationData invocationData,
             HttpRequest httpRequest,
             MutableHttpResponse<String> httpResponse) {
-        GraphQLInvocationData invocationData = new GraphQLInvocationData(query, operationName, variables);
         // create empty response entity first and pass it to GraphQLInvocation
         Publisher<ExecutionResult> executionResult = graphQLInvocation.invoke(invocationData, httpRequest, httpResponse);
         return graphQLExecutionResultHandler.handleExecutionResult(executionResult);
