@@ -40,6 +40,7 @@ import graphql.language.Value;
 import graphql.parser.Parser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -87,6 +88,7 @@ final class SchemaValidator {
     private static final String WITHOUT_PROPERTY = "does not include the property";
     private static final String THE_ARGUMENT = " has the argument ";
     private static final String DATA_FETCHING_ENVIRONMENT = "graphql.schema.DataFetchingEnvironment";
+    private static final String VALID = "jakarta.validation.Valid";
     /**
      * The kinds of operations, in the order in which the problems of their fields are reported.
      */
@@ -351,8 +353,10 @@ final class SchemaValidator {
                         + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter, field);
                 continue;
             }
-            checkInput(boundType(definition, parameter.getType()), parameter.getGenericType(),
-                    new Usage(parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")"));
+            Usage usage = new Usage(parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")");
+            Type<?> bound = boundType(definition, parameter.getType());
+            checkCascade(bound, parameter, parameter.getGenericType(), usage);
+            checkInput(bound, parameter.getGenericType(), usage);
         }
         checkUnbound(binding, coordinate, unbound);
         checkResult(binding, field, coordinate);
@@ -937,6 +941,88 @@ final class SchemaValidator {
     }
 
     /**
+     * Fails for a {@code @Valid} on an {@code InputValue}, unless its type argument has one too: Bean
+     * Validation then validates the {@code InputValue}, which has no constraints, and not the input
+     * object in it, so the constraints of the input object are silently not checked.
+     *
+     * @param at   the argument, or what is validated of the input field, which has the {@code @Valid}
+     * @param type its type
+     */
+    private void checkCascade(Type<?> schemaType, Element at, ClassElement type, Usage usage) {
+        if (registry.getTypeOrNull(TypeInfo.typeInfo(schemaType).getName()) instanceof InputObjectTypeDefinition) {
+            checkCascade(schemaType, type, hasValid(at.getAnnotationMetadata()), usage);
+        }
+    }
+
+    private void checkCascade(Type<?> schemaType, ClassElement type, boolean valid, Usage usage) {
+        if (JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE) && (valid || hasValid(type.getTypeAnnotationMetadata()))
+                && !isValidated(schemaType, JavaTypes.elementType(type))) {
+            problems.fail(usage, " is an InputValue with @Valid, which does not validate the input object in it. "
+                    + (isKapt(usage.at())
+                    ? "Compile with KSP and annotate its type argument instead, as in InputValue<@Valid Input>, which kapt does not keep"
+                    : "Annotate its type argument instead, as in InputValue<@Valid Input>"));
+            return;
+        }
+        ClassElement value = JavaTypes.unwrapInput(type);
+        if (nullable(schemaType) instanceof ListType list && JavaTypes.isCollection(value)) {
+            checkCascade(list.getType(), JavaTypes.elementType(value), false, usage.element());
+        }
+    }
+
+    /**
+     * @return whether a type has a {@code @Valid}, or what it wraps, or its elements
+     */
+    private static boolean isValidated(Type<?> schemaType, ClassElement type) {
+        if (hasValid(type.getTypeAnnotationMetadata())) {
+            return true;
+        }
+        ClassElement value = JavaTypes.unwrapInput(type);
+        if (value != type) {
+            return isValidated(schemaType, value);
+        }
+        return nullable(schemaType) instanceof ListType list && JavaTypes.isCollection(type)
+                && isValidated(list.getType(), JavaTypes.elementType(type));
+    }
+
+    private static Type<?> nullable(Type<?> type) {
+        return type instanceof NonNullType nonNull ? nonNull.getType() : type;
+    }
+
+    private static boolean hasValid(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(VALID);
+    }
+
+    /**
+     * @param type   the class of an input object
+     * @param target what sets an input field
+     * @return what is validated of the input field: the properties of an input object are, so for a
+     * constructor parameter the property of its name, with the type that the property has, unless
+     * only the parameter has a {@code @Valid}
+     */
+    private static InputTarget validated(Type<?> schemaType, ClassElement type, InputTarget target) {
+        if (target.element() instanceof ParameterElement parameter) {
+            for (PropertyElement property : type.getBeanProperties()) {
+                if (property.getName().equals(parameter.getName())) {
+                    ClassElement propertyType = property.getGenericType();
+                    return hasValid(property.getAnnotationMetadata()) || isValidated(schemaType, propertyType)
+                            ? new InputTarget(property, propertyType) : target;
+                }
+            }
+        }
+        return target;
+    }
+
+    /**
+     * @return whether the element is compiled by kapt, whose stubs lack the annotations of type
+     * arguments
+     */
+    private boolean isKapt(Element at) {
+        MemberElement member = at instanceof ParameterElement parameter ? parameter.getMethodElement()
+                : at instanceof MemberElement own ? own : null;
+        return member != null && context.getLanguage() == VisitorContext.Language.JAVA && isKotlin(member.getDeclaringType());
+    }
+
+    /**
      * @return whether an argument or input field that a client omits has a value that is not null:
      * that of the schema, or that of a Kotlin constructor, which the runtime calls with its default
      * arguments, unlike a resolver method. A Kotlin type that is not nullable has that value for an
@@ -1016,7 +1102,10 @@ final class SchemaValidator {
             String coordinate = typeName + "." + field.getName();
             Usage fieldUsage = new Usage(target.element(), field, "The input field " + coordinate);
             checkDefaultValue(field, target, coordinate, fieldUsage);
-            checkInput(boundType(field, target.type()), target.type(), fieldUsage);
+            Type<?> bound = boundType(field, target.type());
+            InputTarget validated = validated(bound, type, target);
+            checkCascade(bound, validated.element(), validated.type(), fieldUsage);
+            checkInput(bound, target.type(), fieldUsage);
         }
     }
 
