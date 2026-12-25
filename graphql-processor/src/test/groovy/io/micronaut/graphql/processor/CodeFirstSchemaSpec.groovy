@@ -1397,6 +1397,90 @@ enum Genre {
         sdl.contains("enum Color {\n  RED\n  GREEN\n}")
     }
 
+    void "an enum of a library whose constants implement an abstract method is an input and an output"() {
+        given: "the class file of such an enum is abstract and sealed, which javac does not report for one of the same compilation"
+        compileLibrary("Genre", '''
+            package lib;
+
+            public enum Genre {
+                FICTION { @Override public String shelf() { return "A"; } },
+                HISTORY { @Override public String shelf() { return "B"; } };
+
+                public abstract String shelf();
+            }
+            ''')
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import lib.Genre;
+
+            @Introspected
+            record BookInput(String title, Genre genre, List<Genre> others) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Genre favorite(Genre genre, List<Genre> genres) { return genre; }
+
+                @Mutation
+                Genre add(BookInput book) { return book.genre(); }
+            }
+            ''')
+
+        then:
+        sdl.contains("  favorite(genre: Genre, genres: [Genre]): Genre\n")
+        sdl.contains("input BookInput {\n  title: String\n  genre: Genre\n  others: [Genre]\n}")
+        sdl.contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+    }
+
+    void "an enum of a library whose constants have bodies is one member of the sealed type that permits it"() {
+        given:
+        compileLibrary("Media", '''
+            package lib;
+
+            public sealed interface Media permits Media.Channel, Media.Film {
+
+                String getTitle();
+
+                @io.micronaut.core.annotation.Introspected
+                enum Channel implements Media {
+                    NEWS { @Override public String getTitle() { return "News"; } },
+                    SPORT { @Override public String getTitle() { return "Sport"; } };
+
+                    @Override public abstract String getTitle();
+                }
+
+                @io.micronaut.core.annotation.Introspected
+                final class Film implements Media {
+                    @Override public String getTitle() { return "Film"; }
+                }
+            }
+            ''')
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                lib.Media media() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("interface Media {\n  title: String\n}")
+        sdl.contains("type Channel implements Media {\n  title: String\n}")
+        sdl.contains("type Film implements Media {\n  title: String\n}")
+    }
+
     void "the parameters of a class compiled without their names cannot name the arguments and input fields of the schema"() {
         given:
         Path library = Files.createTempDirectory(libraryDir, "unnamed-library")
@@ -3824,6 +3908,19 @@ interface Titled {
                     AstPrinter.printAst(new Document(GeneratedModuleWriter.parse(sdl)))
         }
         return sdl
+    }
+
+    /**
+     * Compiles a class of a library, which the compilations of the test then have on their classpath.
+     */
+    private void compileLibrary(String simpleName, String source) {
+        Path library = Files.createTempDirectory(libraryDir, "library")
+        Path file = library.resolve(simpleName + ".java")
+        Files.writeString(file, source)
+        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), file.toString()) == 0
+        Files.delete(file)
+        classpath << library
     }
 
     /**
