@@ -16,7 +16,16 @@ snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-
 
 Every `DataLoaderRegistrar` bean is invoked once before each operation starts, populating a fresh per-request `DataLoaderRegistry` so cached keys are never shared across requests. Any `org.dataloader.instrumentation.DataLoaderInstrumentation` beans (including Micronaut Micrometer metrics and OpenTelemetry tracing) automatically instrument those loaders.
 
-A batch function that the registry of the operation dispatches runs in the propagated context of the operation, on whatever thread that is. Only the call of the batch function does: callbacks that run later, and a batch that a `ValueCache` or a `BatchLoaderScheduler` starts on another thread, do not get the context. Each event of a subscription starts with empty caches in those loaders, which also drops the values primed in them, so prime only what the batch function can load again. When events overlap, a batch function can get a key twice. An event that begins while an earlier one is still being executed gets its own copies of those loaders, with the same batch functions and options, so neither gets a value that the other one loads. Resolvers must then look a loader up in their environment or take it as a parameter: a reference that you keep to a loader is to the one of the operation, which its events share. A `ValueCache` or a `CacheMap` that a loader is given, and the loaders of a `DataLoaderRegistry` bean, are left as they are. A loader that a resolver adds to the registry during the operation also keeps its cache between the events, so clear it yourself if an event must load afresh. A `DelegatingDataLoader` of a registrar is neither wrapped nor copied, so its batch function does not get the context, and overlapping events share it.
+A batch function that the registry of the operation dispatches runs in the propagated context of the operation, on whatever thread that is. Only the call of the batch function does: callbacks that run later, and a batch that a `ValueCache` or a `BatchLoaderScheduler` starts on another thread, do not get the context. A `DelegatingDataLoader` of a registrar is not wrapped, so its batch function does not get the context.
+
+Each event of a subscription gets its own copies of those loaders, with the same batch functions and options and with empty caches, so it loads afresh and never gets a value that another event loaded. Prime only what the batch function can load again: a copy does not have the primed values. The following are shared by the events:
+
+* A `ValueCache` or a `CacheMap` that a loader is given, and the loaders of a `DataLoaderRegistry` bean. They are left as they are.
+* A `DelegatingDataLoader` of a registrar. Its cache is emptied when an event begins, but events that overlap can get values of each other.
+* A loader that you keep a reference to. It is never that of an event, so what you prime through it does not reach the events. Look the loader up in the environment, or take it as a parameter.
+* All loaders, if an instrumentation gives data fetchers an environment type of its own, or if a `GraphQLExecutionInputCustomizer` replaces the registry of the operation.
+
+A loader that a resolver adds to the registry while an event is executed belongs to that event.
 
 == Supplying a custom `DataLoaderRegistry` bean
 

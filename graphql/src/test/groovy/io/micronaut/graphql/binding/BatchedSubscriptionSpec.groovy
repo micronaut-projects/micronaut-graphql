@@ -77,8 +77,8 @@ class BatchedSubscriptionSpec extends Specification {
 
         then:
         values == ["1:1", "1:2", "1:3"]
-        // nothing stays cached once an event is complete
-        registrar.registry.getDataLoader("Item.value").getCacheMap().size() == 0
+        // nothing stays cached once an event is complete, since the loader is that of the event
+        registrar.registry.getDataLoader("Item.value") == null
     }
 
     void "a query still caches the batched fields of equal objects"() {

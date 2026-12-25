@@ -17,8 +17,12 @@ package io.micronaut.graphql
 
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.schema.DataFetchingEnvironment
+import graphql.schema.PropertyDataFetcher
+import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
+import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
@@ -27,7 +31,9 @@ import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
+import io.micronaut.graphql.binding.RuntimeWiringConfigurer
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
 import org.dataloader.BatchLoaderEnvironment
@@ -162,7 +168,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         def first = new CompletableFuture<Item>()
         def second = new CompletableFuture<Item>()
         api.gate.putAll(["1": first, "2": second])
-        def subscription = subscribe(context, "subscription { item { gate { late kept } } }", received, mode)
+        def subscription = subscribe(context, "subscription { item { gate { late own kept } } }", received, mode)
 
         when: "both events wait for their parent field"
         registrar.price = 20
@@ -179,20 +185,19 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         ExecutionResult two = received.poll(5, TimeUnit.SECONDS)
 
         then: "a cache map that the registrar chose is still shared"
-        gate(one) == [late: 20, kept: 20]
-        gate(two) == [late: 30, kept: 20]
+        gate(one) == [late: 20, own: 20, kept: 20]
+        gate(two) == [late: 30, own: 30, kept: 20]
 
         and: "the options of the loader hold for both events"
         registrar.lateBatches.get() == 2
-        registrar.registry.statistics.loadCount == 2
-        registrar.registry.statistics.batchLoadCount == 2
+        registrar.statistics.statistics.batchLoadCount == 2
 
         when: "a third event comes, once the others are complete"
         registrar.price = 40
         api.events.tryEmitNext(new Item("3")).orThrow()
 
         then:
-        gate(received.poll(5, TimeUnit.SECONDS)) == [late: 40, kept: 20]
+        gate(received.poll(5, TimeUnit.SECONDS)) == [late: 40, own: 40, kept: 20]
 
         cleanup:
         subscription?.dispose()
@@ -200,6 +205,58 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
 
         where:
         mode << ["level", "chaining", "exhausted"]
+    }
+
+    void "a load that its resolver does not wait for completes once its event ends, with #mode dispatching"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        Api api = context.getBean(Api)
+        context.getBean(Registrar).price = 20
+        def first = new CompletableFuture<Item>()
+        api.gate.put("1", first)
+        def subscription = subscribe(context, "subscription { item { aside gate { id } } }", new LinkedBlockingQueue<>(), mode)
+
+        when: "the first event is still being executed when the second one ends"
+        api.events.tryEmitNext(new Item("1")).orThrow()
+        api.events.tryEmitNext(new Item("2")).orThrow()
+
+        then:
+        api.aside["2"].get(5, TimeUnit.SECONDS) == 20
+
+        when:
+        first.complete(new Item("1"))
+
+        then:
+        api.aside["1"].get(5, TimeUnit.SECONDS) == 20
+
+        cleanup:
+        subscription?.dispose()
+        context.close()
+
+        where:
+        mode << ["level", "chaining", "exhausted"]
+    }
+
+    void "events that come one at a time are all executed alike"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        Api api = context.getBean(Api)
+        context.getBean(Registrar).price = 20
+
+        and: "a source that gives an event as soon as it is asked for"
+        api.source = Flux.range(1, 5).map { new Item("$it") }
+
+        when: "each event is asked for as the previous one is given, and its batch completes on another thread"
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("subscription { item { primed } }").build())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS)
+        def events = Flux.from((Publisher<ExecutionResult>) result.getData()).limitRate(1).collectList().toFuture()
+
+        then: "what is primed through a reference that was kept reaches none of them"
+        events.get(10, TimeUnit.SECONDS)*.data*.item*.primed == [20] * 5
+
+        cleanup:
+        context.close()
     }
 
     void "an event does not get a value that an earlier one read before it began"() {
@@ -304,11 +361,11 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         final AtomicInteger lateBatches = new AtomicInteger()
         final CountDownLatch read = new CountDownLatch(1)
         final CountDownLatch giveBack = new CountDownLatch(1)
-        volatile DataLoaderRegistry registry
+        final SimpleStatisticsCollector statistics = new SimpleStatisticsCollector()
+        volatile DataLoader<String, Integer> held
 
         @Override
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
-            this.registry = registry
             BatchLoader<String, Integer> values = { List<String> keys ->
                 batches.add(keys.toSorted())
                 CompletableFuture.completedFuture(keys.collect { it == "stock" ? price + 1 : price })
@@ -322,7 +379,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
             registry.register("kept", DataLoaderFactory.newDataLoader(cached,
                     DataLoaderOptions.newOptions().setCacheMap(keptValues).build()))
             registry.register("late", DataLoaderFactory.newDataLoader(cached, DataLoaderOptions.newOptions()
-                    .setStatisticsCollector { new SimpleStatisticsCollector() }
+                    .setStatisticsCollector { statistics }
                     .setInstrumentation(new DataLoaderInstrumentation() {
                         @Override
                         DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> loader, List<?> keys,
@@ -331,6 +388,11 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
                             return null
                         }
                     }).build()))
+            BatchLoader<String, Integer> slow = { List<String> keys ->
+                CompletableFuture.supplyAsync({ keys.collect { price } }, CompletableFuture.delayedExecutor(10, TimeUnit.MILLISECONDS))
+            }
+            held = DataLoaderFactory.newDataLoader("slow", slow)
+            registry.register("slow", held)
             BatchLoader<String, Integer> immediate = { List<String> keys ->
                 int value = price
                 if (read.count > 0) {
@@ -346,17 +408,26 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
 
     @Introspected
     static record Item(String id) {
+        // GraphQL Java gives the environment to a getter that takes it, and takes its data fetcher for a trivial one
+        Object getOwn(DataFetchingEnvironment environment) {
+            return environment.getDataLoader("late").load("late")
+        }
     }
 
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
-    static class Schema implements TypeDefinitionRegistryConfigurer {
+    static class Schema implements TypeDefinitionRegistryConfigurer, RuntimeWiringConfigurer {
+        @Override
+        void configure(RuntimeWiring.Builder builder) {
+            builder.type(TypeRuntimeWiring.newTypeWiring("Item").dataFetcher("own", new PropertyDataFetcher("own")))
+        }
+
         @Override
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { item: Item }
-                type Item { price: Int, stock: Int, cached: Int, kept: Int, late: Int, immediate: Int, gate: Item }
+                type Item { id: String, own: Int, aside: String, primed: Int, price: Int, stock: Int, cached: Int, kept: Int, late: Int, immediate: Int, gate: Item }
             """))
         }
     }
@@ -364,7 +435,11 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
     @GraphQLApi
     @Requires(property = "spec.name", value = SPEC)
     static class Api {
+        @Inject
+        Registrar registrar
         volatile Sinks.Many<Item> events
+        volatile Publisher<Item> source
+        final Map<String, CompletableFuture<Integer>> aside = new ConcurrentHashMap<>()
         final Map<String, CompletableFuture<Item>> gate = new ConcurrentHashMap<>()
         final CountDownLatch blocked = new CountDownLatch(1)
         final CountDownLatch release = new CountDownLatch(1)
@@ -376,6 +451,9 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
 
         @Subscription
         Publisher<Item> item() {
+            if (source != null) {
+                return source
+            }
             events = Sinks.many().unicast().onBackpressureBuffer()
             return events.asFlux()
         }
@@ -413,6 +491,18 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         @Field
         CompletionStage<Integer> late(@Source Item item, DataLoader<String, Integer> late) {
             return late.load("late")
+        }
+
+        @Field
+        String aside(@Source Item item, DataLoader<String, Integer> late) {
+            aside.put(item.id(), late.load("aside"))
+            return "loading"
+        }
+
+        @Field
+        CompletionStage<Integer> primed(@Source Item item, DataLoader<String, Integer> slow) {
+            registrar.held.prime("primed", -1)
+            return slow.load("primed")
         }
 
         @Field
