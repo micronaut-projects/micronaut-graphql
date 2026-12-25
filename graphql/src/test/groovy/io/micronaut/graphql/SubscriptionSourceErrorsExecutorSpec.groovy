@@ -33,6 +33,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.core.propagation.ThreadPropagatedContextElement
 import io.micronaut.graphql.annotation.GraphQLError
 import jakarta.inject.Singleton
 import org.reactivestreams.FlowAdapters
@@ -46,6 +47,8 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
 
 class SubscriptionSourceErrorsExecutorSpec extends Specification {
@@ -126,6 +129,34 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
         events*.getData() == [[whose: "alice"]]
     }
 
+    void "a source that is a publisher of the JDK and of Reactive Streams gives its events"() {
+        when:
+        List<Signal<ExecutionResult>> signals = signals("both")
+
+        then:
+        signals*.onNext == [true, false]
+        signals[0].get().getData() == [both: 1]
+    }
+
+    void "an execution ends when the context of the request cannot be restored for the source of a future"() {
+        given:
+        SchemaFactory.pending = new CompletableFuture<>()
+        FailingOnce element = new FailingOnce()
+        CompletableFuture<ExecutionResult> execution = PropagatedContext.empty().plus(element).propagate({
+            context.getBean(GraphQLExecutor)
+                    .execute(GraphQLRequest.builder("subscription { whose }").build()).toCompletableFuture()
+        } as Supplier)
+
+        when:
+        element.fail = true
+        SchemaFactory.pending.complete(Flux.just("alice"))
+        ExecutionResult result = execution.get(10, TimeUnit.SECONDS)
+
+        then:
+        !element.fail
+        result.errors*.message == ["UnsupportedOperationException"]
+    }
+
     private List<Signal<ExecutionResult>> signals(String field) {
         ExecutionResult result = context.getBean(GraphQLExecutor)
                 .execute(GraphQLRequest.builder("subscription { $field }").build()).toCompletableFuture().join()
@@ -165,7 +196,7 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                 type Thing implements Named { name: String }
                 type Subscription {
                     handled: Int, thrown: Int, deferred: Int, assertion: Int, fatal: Int, fatalThrow: Int, unresolved: Named,
-                    flow: Int, failed: Int, whose: String
+                    flow: Int, both: Int, failed: Int, whose: String
                 }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -180,6 +211,7 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                             .dataFetcher("flow", {
                                 FlowAdapters.toFlowPublisher(Flux.error(new IllegalStateException()))
                             } as DataFetcher)
+                            .dataFetcher("both", { new BothPublisher() } as DataFetcher)
                             .dataFetcher("failed", {
                                 CompletableFuture.failedFuture(new IllegalStateException())
                             } as DataFetcher)
@@ -199,6 +231,35 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                                 .build())
                     } as DataFetcherExceptionHandler)
                     .build()
+        }
+    }
+
+    static class BothPublisher implements Flow.Publisher<Object>, Publisher<Object> {
+        @Override
+        void subscribe(Flow.Subscriber<? super Object> subscriber) {
+            FlowAdapters.toFlowPublisher(Flux.just(1)).subscribe(subscriber)
+        }
+
+        @Override
+        void subscribe(Subscriber<? super Object> subscriber) {
+            Flux.just(1).subscribe(subscriber)
+        }
+    }
+
+    static class FailingOnce implements ThreadPropagatedContextElement<Object> {
+        volatile boolean fail
+
+        @Override
+        Object updateThreadContext() {
+            if (fail) {
+                fail = false
+                throw new UnsupportedOperationException()
+            }
+            return null
+        }
+
+        @Override
+        void restoreThreadContext(Object oldState) {
         }
     }
 

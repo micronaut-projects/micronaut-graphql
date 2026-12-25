@@ -182,14 +182,16 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             stage.whenComplete((value, failure) -> {
                 if (failure != null) {
                     recorded.completeExceptionally(failure);
-                } else {
+                    return;
+                }
+                try {
                     recorded.complete(recordingFailure(value, context));
+                } catch (Throwable e) {
+                    // such as an element of the propagated context that cannot be restored
+                    recorded.completeExceptionally(e);
                 }
             });
             return recorded;
-        }
-        if (source instanceof Flow.Publisher<?> publisher) {
-            return recordingFailure(FlowAdapters.toPublisher(publisher), context);
         }
         if (source instanceof DataFetcherResult<?> result) {
             return ((DataFetcherResult<Object>) result).transform(builder -> builder.data(recordingFailure(result.getData(), context)));
@@ -200,6 +202,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             return OperationPropagatedContext.call(context.get(PropagatedContext.class),
                             () -> ContextFlux.<Object>inCurrent((Publisher<Object>) publisher))
                     .doOnError(failure -> context.put(SOURCE_FAILURE_KEY, failure));
+        }
+        // after the check for a Publisher: the adapter returns a source that is both as it is
+        if (source instanceof Flow.Publisher<?> publisher) {
+            return recordingFailure(FlowAdapters.toPublisher(publisher), context);
         }
         return source;
     }
