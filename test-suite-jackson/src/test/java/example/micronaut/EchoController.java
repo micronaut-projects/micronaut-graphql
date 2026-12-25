@@ -22,4 +22,15 @@ class EchoController {
         Map<String, Object> book = Map.of("title", "Matter", "chapters", List.of(Map.of("title", "Factory", "pages", 12)));
         return Map.of("data", Map.of("value", variables, "book", book));
     }
+
+    @Post("/person")
+    Map<String, Object> person(@Body Map<String, Object> request) {
+        Map<?, ?> variables = (Map<?, ?>) request.get("variables");
+        if (variables.get("contact") instanceof Map<?, ?> contact) {
+            return Map.of("data", Map.of("contact", contact.keySet().toString()));
+        }
+        Map<?, ?> person = (Map<?, ?>) variables.get("person");
+        // fails for another name
+        return Map.of("data", Map.of("echo", Map.of("firstName", person.get("firstName"))));
+    }
 }

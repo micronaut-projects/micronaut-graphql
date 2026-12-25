@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.annotation.Value
 import jakarta.inject.Singleton
 import org.slf4j.LoggerFactory
 import reactor.core.publisher.Flux
@@ -238,7 +239,7 @@ class GraphQLErrorsSpec extends Specification {
         result.data == [ok: "ok", (field): null]
         result.errors.size() == 1
         result.errors[0].message == message
-        result.errors[0].path == [field]
+        result.errors[0].path == path
         result.errors[0].errorType == type
 
         and: "an error that says nothing of its cause is logged, with the id that it is reported with, beside its own extensions"
@@ -246,17 +247,21 @@ class GraphQLErrorsSpec extends Specification {
         logged.size() == (message == "Internal server error" ? 1 : 0)
         logged.every { it.formattedMessage.contains(result.errors[0].extensions.errorId as String) }
         logged.every { it.throwableProxy.className == exception.name }
-        result.errors[0].extensions?.findAll { it.key != "errorId" } ?: [:] == extensions
+        (result.errors[0].extensions?.findAll { it.key != "errorId" } ?: [:]) == extensions
 
         cleanup:
         logger.detachAppender(appender)
 
         where:
-        field       | properties                | exception               | message                 | type                                | extensions
-        "aborted"   | [:]                       | AbortExecutionException | "Internal server error" | ErrorType.ExecutionAborted          | [:]
-        "empty"     | [:]                       | IncompleteException     | "Internal server error" | ErrorType.DataFetchingException     | [code: 7]
-        "untyped"   | [:]                       | IncompleteException     | "No type"               | ErrorType.DataFetchingException     | [code: 7]
-        "empty"     | ["spec.incomplete": true] | IncompleteException     | "Internal server error" | ErrorType.DataFetchingException     | [code: 7]
+        field       | properties                | exception               | message                 | type                                | extensions | path
+        "aborted"   | [:]                       | AbortExecutionException | "Internal server error" | ErrorType.ExecutionAborted          | [:]        | ["aborted"]
+        "empty"     | [:]                       | IncompleteException     | "Internal server error" | ErrorType.DataFetchingException     | [code: 7]  | ["empty"]
+        "untyped"   | [:]                       | IncompleteException     | "No type"               | ErrorType.DataFetchingException     | [code: 7]  | ["untyped"]
+        "empty"     | ["spec.incomplete": true] | IncompleteException     | "Internal server error" | ErrorType.DataFetchingException     | [code: 7]  | ["empty"]
+        // a handler's error with a path and locations of its own
+        "empty"     | ["spec.incomplete": true, "spec.coordinates": true] | IncompleteException     | "Internal server error" | ErrorType.DataFetchingException     | [code: 7]  | ["custom"]
+        "untyped"   | ["spec.incomplete": true, "spec.coordinates": true] | IncompleteException     | "No type"               | ErrorType.DataFetchingException     | [code: 7]  | ["custom"]
+        "typed"     | ["spec.incomplete": true, "spec.coordinates": true] | IncompleteException     | "Internal server error" | ErrorType.ValidationError           | [code: 7]  | ["custom"]
     }
 
     void "the distance of a type to its supertypes counts superclasses and interfaces"() {
@@ -284,7 +289,7 @@ class GraphQLErrorsSpec extends Specification {
         @Singleton
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
-                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, waited: String, argument(id: ID): String, ok: String, aborted: String, empty: String, untyped: String }
+                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, waited: String, argument(id: ID): String, ok: String, aborted: String, empty: String, untyped: String, typed: String }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
@@ -297,6 +302,7 @@ class GraphQLErrorsSpec extends Specification {
                             .dataFetcher("ok", { "ok" } as DataFetcher)
                             .dataFetcher("aborted", { throw new AbortExecutionException() } as DataFetcher)
                             .dataFetcher("empty", { throw new IncompleteException(null) } as DataFetcher)
+                            .dataFetcher("typed", { throw new IncompleteException(null, ErrorType.ValidationError) } as DataFetcher)
                             .dataFetcher("untyped", { throw new IncompleteException("No type") } as DataFetcher)
                             .dataFetcher("checked", { throw new IOException("checked") } as DataFetcher)
                             .dataFetcher("waited", { CompletableFuture.failedFuture(new BookNotFoundException("2")).get() } as DataFetcher))
@@ -318,21 +324,17 @@ class GraphQLErrorsSpec extends Specification {
     }
 
     /**
-     * An error without a type, though every error should have one.
+     * An error that may lack a message or a type, though every error should have both.
      */
     static class IncompleteException extends RuntimeException implements graphql.GraphQLError {
-        IncompleteException(String message) {
+        List<Object> path
+        List<graphql.language.SourceLocation> locations
+
+        final graphql.ErrorClassification errorType
+
+        IncompleteException(String message, graphql.ErrorClassification errorType = null) {
             super(message)
-        }
-
-        @Override
-        List<graphql.language.SourceLocation> getLocations() {
-            return null
-        }
-
-        @Override
-        graphql.ErrorClassification getErrorType() {
-            return null
+            this.errorType = errorType
         }
 
         @Override
@@ -344,8 +346,15 @@ class GraphQLErrorsSpec extends Specification {
     @Singleton
     @Requires(property = "spec.incomplete")
     static class IncompleteHandler implements GraphQLExceptionHandler<IncompleteException> {
+        @Value('${spec.coordinates:false}')
+        boolean coordinates
+
         @Override
         graphql.GraphQLError handle(IncompleteException exception, graphql.GraphQLError error) {
+            if (coordinates) {
+                exception.path = ["custom"]
+                exception.locations = [new graphql.language.SourceLocation(7, 9)]
+            }
             return exception
         }
     }

@@ -52,6 +52,8 @@ final class Observations {
     private final PropagatedContext context;
     private final AtomicBoolean completed = new AtomicBoolean();
     private final List<GraphQLError> payloadErrors = Collections.synchronizedList(new ArrayList<>());
+    // guarded by payloadErrors: the final payload, once its errors were added
+    private @Nullable DelayedIncrementalPartialResult added;
     /**
      * Whether the caller subscribed to the payloads, which then complete the observations.
      */
@@ -141,21 +143,34 @@ final class Observations {
             boolean timedOut = last.getIncremental() != null && last.getIncremental().stream()
                     .anyMatch(item -> item.getErrors() != null
                             && item.getErrors().stream().anyMatch(error -> error.getErrorType() == GraphQLErrorType.TIMEOUT));
-            addErrors(last);
-            // the last payload of an operation that is ended says why: it timed out, or it is
-            // shutting down
-            stopped(timedOut ? GraphQLRequestOutcome.TIMEOUT : GraphQLRequestOutcome.CANCELLED);
+            // a last payload that was not delivered was made to end the operation, and says why:
+            // it timed out, or it is shutting down. A delivered one leaves the outcome alone
+            if (addErrors(last)) {
+                stopped(timedOut ? GraphQLRequestOutcome.TIMEOUT : GraphQLRequestOutcome.CANCELLED);
+            }
             completeWith(first);
         }
     }
 
-    private void addErrors(DelayedIncrementalPartialResult payload) {
-        if (payload.getIncremental() != null) {
-            for (IncrementalPayload item : payload.getIncremental()) {
-                if (item.getErrors() != null) {
-                    payloadErrors.addAll(item.getErrors());
+    // false for the final payload if its errors were added before
+    private boolean addErrors(DelayedIncrementalPartialResult payload) {
+        synchronized (payloadErrors) {
+            if (payload == added) {
+                // the last one, whose delivery and the end of the payloads both add its errors
+                return false;
+            }
+            if (!payload.hasNext()) {
+                // the others are added once, and are not kept while the next is pending
+                added = payload;
+            }
+            if (payload.getIncremental() != null) {
+                for (IncrementalPayload item : payload.getIncremental()) {
+                    if (item.getErrors() != null) {
+                        payloadErrors.addAll(item.getErrors());
+                    }
                 }
             }
+            return true;
         }
     }
 

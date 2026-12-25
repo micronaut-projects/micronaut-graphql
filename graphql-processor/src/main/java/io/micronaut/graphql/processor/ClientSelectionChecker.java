@@ -411,28 +411,18 @@ final class ClientSelectionChecker {
      * @return the properties that are read, by their JSON names; one whose name is not known is left out, with a warning
      */
     private Map<String, Element> readProperties(ClassElement type, GraphQLCompositeType schemaType) {
-        JsonNames names = JsonNames.read(type);
+        JsonNames names = JsonNames.read(type, parent.isDatabind());
         Set<String> withoutName = new HashSet<>();
         Map<String, Element> properties = new LinkedHashMap<>();
         Map<String, PropertyElement> beanProperties = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             beanProperties.put(property.getName(), property);
         }
-        type.getPrimaryConstructor().ifPresent(constructor -> {
-            for (ParameterElement parameter : constructor.getParameters()) {
-                PropertyElement property = beanProperties.get(parameter.getName());
-                if (ClientOperationChecker.isIgnored(parameter) || property != null && ClientOperationChecker.isIgnored(property)) {
-                    continue;
-                }
-                // the annotations of the parameter count before those of the property
-                String name = names.of(property == null || JsonNames.explicit(parameter) != null ? parameter : property, parameter.getName());
-                if (name == null) {
-                    withoutName.add(parameter.getName());
-                } else {
-                    properties.put(name, parameter);
-                }
-            }
-        });
+        ParameterElement[] parameters = type.getPrimaryConstructor().map(MethodElement::getParameters)
+            .orElse(ParameterElement.ZERO_PARAMETER_ELEMENTS);
+        for (ParameterElement parameter : parameters) {
+            readParameter(parameter, beanProperties.get(parameter.getName()), names, properties, withoutName);
+        }
         for (PropertyElement property : beanProperties.values()) {
             if (property.isReadOnly() || ClientOperationChecker.isIgnored(property)) {
                 continue;
@@ -445,9 +435,23 @@ final class ClientSelectionChecker {
             }
         }
         if (!withoutName.isEmpty()) {
-            parent.warnOfNames(type, "the selected fields of " + schemaType.getName());
+            parent.warnOfNames(type, names, "the selected fields of " + schemaType.getName());
         }
         return properties;
+    }
+
+    private static void readParameter(ParameterElement parameter, @Nullable PropertyElement property, JsonNames names,
+                                      Map<String, Element> properties, Set<String> withoutName) {
+        if (ClientOperationChecker.isIgnored(parameter) || property != null && ClientOperationChecker.isIgnored(property)) {
+            return;
+        }
+        // the annotations of the parameter count before those of the property
+        String name = names.of(property == null || JsonNames.explicit(parameter) != null ? parameter : property, parameter.getName());
+        if (name == null) {
+            withoutName.add(parameter.getName());
+        } else {
+            properties.put(name, parameter);
+        }
     }
 
     private Selections rootSelections() {

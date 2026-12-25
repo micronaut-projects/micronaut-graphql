@@ -39,8 +39,9 @@ final class CompleteEventScanner {
     private int length;
     private boolean firstLine = true;
     private boolean afterCarriageReturn;
-    private boolean complete;
-    private boolean data;
+    // of the event that is being read: whether it is named complete, and whether it has data
+    private boolean named;
+    private boolean withData;
 
     /**
      * @param chunk the next bytes of the stream
@@ -80,16 +81,16 @@ final class CompleteEventScanner {
             }
         }
         if (text.isEmpty()) {
-            boolean ends = complete && !data;
-            complete = false;
-            data = false;
+            boolean ends = named && !withData;
+            named = false;
+            withData = false;
             return ends;
         }
         if (text.startsWith(EVENT) || text.equals("event")) {
             // the last name of an event is its name
-            complete = text.equals(EVENT + COMPLETE) || text.equals(EVENT + " " + COMPLETE);
+            named = text.equals(EVENT + COMPLETE) || text.equals(EVENT + " " + COMPLETE);
         } else if (text.startsWith(DATA + ":") || text.equals(DATA)) {
-            data = true;
+            withData = true;
         }
         return false;
     }
