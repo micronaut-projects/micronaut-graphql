@@ -150,7 +150,9 @@ event: complete
 data:
 ----
 
-If the subscription's source fails, the stream ends with a `next` event that holds an error and then the `complete` event. The source's exception message is not sent. A request that is not executed gets a status code and a JSON body, as for a request that accepts `application/graphql-response+json`. Examples are a document that does not validate and a request an interceptor refuses. Closing the connection cancels the operation.
+If the subscription's source fails, the stream ends with a `next` event that holds an error and then the `complete` event. The source's exception message is not sent. A request that is not executed gets a status code and a JSON body, as for a request that accepts `application/graphql-response+json`. Examples are a document that does not validate and a request an interceptor refuses. Closing the connection cancels the operation. The stream of a subscription starts with a comment, which clients ignore, so that the server notices a client that leaves before the first event.
+
+The events of a subscription arrive in the order in which its source emits them, over graphql-ws too, so an event whose fields take long to complete holds back those behind it. To get each event as soon as it completes instead, set `SubscriptionExecutionStrategy.KEEP_SUBSCRIPTION_EVENTS_ORDERED` to `false` in the `GraphQLContext` of the execution, for example in a `GraphQLExecutionInputCustomizer`.
 
 .src/main/resources/application.yml
 [configuration]
