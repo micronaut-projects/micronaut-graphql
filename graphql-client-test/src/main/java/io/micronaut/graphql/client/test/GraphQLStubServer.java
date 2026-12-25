@@ -355,7 +355,7 @@ public final class GraphQLStubServer implements AutoCloseable {
          * {@code text/plain} for another one.
          *
          * @param status the HTTP status, from 200 to 599
-         * @param body   the body, empty for status {@code 204} or {@code 304}
+         * @param body   the body, empty for status {@code 204}, {@code 205} or {@code 304}
          * @return the server
          * @throws IllegalArgumentException if the status is out of range, or a status that has no
          * body is given one
@@ -365,7 +365,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             if (status < 200 || status > 599) {
                 throw new IllegalArgumentException("The status of a stubbed response must be from 200 to 599, not " + status);
             }
-            if ((status == 204 || status == 304) && !body.isEmpty()) {
+            if ((status == 204 || status == 205 || status == 304) && !body.isEmpty()) {
                 throw new IllegalArgumentException("A response with status " + status + " has no body: stub it with \"\"");
             }
             return put(new Answer(status, body));

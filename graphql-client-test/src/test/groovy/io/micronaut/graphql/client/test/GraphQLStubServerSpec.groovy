@@ -330,6 +330,7 @@ class GraphQLStubServerSpec extends Specification {
         199    | ""   | "from 200 to 599, not 199"
         600    | ""   | "from 200 to 599, not 600"
         204    | "x"  | "status 204 has no body"
+        205    | "x"  | "status 205 has no body"
         304    | "{}" | "status 304 has no body"
     }
 
@@ -341,7 +342,7 @@ class GraphQLStubServerSpec extends Specification {
         send(post('{"operationName":"Book"}')).statusCode() == status
 
         where:
-        status << [204, 304]
+        status << [204, 205, 304]
     }
 
     private HttpRequest post(String body) {
