@@ -1,8 +1,12 @@
 package io.micronaut.graphql
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.GraphQLError
 import graphql.schema.DataFetcher
 import graphql.schema.DataFetchingEnvironment
 import graphql.schema.idl.RuntimeWiring
@@ -15,6 +19,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import org.slf4j.LoggerFactory
 import reactor.core.Disposable
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
@@ -38,6 +43,7 @@ class InFlightFetchCancellationSpec extends Specification {
     static volatile CountDownLatch STARTED = new CountDownLatch(1)
     static volatile CountDownLatch PUBLISHER_CANCELLED = new CountDownLatch(1)
     static volatile CountDownLatch INTERRUPTED = new CountDownLatch(1)
+    static final List<String> RESOLVED = new CopyOnWriteArrayList<>()
     static final ExecutorService EXECUTOR = Executors.newCachedThreadPool()
 
     @AutoCleanup
@@ -48,6 +54,7 @@ class InFlightFetchCancellationSpec extends Specification {
     def setup() {
         PENDING.set(null)
         CONTEXT.set(null)
+        RESOLVED.clear()
         STARTED = new CountDownLatch(1)
         PUBLISHER_CANCELLED = new CountDownLatch(1)
         INTERRUPTED = new CountDownLatch(1)
@@ -132,6 +139,43 @@ class InFlightFetchCancellationSpec extends Specification {
 
         and: "the event that the cancelled fetch completes is not delivered"
         received.isEmpty()
+    }
+
+    void "the errors of the event that cancelling a subscription completes are neither resolved nor logged"() {
+        given:
+        start(null)
+        Logger logger = (Logger) LoggerFactory.getLogger(GraphQLErrorMapper)
+        ListAppender<ILoggingEvent> appender = new ListAppender<>()
+        appender.start()
+        logger.addAppender(appender)
+
+        when:
+        ExecutionResult result = execute("subscription { ticks { pending } }").get(5, TimeUnit.SECONDS)
+        List<ExecutionResult> received = new CopyOnWriteArrayList<>()
+        Disposable subscription = Flux.from(result.getData() as Publisher<ExecutionResult>).subscribe { received.add(it) }
+        assert STARTED.await(5, TimeUnit.SECONDS)
+
+        then: "an event that fails while someone subscribes to it reports its error"
+        conditions.eventually {
+            assert received.size() == 1
+        }
+        received[0].errors*.message == ["Internal server error"]
+        RESOLVED == ["failed"]
+        appender.list.size() == 1
+
+        when:
+        subscription.dispose()
+
+        then:
+        conditions.eventually {
+            assert PENDING.get().cancelled
+        }
+        received.size() == 1
+        RESOLVED == ["failed"]
+        appender.list.size() == 1
+
+        cleanup:
+        logger.detachAppender(appender)
     }
 
     void "a pending value that cannot be cancelled does not keep the others from being cancelled"() {
@@ -238,7 +282,7 @@ class InFlightFetchCancellationSpec extends Specification {
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
                 type Query { pending: String, publisher: String, offloaded: String, quick: String }
-                type Subscription { tick: Tick }
+                type Subscription { tick: Tick, ticks: Tick }
                 type Tick { pending: String }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -269,11 +313,28 @@ class InFlightFetchCancellationSpec extends Specification {
                                 CompletableFuture.supplyAsync({ "done" }, EXECUTOR)
                             } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
-                            .dataFetcher("tick", { Flux.just([:]).concatWith(Flux.never()) } as DataFetcher))
+                            .dataFetcher("tick", { Flux.just([:]).concatWith(Flux.never()) } as DataFetcher)
+                            .dataFetcher("ticks", { Flux.just([failed: true], [:]).concatWith(Flux.never()) } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Tick")
-                            .dataFetcher("pending", { pending() } as DataFetcher))
+                            .dataFetcher("pending", { DataFetchingEnvironment environment ->
+                                if (environment.source.failed) {
+                                    throw new IllegalStateException("failed")
+                                }
+                                pending()
+                            } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "InFlightFetchCancellationSpec")
+    static class RecordingResolver implements GraphQLExceptionResolver {
+
+        @Override
+        GraphQLError resolve(Throwable exception, GraphQLError error) {
+            RESOLVED.add(exception.message)
+            return null
         }
     }
 }
