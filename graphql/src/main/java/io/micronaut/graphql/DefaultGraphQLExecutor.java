@@ -704,10 +704,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         try {
             ExecutionResult mapped = error != null
                     ? errorMapper.failed(StreamErrors.unwrap(error))
-                    : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
+                    : errorMapper.mapErrors(withoutCancelledEvents(executionResult, fetches),
+                            executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
             if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
-                // cancelling a pending fetch completes it, and GraphQL Java may then give an event as
-                // the subscription is cancelled, which is not delivered
+                // an event whose errors were being mapped as the subscription was cancelled is not
+                // delivered either
                 Flux<?> cancellable = Flux.from(events)
                         .doOnCancel(cancel)
                         .filter(event -> !fetches.isCancelled())
@@ -718,6 +719,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } catch (Throwable failure) {
             result.completeExceptionally(failure);
         }
+    }
+
+    /**
+     * Drops the events that GraphQL Java gives once a subscription is cancelled: cancelling a
+     * pending fetch completes it, and with it the event that waits for it. No one receives such an
+     * event, so its errors, which are those of the cancellation, are neither resolved nor logged.
+     */
+    private static ExecutionResult withoutCancelledEvents(ExecutionResult executionResult, InFlightFetches fetches) {
+        if (executionResult.isDataPresent() && executionResult.getData() instanceof Publisher<?> events) {
+            Flux<?> delivered = Flux.from(events).filter(event -> !fetches.isCancelled());
+            return executionResult.transform(builder -> builder.data(delivered));
+        }
+        return executionResult;
     }
 
     /**

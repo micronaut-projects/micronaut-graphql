@@ -468,6 +468,55 @@ type Shelf {
         definition != null
     }
 
+    void "a @Valid of an InputValue fails the compilation of a Groovy resolver, unless its type argument has one: #type"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books(filter: BookFilter): [Book!]! }
+            type Book { title: String! }
+            input BookFilter { title: String }
+            ''')
+
+        when:
+        String message = null
+        try {
+            buildBeanDefinition('test.GroovyApi', """
+                package test
+
+                import io.micronaut.core.annotation.Introspected
+                import io.micronaut.graphql.annotation.*
+                import io.micronaut.graphql.InputValue
+                import jakarta.validation.Valid
+
+                @Introspected
+                class Book {
+                    String title
+                }
+
+                @Introspected
+                class BookFilter {
+                    String title
+                }
+
+                @GraphQLApi
+                class GroovyApi {
+                    @Query
+                    List<Book> books($type filter) { [] }
+                }
+                """)
+        } catch (Throwable e) {
+            message = e.message
+        }
+
+        then:
+        valid ? message == null : message.contains("The argument Query.books(filter) is an InputValue with @Valid, which does not validate"
+                + " the input object in it")
+
+        where:
+        type                             | valid
+        "@Valid InputValue<BookFilter>"  | false
+        "InputValue<@Valid BookFilter>"  | true
+    }
+
     void "a Groovy resolver that does not match the schema fails the compilation"() {
         when:
         buildBeanDefinition('test.GroovyApi', '''
