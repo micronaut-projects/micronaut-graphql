@@ -497,6 +497,11 @@ class GraphQLClientSpec extends Specification {
         values == ["a"]
     }
 
+    void "a subscription over server-sent events ends with a complete event that has no data"() {
+        expect:
+        server.applicationContext.getBean(CannedClient.Sse).values("complete-without-data").collectList().block(Duration.ofSeconds(10)) == ["a"]
+    }
+
     void "a subscription over server-sent events outlives the read timeout of the client while it is quiet"() {
         given:
         EmbeddedServer quiet = ApplicationContext.run(EmbeddedServer, ["micronaut.http.client.read-timeout": "1s"])
@@ -896,6 +901,7 @@ class GraphQLClientSpec extends Specification {
 
         expect:
         canned.deferredBlocking("defer-sse-without-complete") == new CannedClient.DeferredBook("1", "Initial", "Deferred")
+        canned.deferredBlocking("defer-sse-complete-without-data") == new CannedClient.DeferredBook("1", "Initial", "Whole")
 
         when: "the stream ends though its last payload announced another"
         canned.deferredBlocking("defer-sse-truncated")
@@ -979,6 +985,7 @@ class GraphQLClientSpec extends Specification {
         "defer-multipart-unannounced" || 2
         "defer-multipart-empty"       || 0
         "defer-sse-incomplete"        || 1
+        "defer-sse-incomplete-without-data" || 1
         "defer-sse-unannounced"       || 2
         "defer-sse-empty"             || 0
     }
