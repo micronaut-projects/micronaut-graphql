@@ -32,13 +32,13 @@ IMPORTANT: With Jackson Databind, set `jackson.serialization-inclusion` to `ALWA
 |`graphql.execution.document-cache.maximum-size` (`1000`), `enabled` (`true`)
 |Turn the cache off with `enabled`. 6.0 also has `maximum-weight` (`1048576`) and `maximum-document-length` (`65536`).
 
-|`protection.max-depth` (`0`, no limit)
+|`protection.max-depth` (`0`, only the limit of GraphQL Java)
 |`graphql.execution.limits.max-depth` (`15`)
-|6.0 limits by default.
+|6.0 has a lower limit by default.
 
-|`protection.max-complexity` (`0`, no limit)
+|`protection.max-complexity` (`0`, only the limit of GraphQL Java)
 |`graphql.execution.limits.max-complexity` (`500`)
-|6.0 limits by default. It counts each fragment spread. Set `count-fragments` to `deduplicated` to count as GraphQL Java does.
+|6.0 has a lower limit by default. It counts each fragment spread. Set `count-fragments` to `deduplicated` to count as GraphQL Java does.
 
 |`protection.max-depth-observe-only`, `protection.max-complexity-observe-only` (`false`)
 |`graphql.execution.limits.observe-only-depth`, `observe-only-complexity`, `observe-only` (`false`)
@@ -50,7 +50,7 @@ IMPORTANT: With Jackson Databind, set `jackson.serialization-inclusion` to `ALWA
 
 |-
 |`graphql.execution.limits.max-tokens` (`15000`), `max-document-length` (`100000`), `max-errors` (`100`)
-|6.0 limits by default.
+|`max-tokens` has the default of GraphQL Java. The other two are limits of 6.0.
 |===
 
 == Schema and checks
@@ -61,7 +61,7 @@ IMPORTANT: With Jackson Databind, set `jackson.serialization-inclusion` to `ALWA
 
 |`schema.locations` (`+classpath:graphql/**/*.graphqls+`)
 |`graphql.schema.locations` (empty)
-|6.0 compiles the SDL of `src/main/resources/graphql` into the application. Set the key only to parse files at startup.
+|6.0 compiles the SDL of `src/main/resources/graphql` into the application. Set the key only to parse files when the application runs.
 
 |`schema.expected`
 |`graphql.schema.check-files` (`true`)
