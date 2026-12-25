@@ -53,27 +53,36 @@ interface VolumeCountContract {
 }
 
 abstract class VolumeCountBase : VolumeCountContract {
+    @Query
     override fun volumeCount(): Int = 1
 }
 
+// repeats the annotations, as with kapt nothing is taken from an interface; the KSP suite has these without
 @GraphQLApi
 class VolumeApi : VolumeContract, VolumeByIdContract<Volume> {
+    @Query
     override fun volume(id: String): Volume = Volume(id, "byId")
 
-    override fun volumes(limit: Int?): List<Volume> = listOf(Volume("1", "limit=$limit"))
+    @Query
+    override fun volumes(@Argument("first") limit: Int?): List<Volume> = listOf(Volume("1", "limit=$limit"))
 
-    override suspend fun volumeSuspend(other: String): String = "suspend $other"
+    @Query
+    override suspend fun volumeSuspend(@Argument("name") other: String): String = "suspend $other"
 
-    override fun volumeTenant(tenant: String?): String = "tenant=$tenant"
+    @Query
+    override fun volumeTenant(@ContextValue("tenant") tenant: String?): String = "tenant=$tenant"
 
-    override fun shout(volume: Volume, upper: Boolean?): String = "${volume.title}:$upper"
+    @Field
+    override fun shout(@Source volume: Volume, upper: Boolean?): String = "${volume.title}:$upper"
 
-    override fun batchedTitle(volumes: List<Volume>): List<String> = volumes.map { "batched ${it.title}" }
+    @Field
+    @Batched
+    override fun batchedTitle(@Source volumes: List<Volume>): List<String> = volumes.map { "batched ${it.title}" }
 
+    @Mutation
     override fun addVolume(title: String): Volume = Volume("2", title)
 }
 
-// repeats the annotations, as kapt does not see that a method with a primitive for a type argument implements the contract
 @GraphQLApi
 class VolumeNumberApi : VolumeNumberContract<Int> {
     @Query

@@ -303,7 +303,8 @@ The build copies the annotations onto the method of the class, as if they were w
 * An argument that the interface does not name with `@Argument` or `@GraphQLName` has the name of the parameter of the class.
 * The annotations of other libraries follow their own rules. `@Secured` is inherited. `@RolesAllowed` and `@ExecuteOn` are not, so put them on the class, see <<security, Security and Introspection>>. Annotations of MicroProfile GraphQL that declare a resolver method are not copied. Nor are nullability annotations and Javadoc, so repeat `@Nullable` and the like on the class.
 * A `@GraphQLApi` class that extends another one takes nothing for the methods that the other one has.
-* With kapt, the build fails for a Kotlin class whose method the compiler does not see as the one of the interface, as with a `List<T>` parameter, or a primitive for the `T` of a `Contract<T>`: repeat the annotations on it, the access annotations included, or use KSP. A value class for `T` needs KSP, with the field named, as in `@Query("price")`, since the name of the method is mangled. kapt leaves a method whose own signature has a value class out of what the processor sees, with no message. With KSP, override the methods that the class implements by delegation (`by`).
+* With kapt, a method of a Kotlin class takes nothing from an interface: repeat the annotations on it, the access annotations included, as the build tells you to, or use KSP, which a value class for a type variable needs, with the field named, as in `@Query("price")`. A method with a value class in its own signature is one that kapt does not show to the processor at all, with no message.
+* With KSP, override the methods that the class implements by delegation (`by`).
 * In Groovy, a property does not take the annotations: write the getter of the interface instead. The build fails otherwise.
 * Python has no interfaces: put the annotations on the methods of the class.
 

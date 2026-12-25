@@ -49,4 +49,12 @@ final class KaptStubs {
         }
         return false;
     }
+
+    /**
+     * @param nativeType the native type of a method of a stub
+     * @return whether Kotlin marks the method as an override
+     */
+    static boolean isOverride(Object nativeType) {
+        return nativeType instanceof JavaNativeElement element && element.element().getAnnotation(Override.class) != null;
+    }
 }

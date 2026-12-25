@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
@@ -75,7 +76,7 @@ final class ResolverContracts {
         if (isAnnotated(method)) {
             return;
         }
-        List<MethodElement> contracts = contracts(method);
+        List<MethodElement> contracts = contracts(method, context);
         if (contracts.isEmpty() || isInherited(method)) {
             return;
         }
@@ -94,38 +95,47 @@ final class ResolverContracts {
     }
 
     /**
-     * Fails a Kotlin class of kapt for which javac matches no method to an abstract resolver method
-     * of a contract, as for a {@code List<T>} parameter, a primitive type argument or a value class:
-     * the class would not take the annotations, nor inherit access rules.
+     * With kapt no method of a Kotlin class takes annotations from an interface, as javac does not
+     * see every method that Kotlin implements. This fails a class that may expect it to.
      *
      * @param type    a {@link GraphQLApi} class
      * @param context the visitor context
      */
-    static void checkHidden(ClassElement type, VisitorContext context) {
-        if (context.getLanguage() != VisitorContext.Language.JAVA || !KaptStubs.isKotlin(type.getNativeType())
-                || type.isAbstract() || type.isInterface()) {
+    static void checkKapt(ClassElement type, VisitorContext context) {
+        Set<ClassElement> hierarchy = JavaTypes.hierarchy(type);
+        if (type.isAbstract() || type.isInterface()
+                || hierarchy.stream().noneMatch(parent -> !parent.isInterface() && isStub(parent, context))) {
             return;
         }
-        JavaTypes.hierarchy(type).stream()
+        String message = "With kapt, " + type.getName() + " takes no resolver annotations from interfaces. Use KSP";
+        hierarchy.stream()
                 .filter(ClassElement::isInterface)
-                .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyAbstract()).stream())
-                .filter(contract -> isContract(contract) && isHidden(type, contract))
-                .forEach(contract -> context.fail("kapt hides whether " + type.getName() + " implements " + contract.getName() + " of "
-                        + contract.getDeclaringType().getName() + ": use KSP or repeat its annotations", type));
+                .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
+                .filter(ResolverContracts::isContract)
+                .forEach(contract -> {
+                    List<MethodElement> namesakes = type.getEnclosedElements(
+                            ElementQuery.ALL_METHODS.onlyConcrete().onlyInstance().named(contract.getName()));
+                    if (contract.isAbstract() && namesakes.stream().allMatch(method -> isStub(method.getDeclaringType(), context)
+                            && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))) {
+                        // kapt leaves out a method with a mangled name; one of a base class is no override
+                        context.fail(message, type);
+                    } else if (namesakes.stream().anyMatch(method -> isStub(method.getDeclaringType(), context)
+                            && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method))) {
+                        context.fail(message + ", or repeat the annotations of " + contract.getDeclaringType().getName() + "."
+                                + contract.getName() + ", access annotations included", type);
+                    }
+                });
     }
 
     /**
-     * @return whether no method of the class is matched to the contract method, though one with its
-     * name and number of parameters, and no annotations of its own, may implement it, or there is
-     * none of the name, as kapt leaves out a method that has a mangled name
+     * @return whether the method itself says whether it is a resolver method
      */
-    private static boolean isHidden(ClassElement type, MethodElement contract) {
-        List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyConcrete().named(contract.getName()));
-        List<MethodElement> candidates = namesakes.stream()
-                .filter(method -> method.getParameters().length == contract.getParameters().length)
-                .toList();
-        return namesakes.stream().noneMatch(method -> method.overrides(contract))
-                && (namesakes.isEmpty() || !candidates.isEmpty() && candidates.stream().noneMatch(ResolverContracts::isAnnotated));
+    private static boolean isDecided(MethodElement method) {
+        return method.hasAnnotation(GraphQLIgnore.class) || KINDS.stream().anyMatch(method::hasStereotype);
+    }
+
+    private static boolean isStub(ClassElement type, VisitorContext context) {
+        return context.getLanguage() == VisitorContext.Language.JAVA && KaptStubs.isKotlin(type.getNativeType());
     }
 
     /**
@@ -137,7 +147,7 @@ final class ResolverContracts {
      * @param context the visitor context
      */
     static void warn(MethodElement method, VisitorContext context) {
-        List<MethodElement> contracts = contracts(method);
+        List<MethodElement> contracts = contracts(method, context);
         if (contracts.isEmpty() || isInherited(method)) {
             return;
         }
@@ -190,9 +200,12 @@ final class ResolverContracts {
 
     /**
      * @return the methods of interfaces that the method implements and that declare a resolver
-     * method, without those that another one of them overrides
+     * method, without those that another one of them overrides; none for a method of a stub of kapt
      */
-    private static List<MethodElement> contracts(MethodElement method) {
+    private static List<MethodElement> contracts(MethodElement method, VisitorContext context) {
+        if (isStub(method.getDeclaringType(), context)) {
+            return List.of();
+        }
         List<MethodElement> declaring = method.getOverriddenMethods().stream().filter(ResolverContracts::isContract).toList();
         return declaring.stream().filter(contract -> declaring.stream().noneMatch(other -> {
             String type = contract.getDeclaringType().getName();

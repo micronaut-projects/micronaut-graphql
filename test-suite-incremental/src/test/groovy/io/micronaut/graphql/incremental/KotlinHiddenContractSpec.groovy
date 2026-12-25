@@ -18,10 +18,10 @@ package io.micronaut.graphql.incremental
 import org.gradle.testkit.runner.TaskOutcome
 
 /**
- * Kotlin resolver contracts that javac does not see as implemented in the stubs of kapt, as for a
- * {@code List<T>} parameter: the class would take no annotations and inherit no access rule, so the
- * build fails. KSP sees what they implement. The modules are code-first, in which nothing else
- * would tell that a field is missing.
+ * With kapt no method of a Kotlin class takes annotations from an interface: javac does not see
+ * every method that Kotlin implements, as for a {@code List<T>} parameter. The build fails for a
+ * class that may expect it to, whether javac sees what it implements or not. KSP takes them. The
+ * modules are code-first, in which nothing else would tell that a field is missing.
  */
 class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
@@ -47,78 +47,104 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
     }
 
     /**
-     * @param repeated the annotations that the methods that kapt hides declare themselves
+     * @param repeated the annotations that the methods that implement a contract declare themselves
      * @param secured  the access annotation that they declare besides
+     * @param getter   the annotations of a property that implements a getter of a contract
      */
-    void sources(String repeated, String secured = "") {
+    void sources(String repeated, String secured = "", String getter = "") {
         file("src/main/kotlin/app/Api.kt", """
             package app
 
             import io.micronaut.graphql.annotation.*
             import io.micronaut.security.annotation.Secured
 
-            @Secured("ADMIN")
-            @java.lang.annotation.Inherited
-            annotation class AdminOnly
-
-            interface Weak<T> {
-                @Secured("ADMIN") @Query fun weak(ids: List<T>): String
+            interface Listed<T> {
+                @Query fun listed(ids: List<T>): String
             }
 
-            interface Open<T> {
-                @Secured("ADMIN") @Query fun open(ids: List<T>): String
-            }
-
-            interface Stereotype<T> {
-                @AdminOnly @Query fun stereotype(ids: List<T>): String
-            }
-
-            // javac matches the method to the weaker rule of the second interface only
-            interface Admin<T> {
-                @Secured("ADMIN") @Query fun both(ids: List<T>): String
-            }
-
-            interface Anonymous {
-                @Secured("isAnonymous()") fun both(ids: List<String>): String
+            interface Matched {
+                @Query fun matched(ids: List<String>): String
             }
 
             interface Primitive<T> {
                 @Query fun primitive(id: T): String
             }
 
+            interface Suspended {
+                @Query suspend fun suspended(id: String): String
+            }
+
+            interface ByDefault {
+                @Query fun byDefault(id: String): String = id
+            }
+
+            interface Property {
+                @get:Query val property: String
+            }
+
             interface InBase<T> {
                 @Query fun inBase(ids: List<T>): String
             }
 
-            @Secured("isAuthenticated()")
-            @GraphQLApi
-            open class WeakApi : Weak<String> {
-                ${repeated} ${secured}
-                override fun weak(ids: List<String>): String = ""
+            // a rule that javac does not tell the class of, and a contract that has none
+            interface Weak {
+                @Query fun weak(ids: List<String>): String
+            }
+
+            interface Admin<T> {
+                @Secured("ADMIN") fun weak(ids: List<T>): String
+            }
+
+            interface Beside<T> {
+                @Query fun beside(ids: List<T>): String
+            }
+
+            interface Described<T> {
+                @Query fun described(ids: List<T>): String
+            }
+
+            interface Generic<T> {
+                @Query fun redeclared(ids: List<T>): String
+            }
+
+            interface Redeclared : Generic<String> {
+                @Query override fun redeclared(ids: List<String>): String
             }
 
             @GraphQLApi
-            open class OpenApi : Open<String> {
-                ${repeated} ${secured}
-                override fun open(ids: List<String>): String = ""
+            open class ListedApi : Listed<String> {
+                ${repeated}
+                override fun listed(ids: List<String>): String = ""
             }
 
             @GraphQLApi
-            open class StereotypeApi : Stereotype<String> {
-                ${repeated} ${secured}
-                override fun stereotype(ids: List<String>): String = ""
-            }
-
-            @GraphQLApi
-            open class BothApi : Anonymous, Admin<String> {
-                ${repeated} ${secured}
-                override fun both(ids: List<String>): String = ""
+            open class MatchedApi : Matched {
+                ${repeated}
+                override fun matched(ids: List<String>): String = ""
             }
 
             @GraphQLApi
             open class PrimitiveApi : Primitive<Int> {
                 ${repeated}
                 override fun primitive(id: Int): String = ""
+            }
+
+            @GraphQLApi
+            open class SuspendedApi : Suspended {
+                ${repeated}
+                override suspend fun suspended(id: String): String = id
+            }
+
+            @GraphQLApi
+            open class ByDefaultApi : ByDefault {
+                ${repeated}
+                override fun byDefault(id: String): String = id
+            }
+
+            @GraphQLApi
+            open class PropertyApi : Property {
+                ${getter}
+                override val property: String = ""
             }
 
             open class PlainBase {
@@ -129,33 +155,39 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
             @GraphQLApi
             open class BaseApi : PlainBase(), InBase<String>
 
-            // what javac matches: a method beside an overload, one of a sibling, and a default method
-
-            interface Overloaded {
-                @Query fun overloaded(ids: List<String>): String
-            }
-
-            interface Sibling<T> {
-                @Query fun sibling(id: T): String
-
-                @Query fun byDefault(id: String): String = id
+            @Secured("isAnonymous()")
+            @GraphQLApi
+            open class WeakApi : Weak, Admin<String> {
+                ${repeated} ${secured}
+                override fun weak(ids: List<String>): String = ""
             }
 
             @GraphQLApi
-            open class MatchedApi : Overloaded, Sibling<String> {
-                override fun overloaded(ids: List<String>): String = ""
+            open class BesideApi : Beside<String> {
+                ${repeated}
+                override fun beside(ids: List<String>): String = ""
 
-                fun overloaded(id: Int): String = ""
+                @Query("besideOther")
+                open fun beside(id: Int): String = ""
+            }
 
-                override fun sibling(id: String): String = id
+            @GraphQLApi
+            open class DescribedApi : Described<String> {
+                ${repeated}
+                @GraphQLDescription("Described")
+                override fun described(ids: List<String>): String = ""
+            }
 
-                fun sibling(ids: List<String>): String = ""
+            @GraphQLApi
+            open class RedeclaredApi : Redeclared {
+                ${repeated}
+                override fun redeclared(ids: List<String>): String = ""
             }
             """)
     }
 
-    // kapt leaves a method with a mangled name out of its stubs, so repeating annotations on it does nothing
-    void valueClass() {
+    // what repeating annotations does not help: kapt leaves out a method with a mangled name
+    void unrepeatable() {
         file("src/main/kotlin/app/ValueApi.kt", """
             package app
 
@@ -171,49 +203,106 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
             @GraphQLApi
             open class ValueApi : Value<Id> {
                 override fun value(id: Id): String = id.value
+
+                open fun value(): String = ""
             }
             """)
     }
 
-    static List<String> hidden(String output) {
-        return output.findAll(/kapt hides whether [^\r\n]*/).unique().sort()
+    // nothing here expects anything of an interface; Kotlin writes the annotations of the interface
+    // on a method that delegates, so that it has them itself
+    void decided() {
+        file("src/main/kotlin/app/DecidedApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            interface Decided {
+                @Query fun own(): String
+
+                @Query fun ignored(): String
+
+                @Query fun inherited(): String = ""
+            }
+
+            @GraphQLApi
+            open class DecidedApi : Decided {
+                @Query
+                override fun own(): String = ""
+
+                @GraphQLIgnore
+                override fun ignored(): String = ""
+            }
+
+            interface Delegated {
+                @Query fun delegated(): String
+            }
+
+            class Delegate : Delegated {
+                override fun delegated(): String = ""
+            }
+
+            @GraphQLApi
+            open class DelegatedApi : Delegated by Delegate()
+            """)
     }
 
-    static String message(String type, String method, String contract) {
-        return "kapt hides whether app.${type} implements ${method} of app.${contract}: use KSP or repeat its annotations"
+    static List<String> errors(String output) {
+        return output.findAll(/With kapt, [^\r\n]*/).unique().sort()
     }
 
-    void "with kapt, the build fails for a contract method that javac does not see as implemented"() {
+    static String message(String type) {
+        return "With kapt, app.${type} takes no resolver annotations from interfaces. Use KSP"
+    }
+
+    static String message(String type, String contract) {
+        return message(type) + ", or repeat the annotations of app.${contract}, access annotations included"
+    }
+
+    void "with kapt, the build fails for a class that may expect annotations of an interface"() {
         given:
         sample("kapt")
         sources("")
-        valueClass()
+        unrepeatable()
+        decided()
 
         expect:
-        hidden(fail("compileKotlin").output) == [
-                message("BaseApi", "inBase", "InBase"),
-                message("BothApi", "both", "Admin"),
-                message("OpenApi", "open", "Open"),
-                message("PrimitiveApi", "primitive", "Primitive"),
-                message("StereotypeApi", "stereotype", "Stereotype"),
-                message("ValueApi", "value", "Value"),
-                message("WeakApi", "weak", "Weak"),
-        ]
+        errors(fail("compileKotlin").output) == [
+                message("BaseApi"),
+                message("BesideApi", "Beside.beside"),
+                message("ByDefaultApi", "ByDefault.byDefault"),
+                message("DescribedApi", "Described.described"),
+                message("ListedApi", "Listed.listed"),
+                message("MatchedApi", "Matched.matched"),
+                message("PrimitiveApi", "Primitive.primitive"),
+                message("PropertyApi", "Property.getProperty"),
+                message("RedeclaredApi", "Redeclared.redeclared"),
+                message("RedeclaredApi", "Generic.redeclared"),
+                message("SuspendedApi", "Suspended.suspended"),
+                message("ValueApi"),
+                message("WeakApi", "Weak.weak"),
+        ].sort()
 
-        when: "the methods repeat the annotations, which a value class does not allow"
+        when: "the methods repeat the annotations"
         delete("src/main/kotlin/app/ValueApi.kt")
-        sources("@Query", '@Secured("ADMIN")')
+        sources("@Query", '@Secured("ADMIN")', "@get:Query")
 
         then:
         build("compileKotlin").task(":compileKotlin").outcome == TaskOutcome.SUCCESS
     }
 
-    void "KSP sees what the methods implement"() {
+    void "KSP takes the annotations of the interfaces"() {
         given:
         sample("ksp")
         sources("")
+        decided()
 
-        expect:
-        build("compileKotlin").task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+        when:
+        def result = build("compileKotlin")
+        String schema = generatedOutputs().findAll { it.endsWith(".graphqls") }.collect { read("build/" + it) }.join("\n")
+
+        then:
+        result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+        ["listed", "matched", "suspended", "byDefault", "own", "inherited"].every { schema.contains(it) }
     }
 }

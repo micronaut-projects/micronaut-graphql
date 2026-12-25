@@ -16,19 +16,25 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
+import io.micronaut.graphql.annotation.Argument
+import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
 // end::imports[]
 
 // tag::clazz[]
 @GraphQLApi
 class ShelfApi : ShelfContract {
 
-    override fun shelf(limit: Int?): List<Book> { // <1>
+    @Query // repeated, as this project compiles with kapt
+    override fun shelf(@Argument("first") limit: Int?): List<Book> { // <1>
         val shelf = listOf(Book("3", "Provenance", 447, "leckie"))
         return if (limit == null) shelf else shelf.take(limit)
     }
 
-    override fun label(book: Book, upper: Boolean?): String =
+    @Field
+    override fun label(@Source book: Book, upper: Boolean?): String =
         if (upper == true) book.title.uppercase() else book.title
 }
 // end::clazz[]
