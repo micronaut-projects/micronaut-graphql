@@ -204,6 +204,10 @@ public final class GraphQLStubServer implements AutoCloseable {
         if (query != null && documentId != null) {
             throw new IllegalArgumentException("it has both a query and a documentId");
         }
+        // beside the hash of a persisted query, an empty document is none, as the server takes it
+        if ("".equals(query) && object(body.get("extensions")).get("persistedQuery") != null) {
+            query = null;
+        }
         OperationDefinition operation = query == null ? null : operation(Parser.parse(query), operationName);
         if (operationName == null && operation != null) {
             operationName = operation.getName();

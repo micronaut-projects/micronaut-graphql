@@ -416,6 +416,20 @@ class GraphQLStubServerSpec extends Specification {
         stub.requests().empty
     }
 
+    void "an empty document beside the hash of a persisted query is none: #method"() {
+        when:
+        def response = send(method == "GET" ? get(request) : post(request))
+
+        then:
+        response.body().contains("PersistedQueryNotFound")
+        stub.requests()[0].query() == null
+
+        where:
+        method | request
+        "GET"  | "query=&extensions=%7B%22persistedQuery%22%3A%7B%22sha256Hash%22%3A%22abc%22%7D%7D"
+        "POST" | '{"query":"","extensions":{"persistedQuery":{"sha256Hash":"abc"}}}'
+    }
+
     void "parameters of a wrong type are refused: #method #request"() {
         given:
         stub.on("Book").thenData(BOOK)
