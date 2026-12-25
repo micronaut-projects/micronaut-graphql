@@ -31,12 +31,13 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     static final String SCHEMA = '''
         type Query { node: Node nodes: [[Node!]!] thing: Thing things: [Thing!]! book: Book find(q: String): Node shelf: Shelf events: Subscription }
-        type Shelf { id: ID! item: Node }
+        type Shelf { id: ID! item: Node items: [Node] }
         interface Node { id: ID! near: Node }
         type Book implements Node { id: ID! near: Node title: String related: [Thing!] }
         type Film implements Node { id: ID! near: Node minutes: Int related: [Thing!] }
         union Thing = Book | Film
         type Subscription { changed: Node }
+        directive @stream(if: Boolean = true, label: String, initialCount: Int = 0) on FIELD
         directive @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
         '''
 
@@ -234,7 +235,20 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["a deferred fragment with a label, of a fragment that another class reads without it",
             SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
             '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }',
-            '{ left: shelf { ...F_2 } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }\nfragment F_2 on Shelf { ... @defer(label: "x") { item { __typename id } } }'],
+            '{ left: shelf { ...F_2 } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }\nfragment F_2 on Shelf { ... @defer(label: "F_2:x") { item { __typename id } } }'],
+        ["labels of a fragment that three classes read in three ways",
+            SHELF + """
+                @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id) {}
+                @Serdeable record Plain(@Nullable Strict a, @Nullable Strict b) {}
+                @Serdeable record ByA(@Nullable Named a, @Nullable Strict b) {}
+                @Serdeable record ByB(@Nullable Strict a, @Nullable Named b) {}
+                @Serdeable record Shelves(@Nullable ByA left, @Nullable Plain middle, @Nullable ByB right) {}
+                """, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
+            '{ left: shelf { ...F } middle: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { a: item { id } ...G @defer(label: """x""") items @stream(label: "s") { id } } fragment G on Shelf { b: item { id } }',
+            '{ left: shelf { ...F_2 } middle: shelf { ...F } right: shelf { ...F_3 } } fragment F on Shelf { a: item { id } ...G @defer(label: """x""") items @stream(label: "s") { id } } fragment G on Shelf { b: item { id } }'
+                + '\nfragment G_2 on Shelf { b: item { __typename id } }'
+                + '\nfragment F_2 on Shelf { a: item { __typename id } ...G @defer(label: """F_2:x""") items @stream(label: "F_2:s") { id } }'
+                + '\nfragment F_3 on Shelf { a: item { id } ...G_2 @defer(label: """F_3:x""") items @stream(label: "F_3:s") { id } }'],
         ["a field that only one subtype reads by it",
             INFO + """
                 @JsonSubTypes({@JsonSubTypes.Type(value = RB.class, name = "Book"), @JsonSubTypes.Type(value = RF.class, name = "Film")})
@@ -286,6 +300,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         then:
         operation.stringValue(PREPARED, "document").get() == sent
         operation.stringValue(PREPARED, "sha256").get() == sha256(sent)
+        // GraphQL Java checks this only in some versions, not in the one that validates the document here
+        labels(operation.stringValue(PREPARED, "document").get()).countBy { it }.every { it.value == 1 }
         lastParser.diagnosticCollector.diagnostics.any {
             // javac puts the source of the method after the first line of a message
             String note = it.getMessage(Locale.ROOT)
@@ -538,6 +554,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         String nullable = returnType.contains(".") ? "" : "@Nullable "
         String parameters = document.contains('$a') ? "boolean a" : ""
         "@GraphQLOperation(documentName = \"op\"$operationName) $nullable$returnType named($parameters);"
+    }
+
+    private static List<String> labels(String document) {
+        (document =~ /label: "+([^"]+)"/).collect { it[1] }
     }
 
     private static String sha256(String text) {

@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor;
 
 import graphql.language.Definition;
+import graphql.language.Directive;
 import graphql.language.Document;
 import graphql.language.FragmentDefinition;
 import graphql.language.FragmentSpread;
@@ -25,10 +26,10 @@ import graphql.language.Selection;
 import graphql.language.SelectionSet;
 import graphql.language.SelectionSetContainer;
 import graphql.language.SourceLocation;
+import graphql.language.StringValue;
 import io.micronaut.graphql.processor.ClientSelectionChecker.Place;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,7 +60,8 @@ final class TypenameInjector {
     private final Map<String, FragmentDefinition> fragments = new LinkedHashMap<>();
     // the ways in which each fragment is read
     private final Map<String, List<Body>> bodies = new LinkedHashMap<>();
-    private final Map<String, Map<Body, String>> suffixes = new HashMap<>();
+    // what makes the name of the copy for each, empty for the one that keeps the name
+    private final Map<String, Map<Body, String>> suffixes = new LinkedHashMap<>();
 
     private TypenameInjector(String text, Document document, Set<Place> places) {
         this.text = text;
@@ -82,21 +84,19 @@ final class TypenameInjector {
     private String inject(OperationDefinition operation) {
         Body root = body(operation.getSelectionSet(), List.of());
         nameCopies();
-        Map<Integer, String> insertions = new TreeMap<>(insertions(root));
+        Map<Integer, String> insertions = insertions(root);
         StringBuilder copies = new StringBuilder();
-        bodies.forEach((name, ways) -> {
-            FragmentDefinition fragment = fragments.get(name);
-            for (Body body : ways) {
-                String suffix = suffixes.get(name).get(body);
-                if (suffix.isEmpty()) {
-                    insertions.putAll(insertions(body));
-                } else {
-                    Map<Integer, String> copied = new TreeMap<>(insertions(body));
-                    copied.put(endOfName(fragment, name), suffix);
-                    copies.append('\n').append(insert(copied, offset(fragment), end(fragment)).strip());
-                }
+        suffixes.forEach((name, ways) -> ways.forEach((body, suffix) -> {
+            if (suffix.isEmpty()) {
+                insertions.putAll(insertions(body));
+                return;
             }
-        });
+            FragmentDefinition fragment = fragments.get(name);
+            Map<Integer, String> copied = insertions(body);
+            copied.put(endOfName(fragment, name), suffix);
+            prefixLabels(fragment, name + suffix + ":", copied);
+            copies.append('\n').append(insert(copied, offset(fragment), end(fragment)).strip());
+        }));
         return insert(insertions, 0, text.length()) + copies;
     }
 
@@ -128,12 +128,11 @@ final class TypenameInjector {
     private void nameCopies() {
         Set<String> names = new HashSet<>(fragments.keySet());
         bodies.forEach((name, ways) -> {
-            Map<Body, String> given = new HashMap<>();
-            int number = 2;
+            Map<Body, String> given = new LinkedHashMap<>();
             for (Body body : ways) {
                 String suffix = "";
-                while (!given.isEmpty() && !names.add(name + suffix)) {
-                    suffix = "_" + number++;
+                for (int number = 2; !given.isEmpty() && !names.add(name + suffix); number++) {
+                    suffix = "_" + number;
                 }
                 given.put(body, suffix);
             }
@@ -142,10 +141,23 @@ final class TypenameInjector {
     }
 
     /**
+     * GraphQL allows a label of {@code @defer} and {@code @stream} only once in a document. No name has a colon, so
+     * the labels of two copies differ.
+     */
+    private void prefixLabels(Node<?> node, String prefix, Map<Integer, String> insertions) {
+        if (node instanceof Directive directive && (directive.getName().equals("defer") || directive.getName().equals("stream"))
+            && directive.getArgument("label") != null && directive.getArgument("label").getValue() instanceof StringValue label) {
+            int start = offset(label);
+            insertions.put(start + (text.startsWith("\"\"\"", start) ? 3 : 1), prefix);
+        }
+        node.getChildren().forEach(child -> prefixLabels(child, prefix, insertions));
+    }
+
+    /**
      * @return what to insert into the text of an operation or a fragment, by the index to insert it at
      */
     private Map<Integer, String> insertions(Body body) {
-        Map<Integer, String> insertions = new HashMap<>();
+        Map<Integer, String> insertions = new TreeMap<>();
         for (SelectionSet selectionSet : body.typenames()) {
             int start = offset(selectionSet) + 1;
             insertions.put(start, Character.isWhitespace(text.charAt(start)) ? " __typename" : "__typename ");
@@ -167,9 +179,7 @@ final class TypenameInjector {
 
     private int endOfName(Node<?> node, String name) {
         Matcher matcher = BEFORE_NAME.matcher(text).region(offset(node), text.length());
-        if (!matcher.lookingAt()) {
-            throw new IllegalStateException("No fragment " + name + " at " + node.getSourceLocation());
-        }
+        matcher.lookingAt();
         return matcher.end() + name.length();
     }
 
