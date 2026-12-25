@@ -107,7 +107,7 @@ final class ResolverContracts {
                 || hierarchy.stream().noneMatch(parent -> !parent.isInterface() && isStub(parent, context))) {
             return;
         }
-        String message = "With kapt, " + type.getName() + " takes no resolver annotations from interfaces. Use KSP";
+        String message = "With kapt, " + type.getName() + " takes no resolver annotations from interfaces";
         hierarchy.stream()
                 .filter(ClassElement::isInterface)
                 .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
@@ -115,14 +115,16 @@ final class ResolverContracts {
                 .forEach(contract -> {
                     List<MethodElement> namesakes = type.getEnclosedElements(
                             ElementQuery.ALL_METHODS.onlyConcrete().onlyInstance().named(contract.getName()));
-                    if (contract.isAbstract() && namesakes.stream().allMatch(method -> isStub(method.getDeclaringType(), context)
-                            && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))) {
+                    String name = contract.getDeclaringType().getName() + "." + contract.getName();
+                    List<MethodElement> overrides = namesakes.stream().filter(method -> isStub(method.getDeclaringType(), context)
+                            && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method)).toList();
+                    // javac takes an annotated method that it does not match to a default method for a second resolver
+                    if (!overrides.isEmpty() && (contract.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
+                        context.fail(message + ". Use KSP, or repeat the annotations of " + name + ", access annotations included", type);
+                    } else if (!overrides.isEmpty() || contract.isAbstract() && namesakes.stream().allMatch(method ->
+                            isStub(method.getDeclaringType(), context) && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))) {
                         // kapt leaves out a method with a mangled name; one of a base class is no override
-                        context.fail(message, type);
-                    } else if (namesakes.stream().anyMatch(method -> isStub(method.getDeclaringType(), context)
-                            && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method))) {
-                        context.fail(message + ", or repeat the annotations of " + contract.getDeclaringType().getName() + "."
-                                + contract.getName() + ", access annotations included", type);
+                        context.fail(message + ", " + name + " included. Use KSP", type);
                     }
                 });
     }

@@ -200,6 +200,16 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 @Query fun value(id: T): String
             }
 
+            // javac does not match the override of this default method, and takes an annotated one for a second resolver
+            interface Unmatched<T> {
+                @Query fun unmatched(ids: List<T>): String = ""
+            }
+
+            @GraphQLApi
+            open class UnmatchedApi : Unmatched<String> {
+                override fun unmatched(ids: List<String>): String = ""
+            }
+
             @GraphQLApi
             open class ValueApi : Value<Id> {
                 override fun value(id: Id): String = id.value
@@ -251,12 +261,13 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         return output.findAll(/With kapt, [^\r\n]*/).unique().sort()
     }
 
-    static String message(String type) {
-        return "With kapt, app.${type} takes no resolver annotations from interfaces. Use KSP"
+    static String useKsp(String type, String contract) {
+        return "With kapt, app.${type} takes no resolver annotations from interfaces, app.${contract} included. Use KSP"
     }
 
-    static String message(String type, String contract) {
-        return message(type) + ", or repeat the annotations of app.${contract}, access annotations included"
+    static String repeat(String type, String contract) {
+        return "With kapt, app.${type} takes no resolver annotations from interfaces." +
+                " Use KSP, or repeat the annotations of app.${contract}, access annotations included"
     }
 
     void "with kapt, the build fails for a class that may expect annotations of an interface"() {
@@ -268,19 +279,20 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
         expect:
         errors(fail("compileKotlin").output) == [
-                message("BaseApi"),
-                message("BesideApi", "Beside.beside"),
-                message("ByDefaultApi", "ByDefault.byDefault"),
-                message("DescribedApi", "Described.described"),
-                message("ListedApi", "Listed.listed"),
-                message("MatchedApi", "Matched.matched"),
-                message("PrimitiveApi", "Primitive.primitive"),
-                message("PropertyApi", "Property.getProperty"),
-                message("RedeclaredApi", "Redeclared.redeclared"),
-                message("RedeclaredApi", "Generic.redeclared"),
-                message("SuspendedApi", "Suspended.suspended"),
-                message("ValueApi"),
-                message("WeakApi", "Weak.weak"),
+                useKsp("BaseApi", "InBase.inBase"),
+                repeat("BesideApi", "Beside.beside"),
+                repeat("ByDefaultApi", "ByDefault.byDefault"),
+                repeat("DescribedApi", "Described.described"),
+                repeat("ListedApi", "Listed.listed"),
+                repeat("MatchedApi", "Matched.matched"),
+                repeat("PrimitiveApi", "Primitive.primitive"),
+                repeat("PropertyApi", "Property.getProperty"),
+                repeat("RedeclaredApi", "Redeclared.redeclared"),
+                repeat("RedeclaredApi", "Generic.redeclared"),
+                repeat("SuspendedApi", "Suspended.suspended"),
+                useKsp("UnmatchedApi", "Unmatched.unmatched"),
+                useKsp("ValueApi", "Value.value"),
+                repeat("WeakApi", "Weak.weak"),
         ].sort()
 
         when: "the methods repeat the annotations"
