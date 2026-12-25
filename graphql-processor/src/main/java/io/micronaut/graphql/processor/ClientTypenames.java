@@ -118,9 +118,8 @@ final class ClientTypenames {
         // Micronaut Serialization reads a concrete class as any other class if it only inherits @JsonTypeInfo, or is
         // final. Jackson Databind, which may read it if it is on the class path, reads it by the type name
         boolean plain = parent.isSerde() && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
-            && (property == null || !property.hasStereotype(TYPE_INFO))
-            && (javaType.isFinal()
-                || Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO)));
+            && (javaType.isFinal() || (property == null || !property.hasStereotype(TYPE_INFO))
+                && Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO)));
         boolean byTypename = !plain && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
             // Jackson reads the name from the key of the wrapping object
             && !typeInfo.stringValue(TYPE_INFO, "include").filter("WRAPPER_OBJECT"::equals).isPresent();

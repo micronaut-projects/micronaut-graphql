@@ -93,6 +93,10 @@ public interface TypenameClient {
     }
 
     @Serdeable
+    record StrictShelf(@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename") StrictBook item) {
+    }
+
+    @Serdeable
     record Shelf(@Nullable Item item) {
     }
 }
