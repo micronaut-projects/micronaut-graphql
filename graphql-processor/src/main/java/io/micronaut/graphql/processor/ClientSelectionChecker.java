@@ -418,21 +418,11 @@ final class ClientSelectionChecker {
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             beanProperties.put(property.getName(), property);
         }
-        type.getPrimaryConstructor().ifPresent(constructor -> {
-            for (ParameterElement parameter : constructor.getParameters()) {
-                PropertyElement property = beanProperties.get(parameter.getName());
-                if (ClientOperationChecker.isIgnored(parameter) || property != null && ClientOperationChecker.isIgnored(property)) {
-                    continue;
-                }
-                // the annotations of the parameter count before those of the property
-                String name = names.of(property == null || JsonNames.explicit(parameter) != null ? parameter : property, parameter.getName());
-                if (name == null) {
-                    withoutName.add(parameter.getName());
-                } else {
-                    properties.put(name, parameter);
-                }
-            }
-        });
+        ParameterElement[] parameters = type.getPrimaryConstructor().map(MethodElement::getParameters)
+            .orElse(ParameterElement.ZERO_PARAMETER_ELEMENTS);
+        for (ParameterElement parameter : parameters) {
+            readParameter(parameter, beanProperties.get(parameter.getName()), names, properties, withoutName);
+        }
         for (PropertyElement property : beanProperties.values()) {
             if (property.isReadOnly() || ClientOperationChecker.isIgnored(property)) {
                 continue;
@@ -448,6 +438,20 @@ final class ClientSelectionChecker {
             parent.warnOfNames(type, names, "the selected fields of " + schemaType.getName());
         }
         return properties;
+    }
+
+    private static void readParameter(ParameterElement parameter, @Nullable PropertyElement property, JsonNames names,
+                                      Map<String, Element> properties, Set<String> withoutName) {
+        if (ClientOperationChecker.isIgnored(parameter) || property != null && ClientOperationChecker.isIgnored(property)) {
+            return;
+        }
+        // the annotations of the parameter count before those of the property
+        String name = names.of(property == null || JsonNames.explicit(parameter) != null ? parameter : property, parameter.getName());
+        if (name == null) {
+            withoutName.add(parameter.getName());
+        } else {
+            properties.put(name, parameter);
+        }
     }
 
     private Selections rootSelections() {
