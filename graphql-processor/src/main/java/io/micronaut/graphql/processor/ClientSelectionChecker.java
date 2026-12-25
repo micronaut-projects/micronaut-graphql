@@ -382,7 +382,12 @@ final class ClientSelectionChecker {
                 + type.getName() + " with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Map<String, Selection> selected = collect(schemaType, selections);
-        readProperties(type).forEach((name, property) -> {
+        Set<String> withoutName = new HashSet<>();
+        Map<String, Element> properties = readProperties(type, withoutName);
+        if (!withoutName.isEmpty()) {
+            parent.warnOfNames(type, "the selected fields of " + schemaType.getName());
+        }
+        properties.forEach((name, property) -> {
             Selection selection = selected.get(name);
             if (selection == null) {
                 parent.fail("The property " + property.getName() + " of " + type.getName() + " is not selected: the operation of " + parent.describe()
@@ -421,7 +426,13 @@ final class ClientSelectionChecker {
             : ((PropertyElement) property).getGenericType();
     }
 
-    static Map<String, Element> readProperties(ClassElement type) {
+    /**
+     * @param type        a class into which the client reads values
+     * @param withoutName is given the names of the properties whose JSON names are not known
+     * @return the other properties that are read, by their JSON names
+     */
+    static Map<String, Element> readProperties(ClassElement type, Set<String> withoutName) {
+        JsonNames names = JsonNames.read(type);
         Map<String, Element> properties = new LinkedHashMap<>();
         Map<String, PropertyElement> beanProperties = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
@@ -433,16 +444,25 @@ final class ClientSelectionChecker {
                 if (ClientOperationChecker.isIgnored(parameter) || property != null && ClientOperationChecker.isIgnored(property)) {
                     continue;
                 }
-                String name = ClientOperationChecker.jsonName(parameter,
-                    property == null ? parameter.getName() : ClientOperationChecker.jsonName(property, parameter.getName()));
-                properties.put(name, parameter);
+                // the annotations of the parameter count before those of the property
+                String name = names.of(property == null || JsonNames.explicit(parameter) != null ? parameter : property, parameter.getName());
+                if (name == null) {
+                    withoutName.add(parameter.getName());
+                } else {
+                    properties.put(name, parameter);
+                }
             }
         });
         for (PropertyElement property : beanProperties.values()) {
             if (property.isReadOnly() || ClientOperationChecker.isIgnored(property)) {
                 continue;
             }
-            properties.putIfAbsent(ClientOperationChecker.jsonName(property, property.getName()), property);
+            String name = names.of(property, property.getName());
+            if (name == null) {
+                withoutName.add(property.getName());
+            } else {
+                properties.putIfAbsent(name, property);
+            }
         }
         return properties;
     }

@@ -143,7 +143,8 @@ final class ClientTypenames {
         }
         subtypes.values().removeIf(subtype -> !subtype.isAssignable(javaType.getName()));
         Stream.concat(Stream.of(javaType), subtypes.values().stream().map(subtype -> withTypeArguments(subtype, javaType))).forEach(valueType ->
-            ClientSelectionChecker.readProperties(valueType).forEach((name, read) -> {
+            // a property whose JSON name is not known holds the value of a field that is not known either
+            ClientSelectionChecker.readProperties(valueType, new HashSet<>()).forEach((name, read) -> {
                 Selection field = fields.get(name);
                 if (field != null) {
                     add(field.type(), field.selections(), ClientSelectionChecker.propertyType(read), read);

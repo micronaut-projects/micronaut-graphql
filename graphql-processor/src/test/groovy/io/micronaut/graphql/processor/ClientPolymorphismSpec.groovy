@@ -391,6 +391,39 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         e.message.contains("The property title of test.Named is not selected")
     }
 
+    void "__typename is added to what a property holds that the naming strategy of its class names: #strategy"() {
+        when:
+        def document = build(NAMED + """
+            @Serdeable(naming = io.micronaut.serde.config.naming.${strategy}.class) record Shelf(@Nullable Named topItem) {}
+            """, "@GraphQLOperation(\"{ shelf { $key: item { id } } }\") @Nullable Shelf named();")
+            .getRequiredMethod("named").stringValue(PREPARED, "document").get()
+
+        then:
+        document == "{ shelf { $key: item { __typename id } } }"
+
+        where:
+        strategy            | key
+        "SnakeCaseStrategy" | "top_item"
+        "IdentityStrategy"  | "topItem"
+    }
+
+    void "a subtype whose naming strategy is not known compiles without a warning, and nothing is added to what it holds"() {
+        when:
+        def document = build(INFO + """
+            @Serdeable sealed interface Named permits SB, SF {}
+            @Serdeable(naming = Prefixed.class) @JsonTypeName("Book") record SB(String id, java.util.@Nullable List<Named> related) implements Named {}
+            @Serdeable @JsonTypeName("Film") record SF(String id) implements Named {}
+            class Prefixed implements io.micronaut.serde.config.naming.PropertyNamingStrategy {
+                @Override public String translate(io.micronaut.core.annotation.AnnotatedElement element) { return "x_" + element.getName(); }
+            }
+            """, '@GraphQLOperation("{ things { ... on Book { x_id: id x_related: related { ... on Film { id } } } } }") java.util.List<Named> named();')
+            .getRequiredMethod("named").stringValue(PREPARED, "document").get()
+
+        then:
+        document == "{ things { __typename ... on Book { x_id: id x_related: related { ... on Film { id } } } } }"
+        warnings() == []
+    }
+
     void "nothing is added without a schema"() {
         when:
         def operation = buildBeanDefinition('test.PolyClient$Intercepted', source(SEALED, '@GraphQLOperation("{ node { id } }") @Nullable Named named();')
