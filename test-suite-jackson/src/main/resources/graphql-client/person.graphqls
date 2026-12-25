@@ -1,5 +1,6 @@
 type Query {
     echo(person: PersonInput!): Person!
+    contact(contact: ContactInput!): String!
 }
 
 type Person {
@@ -8,4 +9,9 @@ type Person {
 
 input PersonInput {
     firstName: String!
+}
+
+input ContactInput @oneOf {
+    email: String
+    phone: String
 }

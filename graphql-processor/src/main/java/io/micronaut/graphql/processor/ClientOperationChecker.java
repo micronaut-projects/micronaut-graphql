@@ -90,6 +90,8 @@ final class ClientOperationChecker {
     private final OperationDefinition operation;
     private final MethodElement method;
     private final SerdeImports serdeImports;
+    // whether Micronaut Serialization writes and reads the classes: with Jackson Databind there too,
+    // which needs none of its annotations and has its own inclusion, either may
     private final boolean serde;
     private final boolean databind;
     private final Set<String> checkedInputs = new HashSet<>();
@@ -117,8 +119,8 @@ final class ClientOperationChecker {
         for (FragmentDefinition fragment : document.getDefinitionsOfType(FragmentDefinition.class)) {
             fragments.put(fragment.getName(), fragment);
         }
-        this.serde = context.getClassElement(SERDEABLE).isPresent();
         this.databind = context.getClassElement(DATABIND_MAPPER).isPresent();
+        this.serde = !databind && context.getClassElement(SERDEABLE).isPresent();
         this.selectionChecker = new ClientSelectionChecker(this, schema, operation, method, fragments);
     }
 
