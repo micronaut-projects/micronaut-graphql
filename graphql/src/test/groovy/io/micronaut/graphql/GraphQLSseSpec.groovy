@@ -60,6 +60,9 @@ class GraphQLSseSpec extends Specification {
     static volatile CountDownLatch OPEN_CANCELLED = new CountDownLatch(1)
     static volatile CountDownLatch SILENT_SUBSCRIBED = new CountDownLatch(1)
     static volatile CountDownLatch SILENT_CANCELLED = new CountDownLatch(1)
+    // the results of the field "late" of the events, by the id of the event, and whether each was asked for
+    static volatile Map<Integer, CompletableFuture<Integer>> LATE = [:]
+    static volatile CountDownLatch LATE_FETCHED = new CountDownLatch(0)
     static final Queue<String> DECODED = new ConcurrentLinkedQueue<>()
 
     @AutoCleanup
@@ -149,7 +152,9 @@ class GraphQLSseSpec extends Specification {
         SILENT_SUBSCRIBED.await(10, TimeUnit.SECONDS)
         StringBuilder received = new StringBuilder()
         while (!received.toString().contains("keep-alive\n\n")) {
-            received.append((char) client.inputStream.read())
+            int next = client.inputStream.read()
+            assert next != -1: "the server closed the connection after: " + received
+            received.append((char) next)
         }
         received.toString().startsWith("HTTP/1.1 200")
         !received.toString().contains("data:")
@@ -171,10 +176,21 @@ class GraphQLSseSpec extends Specification {
     void "the events of a subscription arrive in the order of its source, unless the application turns that off: #ordered"() {
         given:
         start([:])
+        LATE = [1, 2, 3].collectEntries { [it, new CompletableFuture<Integer>()] }
+        LATE_FETCHED = new CountDownLatch(3)
 
-        when: "the first event takes the longest to complete"
-        String body = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: "subscription { events { id late } }"])
-                .header("X-Ordered", ordered).accept("text/event-stream"), String).body()
+        when:
+        def response = CompletableFuture.supplyAsync {
+            httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: "subscription { events { id late } }"])
+                    .header("X-Ordered", ordered).accept("text/event-stream"), String).body()
+        }
+
+        then:
+        LATE_FETCHED.await(10, TimeUnit.SECONDS)
+
+        when: "the first event completes last"
+        [2, 3, 1].each { LATE[it].complete(it) }
+        String body = response.get(10, TimeUnit.SECONDS)
 
         then:
         events(body).findAll { it.event == "next" }.collect { it.data.data.events.id } == ids
@@ -598,8 +614,8 @@ class GraphQLSseSpec extends Specification {
                             } as DataFetcher)
                             .dataFetcher("events", { Flux.just([id: 1], [id: 2], [id: 3]) } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Event").dataFetcher("late", { environment ->
-                        int id = environment.source.id as int
-                        CompletableFuture.supplyAsync({ id }, CompletableFuture.delayedExecutor(id == 1 ? 500 : id * 50, TimeUnit.MILLISECONDS))
+                        LATE_FETCHED.countDown()
+                        LATE[environment.source.id as int]
                     } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
