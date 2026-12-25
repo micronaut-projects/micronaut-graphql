@@ -15,6 +15,7 @@
  */
 package example.binding;
 
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
@@ -113,6 +114,11 @@ public class LibraryApi {
     @Mutation
     public int addSection(Optional<@Valid SectionInput> section) {
         return section.isPresent() ? 1 : 0;
+    }
+
+    @Mutation
+    public String changeSection(InputValue<@Valid SectionInput> section) {
+        return section.isOmitted() ? "omitted" : section.get() == null ? "null" : "changed";
     }
 
     @Mutation

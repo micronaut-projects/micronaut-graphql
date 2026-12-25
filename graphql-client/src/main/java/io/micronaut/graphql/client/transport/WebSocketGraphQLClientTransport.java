@@ -98,7 +98,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param client           the WebSocket client
      * @param path             the path of the WebSocket endpoint, such as {@code /graphql-ws}
      * @param jsonMapper       writes and reads the messages
-     * @param ackTimeout       how long to wait for {@code connection_ack}
+     * @param ackTimeout       how long to wait for the connection to open and its {@code connection_ack}
      * @param connectionParams gives the payload of {@code connection_init} for each subscription,
      *                         and again for each reconnection
      */
@@ -112,7 +112,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param client            the WebSocket client
      * @param path              the path of the WebSocket endpoint, such as {@code /graphql-ws}
      * @param jsonMapper        writes and reads the messages
-     * @param ackTimeout        how long to wait for {@code connection_ack}
+     * @param ackTimeout        how long to wait for the connection to open and its {@code connection_ack}
      * @param connectionParams  gives the payload of {@code connection_init} for each subscription,
      *                          and again for each reconnection
      * @param keepAlive         client ping interval, or null / zero to disable
@@ -579,6 +579,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         void connect() {
+            // from here, as a service may accept the connection and never answer the upgrade
+            scheduleAckTimeout();
             try {
                 MutableHttpRequest<?> upgrade = HttpRequest.GET(path);
                 key.headers().forEach(upgrade::header);
@@ -588,6 +590,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                         ignored -> { },
                         err -> handleDrop(err, CloseReason.INTERNAL_ERROR, true)
                     );
+                if (connectionClosed.get()) {
+                    // it closed before there was a connect to cancel
+                    cancelTimers();
+                }
             } catch (RuntimeException | Error e) {
                 // the subscriptions that joined the connection meanwhile wait for it as well
                 handleDrop(e, CloseReason.INTERNAL_ERROR, true);
@@ -609,7 +615,6 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 init.put(PAYLOAD, params);
             }
             send(init);
-            scheduleAckTimeout();
         }
 
         void subscribe(ActiveSubscription subscription) {
@@ -665,10 +670,13 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         private void scheduleAckTimeout() {
             ackTimeoutTask = Schedulers.parallel().schedule(() -> {
                 if (!acknowledged.get() && !connectionClosed.get()) {
-                    handleDrop(new IllegalStateException("The GraphQL service did not acknowledge the WebSocket connection within "
-                            + ackTimeout.toMillis() + "ms"),
+                    boolean opened = endpoint != null;
+                    // a connection that does not open may be tried again, as one that fails to open;
+                    // a service that opens it but does not take its connection_init may not
+                    handleDrop(new IllegalStateException("The GraphQL service did not " + (opened ? "acknowledge" : "open")
+                            + " the WebSocket connection within " + ackTimeout.toMillis() + "ms"),
                         new CloseReason(4408, "Connection initialisation timeout"),
-                        false);
+                        !opened);
                 }
             }, ackTimeout.toMillis(), TimeUnit.MILLISECONDS);
         }
