@@ -61,9 +61,9 @@ import java.util.concurrent.Executors;
  *
  * <p>The name is the {@code operationName} of the request, or else the name of the only operation of
  * its document. An anonymous operation cannot be stubbed. A request that matches no stub is
- * answered with a GraphQL error that names the stubbed operations, and one whose document has no
- * operation of the name it gives with status {@code 422}, as is one with neither a document nor
- * the hash of a persisted one.</p>
+ * answered with a GraphQL error that names the stubbed operations. A request whose document has no
+ * operation of the name it gives gets status {@code 422}. So does a request with neither a
+ * document nor the hash of a persisted query.</p>
  *
  * <p>The stub serves every path and takes {@code POST} requests of {@code application/json} and
  * {@code GET} requests, which run a query only and otherwise get status {@code 405}. It answers
@@ -139,7 +139,7 @@ public final class GraphQLStubServer implements AutoCloseable {
     /**
      * @return the requests that the server has received so far, oldest first, the unmatched ones
      * included. A request that the server refused before reading it, because of its method or content
-     * type, or because it asks for a WebSocket, and one that it cannot read, is not in the list.
+     * type, or because it asks for a WebSocket, and one that is malformed, is not in the list.
      * @since 6.0.0
      */
     public List<StubRequest> requests() {
