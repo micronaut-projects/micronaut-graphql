@@ -1457,6 +1457,14 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "property"    | "InputValue<@Valid NestedInput>"           | null
         "field"       | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
         "field"       | "InputValue<@Valid NestedInput>"           | null
+        // each of a constructor parameter and its getter may have a @Valid: the getter's is what counts
+        "component"   | "@Valid InputValue<@Valid NestedInput>"    | null
+        "getter"      | "@Valid InputValue<@Valid NestedInput>"    | null
+        "getter"      | "InputValue<@Valid NestedInput>"           | null
+        "getter"      | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "constructor" | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "getter of an annotated constructor" | "InputValue<@Valid NestedInput>" | null
+        "getter of a constructor with a type argument" | "@Valid InputValue<NestedInput>" | "The input field FilterInput.nested"
         "scalar"      | "@Valid InputValue<String>"                | null
     }
 
@@ -1518,6 +1526,10 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                     public InputValue<NestedInput> getNested() { return nested; }
                     public List<NestedInput> getList() { return list; }
                 }"""
+            case "getter" -> constructed("InputValue<NestedInput>", type)
+            case "constructor" -> constructed(type, "InputValue<NestedInput>")
+            case "getter of an annotated constructor" -> constructed("@Valid InputValue<NestedInput>", type)
+            case "getter of a constructor with a type argument" -> constructed("InputValue<@Valid NestedInput>", type)
             default -> "record FilterInput(${use == "scalar" ? type : "String"} text, ${nested} nested, List<NestedInput> list) {}"
         }
         return """
@@ -1545,6 +1557,19 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 String each(${use == "each" ? type : "List<FilterInput>"} filters) { return null; }
             }
             """
+    }
+
+    private static String constructed(String parameter, String getter) {
+        return """
+                class FilterInput {
+                    private final String text;
+                    private final InputValue<NestedInput> nested;
+                    private final List<NestedInput> list;
+                    FilterInput(String text, ${parameter} nested, List<NestedInput> list) { this.text = text; this.nested = nested; this.list = list; }
+                    public String getText() { return text; }
+                    public ${getter} getNested() { return nested; }
+                    public List<NestedInput> getList() { return list; }
+                }"""
     }
 
     void "a nullable argument with a default value of null does not bind to a non-null type"() {

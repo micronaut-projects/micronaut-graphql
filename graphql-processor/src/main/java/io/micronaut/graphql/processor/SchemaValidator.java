@@ -282,8 +282,9 @@ final class SchemaValidator {
                         + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter, field);
                 continue;
             }
-            checkInput(definition.getType(), parameter.getGenericType(),
-                    new Usage(parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")"));
+            Usage usage = new Usage(parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")");
+            checkCascade(definition.getType(), parameter, parameter.getGenericType(), usage);
+            checkInput(definition.getType(), parameter.getGenericType(), usage);
         }
         checkUnbound(binding, coordinate, unbound);
         checkResult(binding, field, coordinate);
@@ -641,7 +642,6 @@ final class SchemaValidator {
 
     private void checkInput(Type<?> schemaType, ClassElement type, Usage usage) {
         ClassElement javaType = JavaTypes.unwrapInput(type);
-        checkCascade(schemaType, type, usage);
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, usage);
             return;
@@ -663,30 +663,44 @@ final class SchemaValidator {
      * Fails for a {@code @Valid} on an {@code InputValue}, unless its type argument has one too: Bean
      * Validation then validates the {@code InputValue}, which has no constraints, and not the input
      * object in it, so the constraints of the input object are silently not checked.
+     *
+     * @param at   the argument, or what is validated of the input field, which has the {@code @Valid}
+     * @param type its type
      */
-    private void checkCascade(Type<?> schemaType, ClassElement type, Usage usage) {
-        if (!JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
-                || !(registry.getTypeOrNull(TypeInfo.typeInfo(schemaType).getName()) instanceof InputObjectTypeDefinition)
-                || !hasValid(type.getTypeAnnotationMetadata()) && (usage.nested() || !isValidated(usage.at()))) {
+    private void checkCascade(Type<?> schemaType, Element at, ClassElement type, Usage usage) {
+        if (registry.getTypeOrNull(TypeInfo.typeInfo(schemaType).getName()) instanceof InputObjectTypeDefinition) {
+            checkCascade(schemaType, type, hasValid(at.getAnnotationMetadata()), usage);
+        }
+    }
+
+    private void checkCascade(Type<?> schemaType, ClassElement type, boolean valid, Usage usage) {
+        if (JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE) && (valid || hasValid(type.getTypeAnnotationMetadata()))
+                && !isValidated(schemaType, JavaTypes.elementType(type))) {
+            problems.fail(usage, " is an InputValue with @Valid, which does not validate the input object in it. "
+                    + (isKapt(usage.at())
+                    ? "Compile with KSP and annotate its type argument instead, as in InputValue<@Valid Input>, which kapt does not keep"
+                    : "Annotate its type argument instead, as in InputValue<@Valid Input>"));
             return;
         }
-        ClassElement value = JavaTypes.elementType(type);
-        Type<?> valueType = nullable(schemaType);
-        while (!hasValid(value.getTypeAnnotationMetadata())) {
-            ClassElement unwrapped = JavaTypes.unwrapInput(value);
-            if (unwrapped != value) {
-                value = unwrapped;
-            } else if (valueType instanceof ListType list && JavaTypes.isCollection(value)) {
-                value = JavaTypes.elementType(value);
-                valueType = nullable(list.getType());
-            } else {
-                problems.fail(usage, " is an InputValue with @Valid, which does not validate the input object in it. "
-                        + (isKapt(usage.at())
-                        ? "Compile with KSP and annotate its type argument instead, as in InputValue<@Valid Input>, which kapt does not keep"
-                        : "Annotate its type argument instead, as in InputValue<@Valid Input>"));
-                return;
-            }
+        ClassElement value = JavaTypes.unwrapInput(type);
+        if (nullable(schemaType) instanceof ListType list && JavaTypes.isCollection(value)) {
+            checkCascade(list.getType(), JavaTypes.elementType(value), false, usage.element());
         }
+    }
+
+    /**
+     * @return whether a type has a {@code @Valid}, or what it wraps, or its elements
+     */
+    private static boolean isValidated(Type<?> schemaType, ClassElement type) {
+        if (hasValid(type.getTypeAnnotationMetadata())) {
+            return true;
+        }
+        ClassElement value = JavaTypes.unwrapInput(type);
+        if (value != type) {
+            return isValidated(schemaType, value);
+        }
+        return nullable(schemaType) instanceof ListType list && JavaTypes.isCollection(type)
+                && isValidated(list.getType(), JavaTypes.elementType(type));
     }
 
     private static Type<?> nullable(Type<?> type) {
@@ -698,21 +712,23 @@ final class SchemaValidator {
     }
 
     /**
-     * @return whether an argument or input field has a {@code @Valid}: for a constructor parameter,
-     * also one of its property, which is what is validated of an input object
+     * @param type   the class of an input object
+     * @param target what sets an input field
+     * @return what is validated of the input field: the properties of an input object are, so for a
+     * constructor parameter the property of its name, with the type that the property has, unless
+     * only the parameter has a {@code @Valid}
      */
-    private static boolean isValidated(Element at) {
-        if (hasValid(at.getAnnotationMetadata())) {
-            return true;
-        }
-        if (at instanceof ParameterElement parameter && parameter.getMethodElement() instanceof ConstructorElement constructor) {
-            for (PropertyElement property : constructor.getDeclaringType().getBeanProperties()) {
+    private static InputTarget validated(Type<?> schemaType, ClassElement type, InputTarget target) {
+        if (target.element() instanceof ParameterElement parameter) {
+            for (PropertyElement property : type.getBeanProperties()) {
                 if (property.getName().equals(parameter.getName())) {
-                    return hasValid(property.getAnnotationMetadata());
+                    ClassElement propertyType = property.getGenericType();
+                    return hasValid(property.getAnnotationMetadata()) || isValidated(schemaType, propertyType)
+                            ? new InputTarget(property, propertyType) : target;
                 }
             }
         }
-        return false;
+        return target;
     }
 
     /**
@@ -799,8 +815,10 @@ final class SchemaValidator {
                         + " has no constructor parameter or writable property named " + field.getName(), type, field);
                 continue;
             }
-            checkInput(field.getType(), target.type(),
-                    new Usage(target.element(), field, "The input field " + typeName + "." + field.getName()));
+            Usage fieldUsage = new Usage(target.element(), field, "The input field " + typeName + "." + field.getName());
+            InputTarget validated = validated(field.getType(), type, target);
+            checkCascade(field.getType(), validated.element(), validated.type(), fieldUsage);
+            checkInput(field.getType(), target.type(), fieldUsage);
         }
     }
 
