@@ -371,6 +371,18 @@ class GraphQLClientSpec extends Specification {
         values == [1]
     }
 
+    void "the names that the naming strategy of a class makes are those that its schema was checked for"() {
+        given:
+        NamingClient.Person person = new NamingClient.Person("Ann", "A")
+
+        expect: "the service was sent them"
+        JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
+        jsonMapper.readValue(jsonMapper.writeValueAsString(person), Map) == [first_name: "Ann", nick: "A"]
+
+        and: "the client reads them"
+        server.applicationContext.getBean(NamingClient).echo("variables", person).person() == person
+    }
+
     void "without a schema, a publisher gives the elements of a list, or a single value"() {
         given:
         def schemaless = server.applicationContext.getBean(SchemalessClient)

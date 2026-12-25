@@ -54,6 +54,7 @@ With a schema, the processor additionally verifies that:
 
 * every property on your `@Serdeable` (or `@SerdeImport`) return DTO is selected by the operation;
 * input DTO properties exist on the schema input type and all required fields are provided;
+* the properties of both are found by their JSON names: the name that `@JsonProperty` gives, or else the one that the naming strategy of the class makes, as in `@Serdeable(naming = SnakeCaseStrategy.class)`. With a naming strategy of your own, or one for only one of `@Serdeable.Serializable` and `@Serdeable.Deserializable`, the names may not be known: the build then warns, and does not check them. It does not see a strategy that only the configuration sets, with `micronaut.serde.property-naming-strategy`;
 * scalar, list, enum, and nullability types match Java parameter and return types;
 * the Java types of results hold every value of their scalar: an `Int` read into a `short`, a `Float` into an `int` or `long`, or an `ID` (which a service writes as a string) into an `int` or `Integer` fails the build, and a type that holds only some of its values, such as a `float` for a `Float`, a `long` for an `ID`, or a number for a `String`, is reported as a warning;
 * a custom scalar maps to any Java type, a collection included, as only the service knows its JSON: the build does not find a type that does not fit it;
