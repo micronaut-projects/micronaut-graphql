@@ -20,6 +20,8 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.micronaut.core.annotation.ReflectiveAccess;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.serde.annotation.Serdeable;
+import io.micronaut.serde.config.naming.SnakeCaseStrategy;
 
 /**
  * A client that Jackson Databind reads the values of an interface for, by the {@code __typename}
@@ -41,11 +43,27 @@ public interface ItemClient {
     Book book();
 
     /**
+     * @return a box, whose class has a naming strategy that Jackson Databind does not use
+     */
+    @GraphQLOperation("{ box { ... on Box { topItem { title } } } }")
+    Item box();
+
+    /**
+     * @return a box, under the names that Micronaut Serialization gives its properties
+     */
+    @GraphQLOperation("{ box { ... on Box { top_item: topItem { title } } } }")
+    Item snakeCaseBox();
+
+    /**
      * An item.
      */
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
-    @JsonSubTypes(@JsonSubTypes.Type(value = Book.class, name = "Book"))
-    sealed interface Item permits Book {
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = Book.class, name = "Book"),
+        @JsonSubTypes.Type(value = Box.class, name = "Box")
+    })
+    @Serdeable
+    sealed interface Item permits Book, Box {
     }
 
     /**
@@ -53,7 +71,19 @@ public interface ItemClient {
      *
      * @param title the title
      */
+    @Serdeable
     @ReflectiveAccess
     record Book(String title) implements Item {
+    }
+
+    /**
+     * A box, of a class that applications with either JSON mapper share.
+     *
+     * @param topItem the item on top: {@code topItem} for Jackson Databind, and {@code top_item} for
+     *                Micronaut Serialization
+     */
+    @Serdeable(naming = SnakeCaseStrategy.class)
+    @ReflectiveAccess
+    record Box(Item topItem) implements Item {
     }
 }

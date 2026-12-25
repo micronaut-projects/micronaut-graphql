@@ -7,8 +7,11 @@ import example.micronaut.EchoClient.ChapterPatch;
 import example.micronaut.PersonClient.Contact;
 import example.micronaut.PersonClient.Person;
 import example.micronaut.PersonClient.PlainPerson;
+import io.micronaut.context.BeanContext;
 import io.micronaut.graphql.InputValue;
+import io.micronaut.graphql.client.interceptor.PreparedOperation;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -20,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @MicronautTest
 class GraphQLJacksonClientTest {
+
+    @Inject
+    BeanContext context;
 
     @Test
     void anOmittedVariableIsLeftOut(EchoClient client) {
@@ -69,6 +75,17 @@ class GraphQLJacksonClientTest {
     @Test
     void aConcreteClassThatInheritsJsonTypeInfoIsReadByTheTypeNameToo(ItemClient client) {
         assertEquals(new ItemClient.Book("Matter"), client.book());
+    }
+
+    @Test
+    void theTypeNameIsAddedBelowAPropertyThatANamingStrategyRenames(ItemClient client) {
+        assertEquals(new ItemClient.Box(new ItemClient.Book("Matter")), client.box());
+    }
+
+    @Test
+    void andUnderTheNameThatMicronautSerializationGivesIt() {
+        assertEquals("{ box { __typename ... on Box { top_item: topItem { __typename title } } } }",
+            context.getBeanDefinition(ItemClient.class).getRequiredMethod("snakeCaseBox").stringValue(PreparedOperation.class, "document").orElseThrow());
     }
 
     @Test

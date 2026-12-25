@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.client.it;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.JsonTypeName;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
@@ -82,6 +83,13 @@ public interface TypenameClient {
     @Serdeable
     @JsonTypeName("Film")
     record OpenFilm(String id) implements OpenItem {
+    }
+
+    // no operation reads it, as nothing is added for it
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+    @JsonIgnoreProperties(ignoreUnknown = false)
+    @Serdeable
+    record StrictBook(String id) {
     }
 
     @Serdeable

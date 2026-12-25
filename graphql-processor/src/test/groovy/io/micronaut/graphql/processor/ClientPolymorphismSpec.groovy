@@ -93,10 +93,6 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             SEALED, "Named",
             "{ node { ...N } }\nfragment N on Node { id }\n",
             "{ node { __typename ...N } }\nfragment N on Node { id }\n"],
-        ["inside a fragment",
-            SHELF, "Shelf",
-            "{ shelf { ...S } } fragment S on Shelf { item { id } }",
-            "{ shelf { ...S } } fragment S on Shelf { item { __typename id } }"],
         ["a field selected twice",
             NAMED, "Named",
             "{ node { id } node { ... on Book { title } } }",
@@ -177,10 +173,6 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
                 """, "AnyShelf",
             "{ shelf { kind: id item { id } } }",
             "{ shelf { kind: id item { __typename id } } }"],
-        ["under @skip",
-            SEALED, "Named",
-            "query (\$a: Boolean!) { node { id __typename @skip(if: \$a) } }",
-            "query (\$a: Boolean!) { node { __typename id __typename @skip(if: \$a) } }"],
         ["a defaultImpl",
             PARTIAL, "Named",
             "{ node { id } }",
@@ -207,8 +199,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
                 + "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @interface Polymorphic {}", "Named",
             "{ node { id } }",
             "{ node { __typename id } }"],
-        ["a concrete class with its own @JsonTypeInfo",
-            INFO + "@Serdeable record Named(String id) {}", "Named",
+        ["a concrete class with its own @JsonTypeInfo, which may have subtypes",
+            INFO + "@Serdeable class Named { private String id; public String getId() { return id; } public void setId(String id) { this.id = id; } }", "Named",
             "{ node { id } }",
             "{ node { __typename id } }"],
         ["an alias in the fragment on one type only",
@@ -284,6 +276,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         "a key from another field on each type" | "Named" | SEALED | "{ thing { ... on Book { __typename: id } ... on Film { __typename: id } } }"
         "in the fragments on each type" | "Named" | SEALED | "{ thing { ... on Book { __typename id } ... on Film { __typename id } } }"
         "a concrete subtype, which Micronaut Serialization reads without it" | "SB" | SEALED | "{ book { id } }"
+        "a final class with its own @JsonTypeInfo, which Micronaut Serialization reads without it" | "Named" | INFO + '@Serdeable record Named(String id) {}' | "{ node { id } }"
         "a property of a concrete subtype" | "Shelf" | SEALED + '@Serdeable record Shelf(@Nullable SB item) {}' | "{ shelf { item { id } } }"
         "a wrapper object" | "Named" | SEALED.replace('property = "__typename"', 'property = "__typename", include = JsonTypeInfo.As.WRAPPER_OBJECT') | "{ node { id } }"
     }

@@ -1,6 +1,7 @@
 type Query {
     item: Item!
     book: Book!
+    box: Item!
 }
 
 interface Item {
@@ -9,4 +10,9 @@ interface Item {
 
 type Book implements Item {
     title: String!
+}
+
+type Box implements Item {
+    title: String!
+    topItem: Item!
 }

@@ -115,12 +115,13 @@ final class ClientTypenames {
         List<Element> sources = Stream.concat(Stream.ofNullable(property),
             JavaTypes.hierarchy(javaType).stream().flatMap(source -> Stream.concat(parent.mixins(source), Stream.of(source)))).toList();
         Element typeInfo = sources.stream().filter(source -> source.hasStereotype(TYPE_INFO)).findFirst().orElse(null);
-        // Micronaut Serialization reads a concrete class that only inherits @JsonTypeInfo as any other class,
-        // and Jackson Databind, which may read it if it is on the class path, reads it by the type name
-        boolean inherited = parent.isSerde() && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
+        // Micronaut Serialization reads a concrete class as any other class if it only inherits @JsonTypeInfo, or is
+        // final. Jackson Databind, which may read it if it is on the class path, reads it by the type name
+        boolean plain = parent.isSerde() && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
             && (property == null || !property.hasStereotype(TYPE_INFO))
-            && Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO));
-        boolean byTypename = !inherited && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
+            && (javaType.isFinal()
+                || Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO)));
+        boolean byTypename = !plain && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
             // Jackson reads the name from the key of the wrapping object
             && !typeInfo.stringValue(TYPE_INFO, "include").filter("WRAPPER_OBJECT"::equals).isPresent();
         // the subtypes of a type may hold the type again
@@ -144,13 +145,24 @@ final class ClientTypenames {
         }
         subtypes.values().removeIf(subtype -> !subtype.isAssignable(javaType.getName()));
         Stream.concat(Stream.of(javaType), subtypes.values().stream().map(subtype -> withTypeArguments(subtype, javaType))).forEach(valueType ->
-            // a property whose JSON name is not known holds the value of a field that is not known either
-            ClientSelectionChecker.readProperties(valueType, JsonNames.read(valueType, parent.isDatabind()), new HashSet<>()).forEach((name, read) -> {
+            readProperties(valueType).forEach((name, read) -> {
                 Selection field = fields.get(name);
                 if (field != null) {
                     add(field.type(), field.selections(), ClientSelectionChecker.propertyType(read), read);
                 }
             }));
+    }
+
+    /**
+     * @return the properties by the JSON names that each mapper that may read the class gives them, without those
+     * whose name is not known: they hold the value of a field that is not known either
+     */
+    private Map<String, Element> readProperties(ClassElement type) {
+        Map<String, Element> properties = new LinkedHashMap<>();
+        for (JsonNames names : JsonNames.possible(type, parent.isDatabind())) {
+            properties.putAll(ClientSelectionChecker.readProperties(type, names, new HashSet<>()));
+        }
+        return properties;
     }
 
     /**

@@ -65,6 +65,20 @@ class GraphQLClientTypenameSpec extends Specification {
         context.getBeanDefinition(TypenameClient).executableMethods.size() == TypenameClient.declaredMethods.length
     }
 
+    void "a final class with its own @JsonTypeInfo is read without the type name, and a strict one only so"() {
+        given:
+        JsonMapper mapper = context.getBean(JsonMapper)
+
+        expect:
+        mapper.readValue('{"id":"1"}', TypenameClient.StrictBook).id() == "1"
+
+        when:
+        mapper.readValue('{"__typename":"Book","id":"1"}', TypenameClient.StrictBook)
+
+        then:
+        thrown(IOException)
+    }
+
     /**
      * @return whether the client reads the response in which each field gives an object of a type
      */
