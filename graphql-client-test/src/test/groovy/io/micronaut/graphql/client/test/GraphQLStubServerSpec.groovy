@@ -295,7 +295,7 @@ class GraphQLStubServerSpec extends Specification {
         stub.on("Book").thenData(data)
 
         expect:
-        send(post('{"operationName":"Book"}')).body() == '{"data":' + data + '}'
+        send(post(QUERY)).body() == '{"data":' + data + '}'
     }
 
     void "data that is not an object is refused when it is stubbed: #data"() {
@@ -314,7 +314,7 @@ class GraphQLStubServerSpec extends Specification {
         stub.on("Book").thenStatus(200, ' \r\n\t{"data":null}')
 
         expect:
-        send(post('{"operationName":"Book"}')).headers().firstValue("content-type").get() == "application/graphql-response+json"
+        send(post(QUERY)).headers().firstValue("content-type").get() == "application/graphql-response+json"
     }
 
     void "a response that HTTP cannot carry is refused when it is stubbed: #status"() {
@@ -340,7 +340,7 @@ class GraphQLStubServerSpec extends Specification {
         stub.on("Book").thenStatus(status, "")
 
         expect:
-        send(post('{"operationName":"Book"}')).statusCode() == status
+        send(post(QUERY)).statusCode() == status
 
         where:
         status << [204, 205, 304]
@@ -388,11 +388,54 @@ class GraphQLStubServerSpec extends Specification {
             .build()).statusCode() == 200
     }
 
+    void "a request without a document is refused: #method #request"() {
+        given:
+        stub.on("Book").thenData(BOOK)
+
+        when:
+        def response = send(method == "GET" ? get(request) : post(request))
+
+        then:
+        response.statusCode() == 422
+        response.body().contains("The query parameter is required")
+
+        where:
+        method | request
+        "GET"  | "operationName=Book"
+        "POST" | '{"operationName":"Book"}'
+        "POST" | '{"query":1,"operationName":"Book"}'
+    }
+
+    void "a persisted document is named instead of sent"() {
+        given:
+        stub.on("Book").thenData('{"book":null}')
+
+        expect:
+        send(post('{"documentId":"abc","operationName":"Book"}')).body() == '{"data":{"book":null}}'
+    }
+
+    void "parameters of a wrong type are refused: #method #request"() {
+        given:
+        stub.on("Book").thenData(BOOK)
+
+        expect:
+        send(method == "GET" ? get(request) : post(request)).statusCode() == 400
+
+        where:
+        method | request
+        "POST" | '{"query":"query Book { book }","operationName":1}'
+        "GET"  | "query=query%20Book%20%7B%20book%20%7D&variables=null"
+    }
+
     private HttpRequest post(String body) {
         HttpRequest.newBuilder(stub.uri())
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build()
+    }
+
+    private HttpRequest get(String query) {
+        HttpRequest.newBuilder(URI.create("${stub.uri()}/graphql?${query}")).build()
     }
 
     private ApplicationContext context(Map<String, Object> properties = [:]) {
