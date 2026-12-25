@@ -23,8 +23,9 @@ import jakarta.validation.valueextraction.ValueExtractor;
 
 /**
  * Extracts the present value of an {@link InputValue} for Jakarta Validation so constraints on
- * {@code InputValue<@NotBlank String>} and {@code @Valid InputValue<Input>} are checked when
- * present and skipped when omitted.
+ * {@code InputValue<@NotBlank String>} and {@code InputValue<@Valid Input>} are checked when
+ * present and skipped when omitted. A {@code @Valid InputValue<Input>} is not: it validates the
+ * {@code InputValue}, and not the value in it.
  *
  * @since 6.0.0
  */

@@ -2611,6 +2611,135 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         noExceptionThrown()
     }
 
+    void "a @Valid of an InputValue, which does not validate the input object in it, fails the compilation: #use"() {
+        given:
+        schema("""
+            type Query { find(filter: FilterInput): String all(filters: [FilterInput]): String each(filters: [FilterInput]): String }
+            input FilterInput { text: String nested: NestedInput list: [NestedInput] }
+            input NestedInput { text: String }
+            """)
+
+        when:
+        String message = null
+        try {
+            buildBeanDefinition('test.Api', validated(use, type))
+        } catch (RuntimeException e) {
+            message = e.message
+        }
+
+        then:
+        failing == null ? message == null : message.contains(failing + " is an InputValue with @Valid, which does not validate the input"
+                + " object in it. Annotate its type argument instead, as in InputValue<@Valid Input>")
+
+        and: "each once, though both a constructor parameter and its property have the annotation"
+        failing == null || message.count("is an InputValue with @Valid") == 1
+
+        where:
+        use           | type                                       | failing
+        "argument"    | "@Valid InputValue<FilterInput>"           | "The argument Query.find(filter)"
+        "argument"    | "InputValue<@Valid FilterInput>"           | null
+        "argument"    | "@Valid InputValue<@Valid FilterInput>"    | null
+        "all"         | "@Valid InputValue<List<FilterInput>>"     | "The argument Query.all(filters)"
+        "all"         | "@Valid InputValue<@Valid List<FilterInput>>" | null
+        "all"         | "@Valid InputValue<List<@Valid FilterInput>>" | null
+        "each"        | "List<@Valid InputValue<FilterInput>>"     | "The argument Query.each(filters) element"
+        "each"        | "List<InputValue<@Valid FilterInput>>"     | null
+        "component"   | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "component"   | "InputValue<@Valid NestedInput>"           | null
+        "property"    | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "property"    | "InputValue<@Valid NestedInput>"           | null
+        "field"       | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "field"       | "InputValue<@Valid NestedInput>"           | null
+        "scalar"      | "@Valid InputValue<String>"                | null
+    }
+
+    void "a @Valid of an InputValue fails the compilation of a code-first module"() {
+        given:
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import jakarta.validation.Valid;
+
+            @Introspected
+            record Filter(String text) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(@Valid InputValue<Filter> filter) { return null; }
+            }
+            """)
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("is an InputValue with @Valid, which does not validate the input object in it")
+    }
+
+    /**
+     * @param use where the type is used: as an argument, or for a field of the input type
+     * @param type the type, with its annotations
+     */
+    private static String validated(String use, String type) {
+        String nested = use in ["component", "property", "field"] ? type : "InputValue<NestedInput>"
+        String input = switch (use) {
+            case "property" -> """
+                class FilterInput {
+                    private String text;
+                    private InputValue<NestedInput> nested;
+                    private List<NestedInput> list;
+                    public String getText() { return text; }
+                    public void setText(String text) { this.text = text; }
+                    public ${type} getNested() { return nested; }
+                    public void setNested(InputValue<NestedInput> nested) { this.nested = nested; }
+                    public List<NestedInput> getList() { return list; }
+                    public void setList(List<NestedInput> list) { this.list = list; }
+                }"""
+            // built through its constructor, whose parameters have no annotation
+            case "field" -> """
+                class FilterInput {
+                    private final String text;
+                    private final ${type} nested;
+                    private final List<NestedInput> list;
+                    FilterInput(String text, InputValue<NestedInput> nested, List<NestedInput> list) { this.text = text; this.nested = nested; this.list = list; }
+                    public String getText() { return text; }
+                    public InputValue<NestedInput> getNested() { return nested; }
+                    public List<NestedInput> getList() { return list; }
+                }"""
+            default -> "record FilterInput(${use == "scalar" ? type : "String"} text, ${nested} nested, List<NestedInput> list) {}"
+        }
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import jakarta.validation.Valid;
+            import java.util.List;
+
+            @Introspected
+            $input
+
+            @Introspected
+            record NestedInput(String text) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(${use == "argument" ? type : "FilterInput"} filter) { return null; }
+                @Query
+                String all(${use == "all" ? type : "List<FilterInput>"} filters) { return null; }
+                @Query
+                String each(${use == "each" ? type : "List<FilterInput>"} filters) { return null; }
+            }
+            """
+    }
+
     void "a nullable argument with a default value of null does not bind to a non-null type"() {
         given:
         schema("type Query { find(text: String = null): String }")
