@@ -35,6 +35,9 @@ dependencies {
     // the types of graphql-java that @GraphQLError methods take and return
     sampleCompile(libs.managed.graphql.java)
     sampleCompile(libs.managed.microprofile.graphql.api)
+    // @ExecuteOn and @Secured, which the list of resolver methods shows
+    sampleCompile(mn.micronaut.context)
+    sampleCompile(mnSecurity.micronaut.security.annotations)
     sampleRuntime(projects.micronautGraphql)
     sampleRuntime(mn.kotlinx.coroutines.core)
     sampleRuntime(mn.kotlinx.coroutines.reactive)

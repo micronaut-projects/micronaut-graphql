@@ -978,6 +978,73 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         !result.output.contains("The field Query.plain")
     }
 
+    void "with #tool, the resolver methods are listed as those of Java, and an incremental compilation lists the same"() {
+        given:
+        sample(tool)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { later(id: ID!): Book matrix(pages: [Int!]!): Int count: Int! }
+            type Book { title: String author: String part(of: Int): Part }
+            type Part { label: String size: Int }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.scheduling.annotation.ExecuteOn
+            import io.micronaut.security.annotation.Secured
+
+            @GraphQLApi
+            @Secured("isAuthenticated()")
+            @ExecuteOn("io")
+            open class BookApi {
+                @io.micronaut.core.annotation.Introspected
+                class Part(val label: String)
+
+                @Query
+                open suspend fun later(id: String): Book? = null
+
+                @Query
+                @Secured("ADMIN", "\\\${app.editor-role}")
+                open fun matrix(pages: IntArray): Int? = null
+
+                @Field
+                @Batched(maxBatchSize = 50)
+                open fun author(@Source books: List<Book>): List<String?> = listOf()
+
+                @Field
+                open fun part(@Source book: Book, of: Int?): Part? = null
+
+                @Field(type = "Part")
+                open fun size(@Source part: Part): Int? = null
+            }
+            """)
+        String expected = '''\
+            Book.author = app.BookApi#author(java.util.List) @Batched(50) @Secured[isAuthenticated()] @ExecuteOn(io)
+            Book.part = app.BookApi#part(app.Book, java.lang.Integer) @Secured[isAuthenticated()] @ExecuteOn(io)
+            Part.size = app.BookApi#size(app.BookApi$Part) @Secured[isAuthenticated()] @ExecuteOn(io)
+            Query.count = app.CountApi#count()
+            Query.later = app.BookApi#later(java.lang.String) @Secured[isAuthenticated()] @ExecuteOn(io)
+            Query.matrix = app.BookApi#matrix(int[]) @Secured[ADMIN, ${app.editor-role}] @ExecuteOn(io)
+            '''.stripIndent()
+
+        when:
+        report(build("compileKotlin", "--info"))
+
+        then:
+        resolvers() == expected
+
+        when:
+        unrelated("hi")
+        def result = build("compileKotlin", "--info")
+
+        then:
+        !result.output.contains("Non-incremental compilation will be performed")
+        resolvers() == expected
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     /**
      * A resolver class whose own annotation is one that marks a result as nullable.
      */

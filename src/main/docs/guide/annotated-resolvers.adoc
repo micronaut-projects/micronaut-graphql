@@ -121,6 +121,21 @@ tasks.named("compileGroovy") {
 }
 ----
 
+== Reviewing resolver changes
+
+The processor lists the resolver methods of each module, schema-first or code-first, in `META-INF/micronaut/graphql/generated/<module>/resolvers.txt`, one sorted line for each field that a method resolves. Compare the file of two builds to see a change that the schema does not show, such as another access rule, or a method that moved to another class. Set the `micronaut.graphql.module` option: without it, the directory changes with the names of the `@GraphQLApi` classes.
+
+[source,diff]
+----
+ Book.author = example.BookApi#author(java.util.List) @Batched(50) @ExecuteOn(io)
+-Query.book = example.BookApi#book(java.lang.String) @Secured[ROLE_ADMIN]
++Query.book = example.BookApi#book(java.lang.String) @Secured[ROLE_USER]
+-Query.count = example.BookApi#count()
++Query.count = example.CountApi#count()
+----
+
+A line shows the access rule that applies to the method, its own or else that of its class, and the executor of `@ExecuteOn`. A placeholder, such as `${app.role}`, is not resolved. A field without a line is read from a property, or resolved by a dependency, whose own file lists it. The application does not read the file.
+
 [[recompiling-sdl]]
 == Recompiling when an SDL file changes
 

@@ -58,9 +58,9 @@ final class ModuleWriter {
     private static final String DEPENDENCY_FIELD = "dependency";
 
     /**
-     * The directory of the schemas that the processor generates, one directory per module.
+     * The directory of the files that the processor generates to be read, one directory per module.
      */
-    private static final String GENERATED_SCHEMAS = "META-INF/micronaut/graphql/generated/";
+    private static final String GENERATED = "META-INF/micronaut/graphql/generated/";
 
     /**
      * The largest number of UTF-8 bytes of a constant in a class file is 65535.
@@ -190,7 +190,16 @@ final class ModuleWriter {
      * module, which its generated class lists as the module's SDL file
      */
     static String generatedSchema(String id) {
-        return GENERATED_SCHEMAS + id + "/schema.graphqls";
+        return GENERATED + id + "/schema.graphqls";
+    }
+
+    /**
+     * @param id the module's id
+     * @return the classpath path of the list of the module's resolver methods, which nothing reads at
+     * runtime
+     */
+    static String resolvers(String id) {
+        return GENERATED + id + "/resolvers.txt";
     }
 
     /**

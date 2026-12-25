@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -150,6 +151,23 @@ final class AccessAnnotations {
 
     private static boolean isRestricted(AnnotationMetadata access) {
         return JavaTypes.hasAccessAnnotation(access) && JavaTypes.restrictsAccess(access);
+    }
+
+    /**
+     * @param method a resolver method
+     * @return the access annotation that decides who may read its field, its own or else that of its
+     * bean, as {@code @Secured[ADMIN]}, or {@code null} if it has none
+     */
+    static @Nullable String rule(MethodElement method) {
+        AnnotationMetadata own = method.getMethodAnnotationMetadata();
+        AnnotationMetadata access = JavaTypes.hasAccessAnnotation(own) ? own : method.getOwningType();
+        for (String annotation : JavaTypes.ACCESS_ANNOTATIONS) {
+            if (access.hasStereotype(annotation)) {
+                boolean hasValues = annotation.equals(JavaTypes.SECURED) || annotation.equals(JavaTypes.ROLES_ALLOWED);
+                return "@" + NameUtils.getSimpleName(annotation) + (hasValues ? Arrays.toString(access.stringValues(annotation)) : "");
+            }
+        }
+        return null;
     }
 
     static boolean isMixed(AnnotationMetadata metadata) {
