@@ -109,6 +109,7 @@ final class ResolverContracts {
             return;
         }
         String message = "With kapt, " + type.getName() + " takes no resolver annotations from interfaces";
+        String ignore = ", or put @GraphQLIgnore on an overload that is no resolver method";
         hierarchy.stream()
                 .filter(ClassElement::isInterface)
                 .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
@@ -126,11 +127,11 @@ final class ResolverContracts {
                     // javac takes an annotated method for a second resolver if it does not match it to a default method,
                     // or to one that an abstract class may leave to Micronaut
                     if (!overrides.isEmpty() && (contract.isAbstract() && !type.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
-                        context.fail(message + ". Use KSP, or repeat the annotations of " + name + ", access annotations included", type);
+                        context.fail(message + ". Use KSP, repeat the annotations of " + name + ", access annotations included" + ignore, type);
                     } else if (!overrides.isEmpty() || !type.isAbstract() && contract.isAbstract() && namesakes.stream().allMatch(method ->
                             isStub(method.getDeclaringType(), context) && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))) {
                         // kapt leaves out a method with a mangled name; one of a base class is no override
-                        context.fail(message + ", " + name + " included. Use KSP", type);
+                        context.fail(message + ", " + name + " included. Use KSP" + (overrides.isEmpty() ? "" : ignore), type);
                     }
                 });
     }

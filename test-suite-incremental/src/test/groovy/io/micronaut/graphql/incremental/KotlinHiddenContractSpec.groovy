@@ -313,6 +313,24 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 override fun optional(limit: Int): String = ""
             }
 
+            open class OverloadedBase : OverloadedInBase {
+                @Query override fun overloadedInBase(id: String): String = ""
+            }
+
+            // javac does not tell that the other method implements no contract
+            @GraphQLApi
+            open class IgnoringApi : OverloadedBase(), OverloadInBase {
+                @GraphQLIgnore override fun overloadedInBase(id: Int): String = ""
+            }
+
+            interface OverloadedInBase {
+                @Query fun overloadedInBase(id: String): String
+            }
+
+            interface OverloadInBase {
+                fun overloadedInBase(id: Int): String
+            }
+
             interface Partial {
                 @Query fun implemented(): String
 
@@ -491,9 +509,14 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         return "With kapt, app.${type} takes no resolver annotations from interfaces, app.${contract} included. Use KSP"
     }
 
+    static String useKspOrIgnore(String type, String contract) {
+        return useKsp(type, contract) + ", or put @GraphQLIgnore on an overload that is no resolver method"
+    }
+
     static String repeat(String type, String contract) {
         return "With kapt, app.${type} takes no resolver annotations from interfaces." +
-                " Use KSP, or repeat the annotations of app.${contract}, access annotations included"
+                " Use KSP, repeat the annotations of app.${contract}, access annotations included," +
+                " or put @GraphQLIgnore on an overload that is no resolver method"
     }
 
     void "with kapt, the build fails for a class that may expect annotations of an interface"() {
@@ -520,7 +543,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 repeat("MapperApi", "Mapped.mapped"),
                 repeat("MapperApi", "Mapped.mapping"),
                 repeat("MapperBaseApi", "MappedInBase.mappedInBase"),
-                useKsp("PartlyApi", "Partly.partly"),
+                useKspOrIgnore("PartlyApi", "Partly.partly"),
                 repeat("MatchedApi", "Matched.matched"),
                 repeat("PrimitiveApi", "Primitive.primitive"),
                 repeat("PropertyApi", "Property.getProperty"),
@@ -528,7 +551,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 repeat("RedeclaredApi", "Generic.redeclared"),
                 repeat("RuledApi", "Ruled.ruled"),
                 repeat("SuspendedApi", "Suspended.suspended"),
-                useKsp("UnmatchedApi", "Unmatched.unmatched"),
+                useKspOrIgnore("UnmatchedApi", "Unmatched.unmatched"),
                 useKsp("ValueApi", "Value.value"),
                 repeat("WeakApi", "Weak.weak"),
         ].sort()
