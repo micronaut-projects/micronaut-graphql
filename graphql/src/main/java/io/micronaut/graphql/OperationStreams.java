@@ -43,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -128,7 +129,8 @@ final class OperationStreams {
         AtomicReference<@Nullable Publisher<?>> given = new AtomicReference<>();
         Runnable endOnShutdown = once(() -> {
             end.run();
-            if (observing != null) {
+            // payloads whose last one was delivered complete the observations themselves
+            if (observing != null && !stop.isLastDelivered()) {
                 observing.end(given.get(), errorMapper.mapErrors(shutDown(fragments), environments));
             }
         });
@@ -140,6 +142,7 @@ final class OperationStreams {
         Flux<DelayedIncrementalPartialResult> mapped = source.filter(payload -> !cancelled.get()).map(mapErrors);
         Flux<DelayedIncrementalPartialResult> payloads = stop.end(
                         threads == null ? mapped : withinDeadline(mapped, executionInput, fragments, threads, unsubscribed, mapErrors),
+                        payload -> !payload.hasNext(),
                         subscribed,
                         () -> {
                             InFlightFetches.cancel(executionInput);
@@ -200,6 +203,7 @@ final class OperationStreams {
                                 .doOnSubscribe(subscription -> subscribed.set(true))
                                 .doOnCancel(() -> InFlightFetches.cancel(executionInput))
                                 .filter(event -> !InFlightFetches.isCancelled(executionInput)),
+                        event -> false,
                         subscribed,
                         () -> {
                             InFlightFetches.cancel(executionInput);
@@ -336,7 +340,10 @@ final class OperationStreams {
                 ExecutionResults.cancelUnsubscribed(payloadSource);
                 return Flux.error(new TimeoutException());
             }
-            return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)), payload -> Mono.delay(untilDeadline(deadlineNanos)))
+            // the last payload starts no timer: the source completes right after it, and a timeout, such as
+            // of a subscriber that took longer than what was left for it, would be a second last payload
+            return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)),
+                            payload -> payload.hasNext() ? Mono.delay(untilDeadline(deadlineNanos)) : Mono.never())
                     // a payload that arrives once the deadline has passed, before the timer fires,
                     // is not delivered either, and its fragments are reported as timed out
                     .handle((payload, sink) -> {
@@ -420,6 +427,14 @@ final class OperationStreams {
         private final Sinks.Empty<Void> signal = Sinks.empty();
         private volatile boolean stopped;
         private volatile boolean discarded;
+        private volatile boolean lastDelivered;
+
+        /**
+         * @return whether the subscriber was given an element that says that no other follows
+         */
+        boolean isLastDelivered() {
+            return lastDelivered;
+        }
 
         void stop() {
             stopped = true;
@@ -437,6 +452,8 @@ final class OperationStreams {
 
         /**
          * @param source     the events or payloads
+         * @param isLast     whether an event or a payload says that no other follows it, which
+         *                   none then does
          * @param subscribed whether anyone subscribed to them
          * @param onStop     runs once their source is cancelled, before the subscriber, which may
          *                   block or ask for nothing, is given the last
@@ -444,7 +461,7 @@ final class OperationStreams {
          * @param <T>        their type
          * @return the events or payloads, until {@link #stop()} cancels their source and gives the last
          */
-        <T> Flux<T> end(Flux<T> source, AtomicBoolean subscribed, Runnable onStop, Supplier<T> last) {
+        <T> Flux<T> end(Flux<T> source, Predicate<T> isLast, AtomicBoolean subscribed, Runnable onStop, Supplier<T> last) {
             return Flux.defer(() -> {
                 if (stopped && subscribed.get()) {
                     // discarded as they were stopped: the source is not subscribed to again
@@ -461,7 +478,12 @@ final class OperationStreams {
                             }
                         })
                         .takeUntilOther(signal.asMono())
-                        .concatWith(Mono.defer(() -> terminated.get() ? Mono.empty() : Mono.just(last.get())));
+                        .doOnNext(element -> {
+                            if (isLast.test(element)) {
+                                lastDelivered = true;
+                            }
+                        })
+                        .concatWith(Mono.defer(() -> terminated.get() || lastDelivered ? Mono.empty() : Mono.just(last.get())));
             });
         }
     }
