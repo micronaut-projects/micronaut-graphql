@@ -187,6 +187,23 @@ class GraphQLApiBindingTest {
     }
 
     @Test
+    void theInputObjectOfAnInputValueIsValidatedUnlessItIsOmitted() {
+        Map<String, Object> response = execute("""
+                mutation {
+                  changeSection(section: {heading: "", sub: {heading: " "}})
+                }""");
+
+        Map<?, ?> error = (Map<?, ?>) ((List<?>) response.get("errors")).get(0);
+        Map<?, ?> extensions = (Map<?, ?>) error.get("extensions");
+        assertEquals(List.of("section.heading", "section.sub.heading"),
+                ((List<?>) extensions.get("violations")).stream().map(v -> ((Map<?, ?>) v).get("path")).sorted().toList(),
+                String.valueOf(error));
+        assertEquals(Map.of("changeSection", "changed"), data("mutation { changeSection(section: {heading: \"One\"}) }"));
+        assertEquals(Map.of("changeSection", "null"), data("mutation { changeSection(section: null) }"));
+        assertEquals(Map.of("changeSection", "omitted"), data("mutation { changeSection }"));
+    }
+
+    @Test
     void schemaIsPrinted() {
         String schema = client.toBlocking().retrieve(HttpRequest.GET("/graphql/schema").accept(MediaType.TEXT_PLAIN_TYPE));
 
