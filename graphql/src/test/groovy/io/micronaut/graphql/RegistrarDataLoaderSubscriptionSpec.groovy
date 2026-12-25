@@ -16,6 +16,7 @@
 package io.micronaut.graphql
 
 import graphql.ExecutionResult
+import graphql.GraphQL
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
@@ -29,13 +30,18 @@ import io.micronaut.graphql.annotation.Subscription
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
+import org.dataloader.BatchLoaderEnvironment
 import org.dataloader.CacheMap
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
 import org.dataloader.ValueCache
+import org.dataloader.instrumentation.DataLoaderInstrumentation
+import org.dataloader.instrumentation.DataLoaderInstrumentationContext
+import org.dataloader.stats.SimpleStatisticsCollector
 import org.reactivestreams.Publisher
+import reactor.core.Disposable
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Sinks
 import spock.lang.Specification
@@ -147,6 +153,116 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         context.close()
     }
 
+    void "an event does not get the value that an earlier one loads after it has begun, with #mode dispatching"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        Registrar registrar = context.getBean(Registrar)
+        Api api = context.getBean(Api)
+        BlockingQueue<ExecutionResult> received = new LinkedBlockingQueue<>()
+        def first = new CompletableFuture<Item>()
+        def second = new CompletableFuture<Item>()
+        api.gate.putAll(["1": first, "2": second])
+        def subscription = subscribe(context, "subscription { item { gate { late kept } } }", received, mode)
+
+        when: "both events wait for their parent field"
+        registrar.price = 20
+        api.events.tryEmitNext(new Item("1")).orThrow()
+        api.events.tryEmitNext(new Item("2")).orThrow()
+
+        and: "the nested fields of the first one load, now that the second one has begun"
+        first.complete(new Item("1"))
+        ExecutionResult one = received.poll(5, TimeUnit.SECONDS)
+
+        and: "those of the second one load the same keys"
+        registrar.price = 30
+        second.complete(new Item("2"))
+        ExecutionResult two = received.poll(5, TimeUnit.SECONDS)
+
+        then: "a cache map that the registrar chose is still shared"
+        gate(one) == [late: 20, kept: 20]
+        gate(two) == [late: 30, kept: 20]
+
+        and: "the options of the loader hold for both events"
+        registrar.lateBatches.get() == 2
+        registrar.registry.statistics.loadCount == 2
+        registrar.registry.statistics.batchLoadCount == 2
+
+        when: "a third event comes, once the others are complete"
+        registrar.price = 40
+        api.events.tryEmitNext(new Item("3")).orThrow()
+
+        then:
+        gate(received.poll(5, TimeUnit.SECONDS)) == [late: 40, kept: 20]
+
+        cleanup:
+        subscription?.dispose()
+        context.close()
+
+        where:
+        mode << ["level", "chaining", "exhausted"]
+    }
+
+    void "an event does not get a value that an earlier one read before it began"() {
+        given: "a loader that does not batch, and so caches a value once its batch function has returned"
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        Registrar registrar = context.getBean(Registrar)
+        Api api = context.getBean(Api)
+        BlockingQueue<ExecutionResult> received = new LinkedBlockingQueue<>()
+        def first = new CompletableFuture<Item>()
+        def second = new CompletableFuture<Item>()
+        api.gate.putAll(["1": first, "2": second])
+        def subscription = subscribe(context, "subscription { item { gate { immediate } } }", received)
+
+        when: "the batch function has read the value for the first event, and has yet to return it"
+        registrar.price = 20
+        api.events.tryEmitNext(new Item("1")).orThrow()
+        def level = new Thread({ first.complete(new Item("1")) })
+        level.start()
+
+        then:
+        registrar.read.await(5, TimeUnit.SECONDS)
+
+        when: "the value changes and the second event begins, before the first one caches what it read"
+        registrar.price = 30
+        api.events.tryEmitNext(new Item("2")).orThrow()
+        registrar.giveBack.countDown()
+        ExecutionResult one = received.poll(5, TimeUnit.SECONDS)
+        second.complete(new Item("2"))
+        ExecutionResult two = received.poll(5, TimeUnit.SECONDS)
+
+        then:
+        gate(one) == [immediate: 20]
+        gate(two) == [immediate: 30]
+
+        cleanup:
+        registrar.giveBack.countDown()
+        level?.join(5000)
+        subscription?.dispose()
+        context.close()
+    }
+
+    private static Disposable subscribe(ApplicationContext context, String document, BlockingQueue<ExecutionResult> received,
+                                        String mode = "level") {
+        GraphQLRequest request = GraphQLRequest.builder(document).build()
+        if (mode != "level") {
+            request.configureExecutionInput { input ->
+                def config = GraphQL.unusualConfiguration(input).dataloaderConfig()
+                if (mode == "chaining") {
+                    config.enableDataLoaderChaining(true)
+                } else {
+                    config.enableDataLoaderExhaustedDispatching(true)
+                }
+            }
+        }
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(request).toCompletableFuture().get(5, TimeUnit.SECONDS)
+        return Flux.from((Publisher<ExecutionResult>) result.getData()).subscribe { received.add(it) }
+    }
+
+    private static Map<String, Object> gate(ExecutionResult event) {
+        assert event != null && event.errors.isEmpty()
+        return event.<Map<String, Map<String, Map<String, Object>>>> getData().item.gate
+    }
+
     static class RecordingValueCache implements ValueCache<String, Integer> {
         final Map<String, Integer> values = new ConcurrentHashMap<>()
         final AtomicInteger clears = new AtomicInteger()
@@ -185,9 +301,14 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         final List<List<String>> batches = new CopyOnWriteArrayList<>()
         final RecordingValueCache valueCache = new RecordingValueCache()
         final CacheMap<Object, Integer> keptValues = CacheMap.simpleMap()
+        final AtomicInteger lateBatches = new AtomicInteger()
+        final CountDownLatch read = new CountDownLatch(1)
+        final CountDownLatch giveBack = new CountDownLatch(1)
+        volatile DataLoaderRegistry registry
 
         @Override
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
+            this.registry = registry
             BatchLoader<String, Integer> values = { List<String> keys ->
                 batches.add(keys.toSorted())
                 CompletableFuture.completedFuture(keys.collect { it == "stock" ? price + 1 : price })
@@ -200,6 +321,26 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
                     DataLoaderOptions.newOptions().setValueCache(valueCache).build()))
             registry.register("kept", DataLoaderFactory.newDataLoader(cached,
                     DataLoaderOptions.newOptions().setCacheMap(keptValues).build()))
+            registry.register("late", DataLoaderFactory.newDataLoader(cached, DataLoaderOptions.newOptions()
+                    .setStatisticsCollector { new SimpleStatisticsCollector() }
+                    .setInstrumentation(new DataLoaderInstrumentation() {
+                        @Override
+                        DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> loader, List<?> keys,
+                                                                                   BatchLoaderEnvironment environment) {
+                            lateBatches.incrementAndGet()
+                            return null
+                        }
+                    }).build()))
+            BatchLoader<String, Integer> immediate = { List<String> keys ->
+                int value = price
+                if (read.count > 0) {
+                    read.countDown()
+                    giveBack.await(10, TimeUnit.SECONDS)
+                }
+                CompletableFuture.completedFuture(keys.collect { value })
+            }
+            registry.register("immediate", DataLoaderFactory.newDataLoader(immediate,
+                    DataLoaderOptions.newOptions().setBatchingEnabled(false).build()))
         }
     }
 
@@ -215,7 +356,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
             registry.merge(new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { item: Item }
-                type Item { price: Int, stock: Int, cached: Int, kept: Int, gate: Item }
+                type Item { price: Int, stock: Int, cached: Int, kept: Int, late: Int, immediate: Int, gate: Item }
             """))
         }
     }
@@ -267,6 +408,16 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         @Field
         CompletionStage<Integer> kept(@Source Item item, DataLoader<String, Integer> kept) {
             return kept.load("kept")
+        }
+
+        @Field
+        CompletionStage<Integer> late(@Source Item item, DataLoader<String, Integer> late) {
+            return late.load("late")
+        }
+
+        @Field
+        CompletionStage<Integer> immediate(@Source Item item, DataLoader<String, Integer> immediate) {
+            return immediate.load("immediate")
         }
     }
 }

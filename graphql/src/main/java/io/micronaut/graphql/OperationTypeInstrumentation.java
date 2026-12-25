@@ -27,11 +27,12 @@ import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
+import graphql.execution.instrumentation.SimpleInstrumentationContext;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationFieldCompleteParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
-import graphql.execution.instrumentation.parameters.InstrumentationFieldParameters;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
@@ -54,7 +55,8 @@ import java.util.Set;
  * {@link FetchEnvironments}, and registers the pending values of the data fetchers with the
  * execution's {@link InFlightFetches}, which cancelling the execution cancels. Each event of a
  * subscription starts with empty caches in the data loaders of the {@link DataLoaderRegistrar}
- * beans, whose batch functions run in the propagated context of the operation.</p>
+ * beans, or with loaders of its own while another event is being executed. Their batch functions
+ * run in the propagated context of the operation.</p>
  *
  * <p>The events of a subscription keep the order of its source, unless the execution's context
  * already says otherwise.</p>
@@ -116,16 +118,22 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     }
 
     @Override
-    public @Nullable InstrumentationContext<ExecutionResult> beginSubscribedFieldEvent(
-            InstrumentationFieldParameters parameters,
+    public @Nullable InstrumentationContext<Object> beginFieldCompletion(
+            InstrumentationFieldCompleteParameters parameters,
             @Nullable InstrumentationState state) {
-        // the events of a subscription are executed with the same data loaders, whose caches
-        // would give a later event the values that an earlier one loaded
-        RegistrarDataLoaders loaders = parameters.getExecutionContext().getGraphQLContext().get(RegistrarDataLoaders.KEY);
-        if (loaders != null) {
-            loaders.clearCaches();
+        ExecutionContext event = parameters.getExecutionContext();
+        // Each event of a subscription completes its root field once. beginSubscribedFieldEvent is
+        // given the execution context of the operation, not that of the event, which its fields have
+        if (event.isSubscriptionOperation() && parameters.getExecutionStrategyParameters().getPath().getLevel() == 1) {
+            // the events of a subscription are executed with the same data loaders, whose caches
+            // would give a later event the values that an earlier one loaded
+            RegistrarDataLoaders loaders = event.getGraphQLContext().get(RegistrarDataLoaders.KEY);
+            if (loaders != null) {
+                loaders.beginEvent(event);
+                return SimpleInstrumentationContext.whenCompleted((result, failure) -> loaders.endEvent(event));
+            }
         }
-        return super.beginSubscribedFieldEvent(parameters, state);
+        return super.beginFieldCompletion(parameters, state);
     }
 
     @Override
@@ -157,11 +165,25 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
         // is: a light one then still spares GraphQL Java making its environment
         InFlightFetches fetches = state instanceof FetchState fetchState ? fetchState.fetches() : null;
+        DataFetcher<?> fetcher = parameters.isTrivialDataFetcher() ? dataFetcher
+                : withEventLoaders(dataFetcher, parameters.getExecutionContext());
         if (fetches != null && !parameters.isTrivialDataFetcher()) {
             boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
-            return environment -> fetches.track(dataFetcher.get(environment), convertPublishers);
+            return environment -> fetches.track(fetcher.get(environment), convertPublishers);
         }
-        return dataFetcher;
+        return fetcher;
+    }
+
+    /**
+     * @return a data fetcher that sees the data loaders of the event of a subscription, if it has its own
+     */
+    private static DataFetcher<?> withEventLoaders(DataFetcher<?> dataFetcher, ExecutionContext executionContext) {
+        if (!executionContext.isSubscriptionOperation()) {
+            return dataFetcher;
+        }
+        RegistrarDataLoaders loaders = executionContext.getGraphQLContext().get(RegistrarDataLoaders.KEY);
+        RegistrarDataLoaders.EventDataLoaders own = loaders == null ? null : loaders.eventLoaders(executionContext);
+        return own == null ? dataFetcher : environment -> dataFetcher.get(own.environment(environment));
     }
 
     /**
