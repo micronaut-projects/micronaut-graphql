@@ -25,7 +25,11 @@ import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
 
 import javax.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -37,7 +41,8 @@ public abstract class GraphQLExtension {
 
     /**
      * The directory, relative to a class output directory, under which the annotation processor writes the
-     * schema it generates for a code-first module: {@code <module id>/schema.graphqls}.
+     * schema it generates for a code-first module: {@code <module>/schema.graphqls}, where the directory is
+     * named after the module id.
      */
     public static final String GENERATED_SCHEMAS_DIRECTORY = "META-INF/micronaut/graphql/generated/";
 
@@ -104,8 +109,8 @@ public abstract class GraphQLExtension {
 
     /**
      * @return the pattern of the generated schema relative to the classes directories, by default
-     * {@code META-INF/micronaut/graphql/generated/<module id>/schema.graphqls} when the module id is known,
-     * else {@value #DEFAULT_GENERATED_SCHEMA_PATH}
+     * {@code META-INF/micronaut/graphql/generated/<module>/schema.graphqls} when the module id is known, where
+     * the annotation processor names the directory after it, else {@value #DEFAULT_GENERATED_SCHEMA_PATH}
      */
     public abstract Property<String> getGeneratedSchemaPath();
 
@@ -164,10 +169,33 @@ public abstract class GraphQLExtension {
      * @return the path of the schema the annotation processor generates for the module
      */
     static String generatedSchemaPath(String moduleId) {
-        StringBuilder id = new StringBuilder();
+        return GENERATED_SCHEMAS_DIRECTORY + generatedSchemaDirectory(moduleId) + "/schema.graphqls";
+    }
+
+    /**
+     * @param moduleId the id of a module, as given to the annotation processor
+     * @return the name of the directory that the annotation processor writes the schema of the module to: the id,
+     * if it has only ASCII letters and digits, and otherwise the id with an underscore for each other character
+     * and the start of its digest, as the {@code ModuleWriter} of the processor names it, which is not on the
+     * class path of the plugin
+     */
+    private static String generatedSchemaDirectory(String moduleId) {
+        StringBuilder name = new StringBuilder();
+        boolean replaced = false;
         for (char c : moduleId.toCharArray()) {
-            id.append(Character.isLetterOrDigit(c) && c < 128 ? c : '_');
+            boolean kept = Character.isLetterOrDigit(c) && c < 128;
+            name.append(kept ? c : '_');
+            replaced |= !kept;
         }
-        return GENERATED_SCHEMAS_DIRECTORY + id + "/schema.graphqls";
+        return replaced ? name + "_" + digest(moduleId, 4) : name.toString();
+    }
+
+    private static String digest(String text, int bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, bytes);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 }
