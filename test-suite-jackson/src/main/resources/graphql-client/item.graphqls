@@ -1,0 +1,12 @@
+type Query {
+    item: Item!
+    book: Book!
+}
+
+interface Item {
+    title: String!
+}
+
+type Book implements Item {
+    title: String!
+}

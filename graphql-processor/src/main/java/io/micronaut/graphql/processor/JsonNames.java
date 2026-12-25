@@ -50,25 +50,31 @@ final class JsonNames {
     private static final String STRATEGIES = "io.micronaut.serde.config.naming.";
 
     private final @Nullable UnaryOperator<String> strategy;
+    private final boolean databind;
 
-    private JsonNames(@Nullable UnaryOperator<String> strategy) {
+    private JsonNames(@Nullable UnaryOperator<String> strategy, boolean databind) {
         this.strategy = strategy;
+        this.databind = databind;
     }
 
     /**
-     * @param type a class whose values the client writes
+     * @param type     a class whose values the client writes
+     * @param databind whether Jackson Databind may write them, which ignores the naming strategy of
+     *                 Micronaut Serialization
      * @return the names of its properties
      */
-    static JsonNames written(ClassElement type) {
-        return of(type, SERIALIZABLE, DESERIALIZABLE);
+    static JsonNames written(ClassElement type, boolean databind) {
+        return of(type, SERIALIZABLE, DESERIALIZABLE, databind);
     }
 
     /**
-     * @param type a class into which the client reads values
+     * @param type     a class into which the client reads values
+     * @param databind whether Jackson Databind may read them, which ignores the naming strategy of
+     *                 Micronaut Serialization
      * @return the names of its properties
      */
-    static JsonNames read(ClassElement type) {
-        return of(type, DESERIALIZABLE, SERIALIZABLE);
+    static JsonNames read(ClassElement type, boolean databind) {
+        return of(type, DESERIALIZABLE, SERIALIZABLE, databind);
     }
 
     /**
@@ -82,32 +88,45 @@ final class JsonNames {
     /**
      * @param property a property of the class
      * @param name     its name
-     * @return its JSON name, or {@code null} if the naming strategy of the class is not known
+     * @return its JSON name, or {@code null} if the naming strategy of the class is not known, or if
+     * it is not known whether it applies and it makes another name
      */
     @Nullable String of(Element property, String name) {
         String explicit = explicit(property);
         if (explicit != null) {
             return explicit;
         }
-        return strategy == null ? null : strategy.apply(name);
+        if (strategy == null) {
+            return null;
+        }
+        String named = strategy.apply(name);
+        return databind && !named.equals(name) ? null : named;
     }
 
-    private static JsonNames of(ClassElement type, String direction, String otherDirection) {
+    /**
+     * @return what the names that are not known depend on, for a message
+     */
+    String unknown() {
+        return strategy == null ? "a naming strategy that is not known when the application compiles"
+            : "the JSON mapper: Jackson Databind, which is on the class path, does not use their naming strategy";
+    }
+
+    private static JsonNames of(ClassElement type, String direction, String otherDirection, boolean databind) {
         Set<String> strategies = new HashSet<>();
         for (String annotation : new String[] {SERDEABLE, SERIALIZABLE, DESERIALIZABLE, SERDE_CONFIG}) {
             type.stringValue(annotation, NAMING).ifPresent(strategies::add);
         }
         if (strategies.isEmpty()) {
             // an annotation of Jackson that Micronaut Serialization has not mapped is for another mapper
-            return new JsonNames(JSON_NAMING.stream().anyMatch(type::hasAnnotation) ? null : UnaryOperator.identity());
+            return new JsonNames(JSON_NAMING.stream().anyMatch(type::hasAnnotation) ? null : UnaryOperator.identity(), databind);
         }
         boolean otherDirectionOnly = type.stringValue(otherDirection, NAMING).isPresent()
             && type.stringValue(direction, NAMING).isEmpty() && type.stringValue(SERDEABLE, NAMING).isEmpty();
         if (strategies.size() > 1 || otherDirectionOnly) {
             // which one applies to this direction depends on the version of Micronaut Serialization
-            return new JsonNames(null);
+            return new JsonNames(null, databind);
         }
-        return new JsonNames(strategy(strategies.iterator().next()));
+        return new JsonNames(strategy(strategies.iterator().next()), databind);
     }
 
     /**
