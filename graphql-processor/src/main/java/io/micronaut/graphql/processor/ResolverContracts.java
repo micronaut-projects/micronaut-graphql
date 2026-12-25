@@ -115,10 +115,13 @@ final class ResolverContracts {
                 .forEach(contract -> {
                     List<MethodElement> namesakes = type.getEnclosedElements(
                             ElementQuery.ALL_METHODS.onlyConcrete().onlyInstance().named(contract.getName()));
+                    if (isImplemented(contract, namesakes, hierarchy, context)) {
+                        return;
+                    }
                     String name = contract.getDeclaringType().getName() + "." + contract.getName();
                     List<MethodElement> overrides = namesakes.stream().filter(method -> isStub(method.getDeclaringType(), context)
                             && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method)).toList();
-                    // javac takes an annotated method that it does not match to a default method for a second resolver
+                    // javac takes an annotated method for a second resolver if it does not match it to a default method
                     if (!overrides.isEmpty() && (contract.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
                         context.fail(message + ". Use KSP, or repeat the annotations of " + name + ", access annotations included", type);
                     } else if (!overrides.isEmpty() || contract.isAbstract() && namesakes.stream().allMatch(method ->
@@ -127,6 +130,30 @@ final class ResolverContracts {
                         context.fail(message + ", " + name + " included. Use KSP", type);
                     }
                 });
+    }
+
+    /**
+     * Whether javac sees that a method with annotations of its own implements the contract, so that
+     * the other methods of the name implement something else. That is not known if javac matches
+     * nothing to a method of the name in a supertype: kapt can hide what implements that one, and
+     * with it an annotation, such as an access rule.
+     *
+     * @param contract  a method of an interface
+     * @param methods   the methods of the class with its name
+     * @param hierarchy the class and its supertypes
+     */
+    private static boolean isImplemented(MethodElement contract, List<MethodElement> methods, Set<ClassElement> hierarchy, VisitorContext context) {
+        return methods.stream().anyMatch(method -> isStub(method.getDeclaringType(), context)
+                        && KaptStubs.isOverride(method.getNativeType()) && isDecided(method) && isImplementation(method, contract))
+                // the first one is the class
+                && hierarchy.stream().skip(1)
+                .flatMap(type -> type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(contract.getName())).stream())
+                .filter(declared -> !declared.isPrivate())
+                .allMatch(declared -> methods.stream().anyMatch(method -> isImplementation(method, declared)));
+    }
+
+    private static boolean isImplementation(MethodElement method, MethodElement declared) {
+        return method.overrides(declared) && !KaptStubs.isBoxed(method.getNativeType(), declared.getNativeType());
     }
 
     /**

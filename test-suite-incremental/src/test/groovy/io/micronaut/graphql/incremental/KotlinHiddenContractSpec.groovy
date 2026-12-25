@@ -254,6 +254,150 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
             @GraphQLApi
             open class DelegatedApi : Delegated by Delegate()
+
+            // javac matches each method, and the one without annotations implements no contract
+            interface Overloaded<T> {
+                @Query fun overloaded(id: String): String
+
+                @Query fun typed(id: T): String
+
+                @Query suspend fun suspending(id: String): String
+
+                @Query fun defaulted(id: String): String = ""
+
+                @Query fun optional(limit: Int?): String
+            }
+
+            interface Overloads {
+                fun overloaded(id: Int): String
+
+                fun typed(id: Int): String
+
+                suspend fun suspending(id: Int): String
+
+                fun defaulted(id: Int): String
+
+                fun optional(limit: Int): String
+            }
+
+            @GraphQLApi
+            open class OverloadedApi : Overloaded<String>, Overloads {
+                @Query override fun overloaded(id: String): String = ""
+
+                override fun overloaded(id: Int): String = ""
+
+                @Query override fun typed(id: String): String = ""
+
+                override fun typed(id: Int): String = ""
+
+                @Query override suspend fun suspending(id: String): String = ""
+
+                override suspend fun suspending(id: Int): String = ""
+
+                @Query override fun defaulted(id: String): String = ""
+
+                override fun defaulted(id: Int): String = ""
+
+                @Query override fun optional(limit: Int?): String = ""
+
+                override fun optional(limit: Int): String = ""
+            }
+            """)
+    }
+
+    // an annotated overload does not tell that the other one implements no contract
+    void overloads() {
+        file("src/main/kotlin/app/OverloadApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.security.annotation.Secured
+
+            interface One {
+                @Query fun first(id: String): String
+            }
+
+            interface Two {
+                @Query("second") fun first(id: Int): String
+            }
+
+            // javac matches only the first one
+            @GraphQLApi
+            open class BothApi : One, Two {
+                @Query override fun first(id: String): String = ""
+
+                override fun first(id: Int): String = ""
+            }
+
+            interface HiddenList<T> {
+                @Query fun hidden(ids: List<T>): String
+            }
+
+            interface Shown {
+                @Query("shown") fun hidden(id: String): String
+            }
+
+            @GraphQLApi
+            open class HiddenApi : HiddenList<String>, Shown {
+                @Query("shown") override fun hidden(id: String): String = ""
+
+                override fun hidden(ids: List<String>): String = ""
+            }
+
+            interface Boxed<T> {
+                @Query fun boxed(id: T): String
+            }
+
+            interface Boxes {
+                fun boxed(id: Int?): String
+
+                fun boxed(id: Int): String
+            }
+
+            // javac matches the contract to the method of Int?, and Kotlin to that of Int
+            @GraphQLApi
+            open class BoxedApi : Boxed<Int>, Boxes {
+                @Query("other") override fun boxed(id: Int?): String = ""
+
+                override fun boxed(id: Int): String = ""
+            }
+
+            interface Ruled {
+                @Query fun ruled(ids: List<String>): String
+
+                fun ruled(id: Int): String
+            }
+
+            interface Rule<T> {
+                @Secured("ADMIN") fun ruled(ids: List<T>): String
+            }
+
+            // the annotated method loses the rule
+            @Secured("isAnonymous()")
+            @GraphQLApi
+            open class RuledApi : Ruled, Rule<String> {
+                @Query override fun ruled(ids: List<String>): String = ""
+
+                override fun ruled(id: Int): String = ""
+            }
+
+            interface Inherited<T> {
+                @Query fun again(ids: List<T>): String
+            }
+
+            interface Again {
+                fun again(ids: List<String>): String
+            }
+
+            open class AgainBase<T> : Inherited<T> {
+                @Query override fun again(ids: List<T>): String = ""
+            }
+
+            // the annotated method of the superclass, which javac does not see overridden, loses the rule
+            @GraphQLApi
+            open class AgainApi : AgainBase<String>(), Again {
+                @Secured("ADMIN") override fun again(ids: List<String>): String = ""
+            }
             """)
     }
 
@@ -275,20 +419,27 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         sample("kapt")
         sources("")
         unrepeatable()
+        overloads()
         decided()
 
         expect:
         errors(fail("compileKotlin").output) == [
+                repeat("AgainApi", "Inherited.again"),
                 useKsp("BaseApi", "InBase.inBase"),
                 repeat("BesideApi", "Beside.beside"),
+                repeat("BothApi", "Two.first"),
+                repeat("BoxedApi", "Boxed.boxed"),
                 repeat("ByDefaultApi", "ByDefault.byDefault"),
                 repeat("DescribedApi", "Described.described"),
+                repeat("HiddenApi", "HiddenList.hidden"),
+                repeat("HiddenApi", "Shown.hidden"),
                 repeat("ListedApi", "Listed.listed"),
                 repeat("MatchedApi", "Matched.matched"),
                 repeat("PrimitiveApi", "Primitive.primitive"),
                 repeat("PropertyApi", "Property.getProperty"),
                 repeat("RedeclaredApi", "Redeclared.redeclared"),
                 repeat("RedeclaredApi", "Generic.redeclared"),
+                repeat("RuledApi", "Ruled.ruled"),
                 repeat("SuspendedApi", "Suspended.suspended"),
                 useKsp("UnmatchedApi", "Unmatched.unmatched"),
                 useKsp("ValueApi", "Value.value"),
@@ -297,6 +448,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
         when: "the methods repeat the annotations"
         delete("src/main/kotlin/app/ValueApi.kt")
+        delete("src/main/kotlin/app/OverloadApi.kt")
         sources("@Query", '@Secured("ADMIN")', "@get:Query")
 
         then:
@@ -315,6 +467,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
-        ["listed", "matched", "suspended", "byDefault", "own", "inherited"].every { schema.contains(it) }
+        ["listed", "matched", "suspended", "byDefault", "own", "inherited", "overloaded", "typed", "suspending", "defaulted",
+         "optional"].every { schema.contains(it + "(") || schema.contains(it + ":") }
     }
 }
