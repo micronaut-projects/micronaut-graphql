@@ -31,7 +31,7 @@ Exceptions thrown by data fetchers are hidden from clients by default to prevent
 
 . api:graphql.GraphQLExceptionHandler[] beans and `@GraphQLError` methods for a type the exception is an instance of are consulted, the most specific type first; the first errors returned are used.
 . Otherwise registered api:graphql.GraphQLExceptionResolver[] beans are consulted in order; the first non-null error returned is used.
-. Exceptions implementing `graphql.GraphQLError` retain their own message and classification.
+. Exceptions implementing `graphql.GraphQLError` retain their own message and classification. One without a message is logged, and reported with the default message and an `errorId` extension too, as the last ones are.
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
 . All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`), classification `INTERNAL_ERROR`, and an `errorId` extension holding the id the exception was logged with.
 
@@ -90,7 +90,7 @@ A masked error tells the client nothing about its cause, but its `errorId` lets 
 
 [source,text]
 ----
-ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data (/book) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
+ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data ([book]) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
 java.net.ConnectException: Connection refused
     ...
 ----
@@ -118,7 +118,7 @@ Clients that inspect `extensions.code` instead of `extensions.classification` ca
 [[limits]]
 == Timeouts and query limits
 
-Protect the server from deeply nested queries, high fan-out documents, oversized documents, and runaway executions. Limits on depth (`15`), complexity (`500`, each field counts one), document length (`100000` characters) and errors per result (`100`) apply by default in Micronaut GraphQL 6.0, even when not configured. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`.
+Protect the server from deeply nested queries, high fan-out documents, oversized documents, and runaway executions. Limits on depth (`15`), complexity (`500`, each field counts one), document length (`100000` characters) and errors per result (`100`) apply by default in Micronaut GraphQL 6.0, even when not configured. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`. The default limits of GraphQL Java still apply then, and when a limit is set higher than them: a depth of 100, 100,000 fields, and a document of 1,048,576 characters.
 
 By default (`graphql.execution.limits.count-fragments: expanded`), every fragment spread is counted using a memoised linear-time traversal so reused fragments cannot bypass depth or complexity limits. Set `count-fragments: deduplicated` to match GraphQL Java's built-in behaviour of expanding each fragment definition once per operation. Fields and fragments that `@skip` or `@include` leaves out are not counted. Introspection fields, such as `+__schema+` and the fields it selects, are counted like any other, so a low limit can refuse the introspection query of a tool such as Graph__i__QL.
 
