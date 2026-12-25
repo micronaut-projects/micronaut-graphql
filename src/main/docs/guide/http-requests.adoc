@@ -160,7 +160,9 @@ event: complete
 data:
 ----
 
-When the source of a subscription fails after the stream has started, a final `next` event carries the error, as described in <<errors, Errors>>, before `complete`. Validation or interceptor errors before execution return regular HTTP status codes and JSON error bodies. Closing the client connection cancels the subscription.
+When the source of a subscription fails after the stream has started, a final `next` event carries the error, as described in <<errors, Errors>>, before `complete`. Validation or interceptor errors before execution return regular HTTP status codes and JSON error bodies. Closing the client connection cancels the subscription. The stream of a subscription starts with a comment, which clients ignore, so that the server notices a client that leaves before the first event.
+
+The events of a subscription arrive in the order in which its source emits them, over <<graphql-ws, graphql-ws>> too, so an event whose fields take long to complete holds back those behind it. To get each event as soon as it completes instead, set `SubscriptionExecutionStrategy.KEEP_SUBSCRIPTION_EVENTS_ORDERED` to `false` in the `GraphQLContext` of the execution, for example in a `GraphQLExecutionInputCustomizer`.
 
 .src/main/resources/application.yml
 [configuration]

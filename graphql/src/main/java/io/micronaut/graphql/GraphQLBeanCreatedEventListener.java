@@ -140,7 +140,7 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             // as that of automatic persisted queries, which validates a document against it
             limiting.add(CachingPreparsedDocumentProvider.SCHEMA_RECORDING);
         }
-        Instrumentation chained = chain(instrumentation, limiting);
+        Instrumentation chained = new OperationInstrumentationChain(instrumentation, limiting);
         GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
                 ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
                         codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(rolesResolver)))))
@@ -187,30 +187,12 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     }
 
     /**
-     * @return the instrumentation, followed by the others
-     */
-    private static Instrumentation chain(Instrumentation instrumentation, List<Instrumentation> following) {
-        if (following.isEmpty()) {
-            return instrumentation;
-        }
-        List<Instrumentation> instrumentations = new ArrayList<>(following.size() + 2);
-        if (instrumentation.getClass() == ChainedInstrumentation.class) {
-            // a subclass of the chain is kept whole, and calls its own instrumentations
-            instrumentations.addAll(((ChainedInstrumentation) instrumentation).getInstrumentations());
-        } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
-            instrumentations.add(instrumentation);
-        }
-        instrumentations.addAll(following);
-        return new ChainedInstrumentation(instrumentations);
-    }
-
-    /**
      * Adds the instrumentations of a {@link ChainedInstrumentation}, and of the chains in it, in
      * order, or the instrumentation itself, unless it was added already. A subclass of the chain
      * may change what its instrumentations see, so it is added as it is.
      */
     private static void flatten(Instrumentation instrumentation, Set<Instrumentation> seen, List<Instrumentation> flattened) {
-        if (instrumentation.getClass() == ChainedInstrumentation.class) {
+        if (OperationInstrumentationChain.isPlain(instrumentation)) {
             for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
                 flatten(chained, seen, flattened);
             }
@@ -230,7 +212,7 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             seen.add(instrumentation);
         }
         if (instrumentation instanceof ChainedInstrumentation chained) {
-            boolean subclass = inSubclass || chained.getClass() != ChainedInstrumentation.class;
+            boolean subclass = inSubclass || !OperationInstrumentationChain.isPlain(chained);
             for (Instrumentation delegate : chained.getInstrumentations()) {
                 delegatesOfSubclasses(delegate, subclass, seen);
             }
@@ -251,7 +233,7 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             return true;
         }
         Class<?> declaring = method.getDeclaringClass();
-        if (declaring == ChainedInstrumentation.class) {
+        if (declaring == ChainedInstrumentation.class || declaring == OperationInstrumentationChain.class) {
             for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
                 if (instrumentsDocumentAndVariables(chained)) {
                     return true;
