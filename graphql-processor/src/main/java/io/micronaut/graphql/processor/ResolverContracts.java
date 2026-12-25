@@ -114,9 +114,9 @@ final class ResolverContracts {
                 .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
                 .filter(ResolverContracts::isContract)
                 .forEach(contract -> {
-                    // an abstract class can declare a method that Micronaut implements
+                    // an abstract class can have a method that Micronaut implements
                     List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName()))
-                            .stream().filter(method -> !method.isAbstract() || method.getDeclaringType().getName().equals(type.getName())).toList();
+                            .stream().filter(method -> !method.isAbstract() || type.isAbstract() && !method.getDeclaringType().isInterface()).toList();
                     if (isImplemented(contract, namesakes, hierarchy, context)) {
                         return;
                     }

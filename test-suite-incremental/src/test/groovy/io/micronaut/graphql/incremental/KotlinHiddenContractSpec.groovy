@@ -453,6 +453,33 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 @Mapper
                 abstract override fun mapping(row: Row): Book
             }
+
+            interface MappedInBase {
+                @Query fun mappedInBase(row: Row): Book
+            }
+
+            abstract class MapperBase : MappedInBase {
+                ${annotation}
+                @Mapper
+                abstract override fun mappedInBase(row: Row): Book
+            }
+
+            @GraphQLApi
+            abstract class MapperBaseApi : MapperBase()
+
+            // a class that is not abstract implements each method, whether javac matches it or not
+            interface Listing<T> {
+                @Query fun implementedList(ids: List<T>): String
+            }
+
+            abstract class ListingBase<T> : Listing<T> {
+                abstract override fun implementedList(ids: List<T>): String
+            }
+
+            @GraphQLApi
+            open class ListingApi : ListingBase<String>() {
+                @Query override fun implementedList(ids: List<String>): String = ""
+            }
             """)
     }
 
@@ -492,6 +519,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 repeat("ListedApi", "Listed.listed"),
                 repeat("MapperApi", "Mapped.mapped"),
                 repeat("MapperApi", "Mapped.mapping"),
+                repeat("MapperBaseApi", "MappedInBase.mappedInBase"),
                 useKsp("PartlyApi", "Partly.partly"),
                 repeat("MatchedApi", "Matched.matched"),
                 repeat("PrimitiveApi", "Primitive.primitive"),
@@ -529,6 +557,6 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
         ["listed", "matched", "suspended", "byDefault", "own", "inherited", "overloaded", "typed", "suspending", "defaulted",
-         "optional", "mapped", "mapping"].every { schema.contains(it + "(") || schema.contains(it + ":") }
+         "optional", "mapped", "mapping", "mappedInBase", "implementedList"].every { schema.contains(it + "(") || schema.contains(it + ":") }
     }
 }
