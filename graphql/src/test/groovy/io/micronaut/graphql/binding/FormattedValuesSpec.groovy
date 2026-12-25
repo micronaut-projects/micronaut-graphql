@@ -29,6 +29,7 @@ import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.InputValue
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -77,6 +78,25 @@ class FormattedValuesSpec extends Specification {
             parse   : "2023-12-24 12",
             parseAll: ["2003-02-01"],
             send    : "2020-01-31 7"]
+    }
+
+    void "the value that an InputValue holds is parsed from the format of its argument or its field, as that of an Optional is"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join()
+
+        then:
+        result.errors*.message == errors
+        result.getData() == [patch: data]
+
+        where:
+        query                                                                     | data                                       | errors
+        '{ patch(patch: {price: "1.234,50"}, day: "24/12/2023") }'                | "price=1234.50 days=- names=- day=2023-12-24" | []
+        '{ patch(patch: {price: "1.234", days: ["01/02/2003", null]}) }'          | "price=1234 days=[2003-02-01, null] names=- day=-" | []
+        '{ patch(patch: {price: null, days: null, names: ["a"]}, day: null) }'    | "price=null days=null names=[a] day=null"  | []
+        '{ patch(patch: {}) }'                                                    | "price=- days=- names=- day=-"             | []
+        '{ patch(patch: {price: "1.234,5 EUR"}) }'                                | null | ["Invalid value for patch.price: '1.234,5 EUR' does not match the number format '#,##0.00'"]
+        '{ patch(patch: {days: ["01/02/2003", "2003-02-01"]}) }'                  | null | ["Invalid value for patch.days[1]: Text '2003-02-01' could not be parsed at index 2"]
+        '{ patch(patch: {}, day: "2023-12-24") }'                                 | null | ["Invalid value for day: Text '2023-12-24' could not be parsed at index 2"]
     }
 
     void "the values of an array, an Optional and a result with errors are formatted"() {
@@ -296,6 +316,12 @@ class FormattedValuesSpec extends Specification {
                     found: String
                     missing: String
                     partial: [String]
+                    patch(patch: PatchInput, day: String): String
+                }
+                input PatchInput {
+                    price: String
+                    days: [String]
+                    names: [String]
                 }
                 type Invoice {
                     price: String
@@ -328,6 +354,16 @@ class FormattedValuesSpec extends Specification {
         @Format("#,##0.00 EUR")
         @GraphQLFormatLocale("de-DE")
         BigDecimal total
+    }
+
+    @Introspected
+    static class Patch {
+        @Format("#,##0.00")
+        @GraphQLFormatLocale("de-DE")
+        InputValue<BigDecimal> price
+        @Format("dd/MM/yyyy")
+        InputValue<List<LocalDate>> days
+        InputValue<List<String>> names
     }
 
     /**
@@ -377,6 +413,12 @@ class FormattedValuesSpec extends Specification {
         @Format("dd/MM/yyyy")
         LocalDate today() {
             return LocalDate.parse("2016-08-16")
+        }
+
+        @Query
+        String patch(Patch patch, @Format("dd/MM/yyyy") InputValue<LocalDate> day) {
+            def text = { InputValue<?> value -> value.present ? "${value.get()}" : "-" }
+            return "price=${text(patch.price)} days=${text(patch.days)} names=${text(patch.names)} day=${text(day)}"
         }
 
         @Query
