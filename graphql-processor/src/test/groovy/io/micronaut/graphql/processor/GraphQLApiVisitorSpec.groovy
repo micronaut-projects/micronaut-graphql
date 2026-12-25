@@ -1658,6 +1658,58 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition != null
     }
 
+    void "an enum of a library whose constants have bodies is the class of its values in an interface of the schema"() {
+        given: "the class file of such an enum is abstract, and permits the class of each constant"
+        classpath << compiledLibrary('lib.Media', '''
+            package lib;
+
+            import io.micronaut.core.annotation.Introspected;
+
+            public sealed interface Media permits Media.Channel, Media.Film {
+
+                String getTitle();
+
+                @Introspected
+                enum Channel implements Media {
+                    NEWS { @Override public String getTitle() { return "News"; } },
+                    SPORT { @Override public String getTitle() { return "Sport"; } };
+
+                    @Override public abstract String getTitle();
+                }
+
+                @Introspected
+                final class Film implements Media {
+                    @Override public String getTitle() { return "Film"; }
+                }
+            }
+            ''')
+        schema('''
+            type Query { media: Media channel: Media }
+            interface Media { title: String }
+            type Channel implements Media { title: String }
+            type Film implements Media { title: String }
+            ''')
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                lib.Media media() { return null; }
+
+                @Query
+                lib.Media.Channel channel() { return null; }
+            }
+            ''')
+
+        then:
+        GeneratedModules.load(files).typeNames().toList() == ['lib.Media$Channel=Channel', 'lib.Media$Film=Film']
+    }
+
     void "an object type that a field reaches through #description is validated: #message"() {
         given:
         schema(sdl)
@@ -2650,6 +2702,14 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "property"    | "InputValue<@Valid NestedInput>"           | null
         "field"       | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
         "field"       | "InputValue<@Valid NestedInput>"           | null
+        // each of a constructor parameter and its getter may have a @Valid: the getter's is what counts
+        "component"   | "@Valid InputValue<@Valid NestedInput>"    | null
+        "getter"      | "@Valid InputValue<@Valid NestedInput>"    | null
+        "getter"      | "InputValue<@Valid NestedInput>"           | null
+        "getter"      | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "constructor" | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "getter of an annotated constructor" | "InputValue<@Valid NestedInput>" | null
+        "getter of a constructor with a type argument" | "@Valid InputValue<NestedInput>" | "The input field FilterInput.nested"
         "scalar"      | "@Valid InputValue<String>"                | null
     }
 
@@ -2711,6 +2771,10 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                     public InputValue<NestedInput> getNested() { return nested; }
                     public List<NestedInput> getList() { return list; }
                 }"""
+            case "getter" -> constructed("InputValue<NestedInput>", type)
+            case "constructor" -> constructed(type, "InputValue<NestedInput>")
+            case "getter of an annotated constructor" -> constructed("@Valid InputValue<NestedInput>", type)
+            case "getter of a constructor with a type argument" -> constructed("InputValue<@Valid NestedInput>", type)
             default -> "record FilterInput(${use == "scalar" ? type : "String"} text, ${nested} nested, List<NestedInput> list) {}"
         }
         return """
@@ -2738,6 +2802,19 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 String each(${use == "each" ? type : "List<FilterInput>"} filters) { return null; }
             }
             """
+    }
+
+    private static String constructed(String parameter, String getter) {
+        return """
+                class FilterInput {
+                    private final String text;
+                    private final InputValue<NestedInput> nested;
+                    private final List<NestedInput> list;
+                    FilterInput(String text, ${parameter} nested, List<NestedInput> list) { this.text = text; this.nested = nested; this.list = list; }
+                    public String getText() { return text; }
+                    public ${getter} getNested() { return nested; }
+                    public List<NestedInput> getList() { return list; }
+                }"""
     }
 
     void "a nullable argument with a default value of null does not bind to a non-null type"() {
