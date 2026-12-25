@@ -35,8 +35,8 @@ public class GraphQLClientConfiguration {
     public static final String PREFIX = "graphql.client";
 
     /**
-     * The default time to wait for the {@code connection_ack} message of a
-     * {@code graphql-transport-ws} connection.
+     * The default time to wait for a {@code graphql-transport-ws} connection to open, and for its
+     * {@code connection_ack} message.
      */
     public static final Duration DEFAULT_CONNECTION_ACK_TIMEOUT = Duration.ofSeconds(10);
 
@@ -71,16 +71,18 @@ public class GraphQLClientConfiguration {
     private Duration webSocketReconnectDelay = DEFAULT_WEBSOCKET_RECONNECT_DELAY;
 
     /**
-     * @return how long a subscription over a WebSocket waits for the service to acknowledge the
-     * connection
+     * @return how long a subscription over a WebSocket waits for the service to open the connection
+     * and acknowledge it
      */
     public Duration getConnectionAckTimeout() {
         return connectionAckTimeout;
     }
 
     /**
-     * How long a subscription over a WebSocket waits for the service to acknowledge the connection
-     * with a {@code connection_ack} message. Default 10 seconds.
+     * How long a subscription over a WebSocket waits for the service to open the connection and
+     * acknowledge it with a {@code connection_ack} message, from when the client starts to connect.
+     * A connection that did not open in this time is tried again while reconnect attempts are
+     * left; one that opened but was not acknowledged fails its subscriptions. Default 10 seconds.
      *
      * @param connectionAckTimeout the time to wait
      */

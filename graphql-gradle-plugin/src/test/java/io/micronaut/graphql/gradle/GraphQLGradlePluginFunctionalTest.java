@@ -663,7 +663,7 @@ class GraphQLGradlePluginFunctionalTest {
                 options.compilerArgs.add('-Amicronaut.graphql.module=books-api')
                 def classes = destinationDirectory
                 doLast {
-                    def books = classes.file('META-INF/micronaut/graphql/generated/books_api/schema.graphqls').get().asFile
+                    def books = classes.file('META-INF/micronaut/graphql/generated/books_api_48f15ec5/schema.graphqls').get().asFile
                     books.parentFile.mkdirs()
                     books.text = 'type Query { books: [String] }\\n'
                     // the schema of another module, such as a stale one, is not read
@@ -683,7 +683,7 @@ class GraphQLGradlePluginFunctionalTest {
 
         BuildResult result = run("graphqlValidate", "printSchemaPath");
 
-        assertTrue(result.getOutput().contains("schema path: META-INF/micronaut/graphql/generated/books_api/schema.graphqls"), result.getOutput());
+        assertTrue(result.getOutput().contains("schema path: META-INF/micronaut/graphql/generated/books_api_48f15ec5/schema.graphqls"), result.getOutput());
         assertTrue(read("build/reports/graphql/validation.txt").contains("1 schema file(s)"));
     }
 
