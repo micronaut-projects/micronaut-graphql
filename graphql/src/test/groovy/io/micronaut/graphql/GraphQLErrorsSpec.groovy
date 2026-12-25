@@ -51,6 +51,7 @@ class GraphQLErrorsSpec extends Specification {
         and: "the log has the id, with the exception"
         ILoggingEvent event = appender.list.find { it.formattedMessage.contains(errorId) }
         event != null
+        event.formattedMessage == "Exception while fetching data ([failing]) [errorId=$errorId]: secret detail"
         event.throwableProxy.message == "secret detail"
 
         when: "another error is masked"

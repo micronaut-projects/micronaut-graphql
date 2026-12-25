@@ -90,7 +90,7 @@ A masked error tells the client nothing about its cause, but its `errorId` lets 
 
 [source,text]
 ----
-ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data (/book) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
+ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data ([book]) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
 java.net.ConnectException: Connection refused
     ...
 ----
