@@ -28,4 +28,10 @@ type MutationRoot {
 type SubscriptionRoot {
     counter: Int!
     failing: Int!
+    strict: Event!
+    lenient: Event
+}
+
+type Event {
+    number: Int!
 }
