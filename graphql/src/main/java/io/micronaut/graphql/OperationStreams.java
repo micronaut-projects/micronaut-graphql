@@ -436,13 +436,13 @@ final class OperationStreams {
         private final Sinks.Empty<Void> signal = Sinks.empty();
         private volatile boolean stopped;
         private volatile boolean discarded;
-        private volatile @Nullable T lastDelivered;
+        private final AtomicReference<@Nullable T> lastDelivered = new AtomicReference<>();
 
         /**
          * @return the element that says that no other follows, once the subscriber was given it
          */
         @Nullable T lastDelivered() {
-            return lastDelivered;
+            return lastDelivered.get();
         }
 
         void stop() {
@@ -487,13 +487,13 @@ final class OperationStreams {
                         })
                         .takeUntilOther(signal.asMono())
                         .doOnNext(element -> deliver(element, isLast))
-                        .concatWith(Mono.defer(() -> terminated.get() || lastDelivered != null ? Mono.empty() : Mono.just(last.get())));
+                        .concatWith(Mono.defer(() -> terminated.get() || lastDelivered.get() != null ? Mono.empty() : Mono.just(last.get())));
             });
         }
 
         private void deliver(T element, Predicate<T> isLast) {
             if (isLast.test(element)) {
-                lastDelivered = element;
+                lastDelivered.set(element);
             }
         }
     }
