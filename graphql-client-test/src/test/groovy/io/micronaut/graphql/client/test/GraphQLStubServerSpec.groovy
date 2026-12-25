@@ -345,6 +345,18 @@ class GraphQLStubServerSpec extends Specification {
         status << [204, 205, 304]
     }
 
+    void "an operation name that the document does not define is refused"() {
+        given:
+        stub.on("Two").thenData('{"two":"2"}')
+
+        when:
+        def response = send(post('{"query":"query One { one }","operationName":"Two"}'))
+
+        then:
+        response.statusCode() == 422
+        response.body() == '{"errors":[{"message":"The document has no operation Two"}]}'
+    }
+
     private HttpRequest post(String body) {
         HttpRequest.newBuilder(stub.uri()).POST(HttpRequest.BodyPublishers.ofString(body)).build()
     }

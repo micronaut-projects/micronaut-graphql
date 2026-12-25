@@ -61,7 +61,8 @@ import java.util.concurrent.Executors;
  *
  * <p>The name is the {@code operationName} of the request, or else the name of the only operation of
  * its document. An anonymous operation cannot be stubbed. A request that matches no stub is
- * answered with a GraphQL error that names the stubbed operations.</p>
+ * answered with a GraphQL error that names the stubbed operations, and one whose document has no
+ * operation of the name it gives with status {@code 422}.</p>
  *
  * <p>The stub serves every path, takes {@code POST} and {@code GET} requests, and answers queries
  * and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
@@ -193,8 +194,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
             Collections.unmodifiableMap(headers), query, operationName,
             object(body.get("variables")), object(body.get("extensions")));
-        return new Request(recorded,
-            operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION);
+        return new Request(recorded, operation);
     }
 
     private static @Nullable OperationDefinition operation(Document document, @Nullable String operationName) {
@@ -248,11 +248,16 @@ public final class GraphQLStubServer implements AutoCloseable {
                 "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
             return;
         }
+        String name = received.operationName();
+        // a name that the request gives must be that of an operation of its document
+        if (received.query() != null && name != null && request.operation() == null) {
+            refuse(exchange, 422, "The document has no operation " + name);
+            return;
+        }
         if (request.subscription()) {
             refuse(exchange, 200, "The GraphQL stub server answers queries and mutations only, not subscriptions");
             return;
         }
-        String name = received.operationName();
         Answer answer = name == null ? null : answers.get(name);
         if (answer == null) {
             refuse(exchange, 200, "No stub for "
@@ -478,7 +483,11 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
     }
 
-    private record Request(StubRequest recorded, boolean subscription) {
+    private record Request(StubRequest recorded, @Nullable OperationDefinition operation) {
+
+        boolean subscription() {
+            return operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
+        }
     }
 
     private record Answer(int status, String body) {
