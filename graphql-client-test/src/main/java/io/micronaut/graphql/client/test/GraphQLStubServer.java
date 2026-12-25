@@ -65,10 +65,12 @@ import java.util.concurrent.Executors;
  * operation of the name it gives with status {@code 422}, as is one with neither a document nor
  * the identifier or hash of a persisted one.</p>
  *
- * <p>The stub serves every path, takes {@code POST} requests of {@code application/json} and
- * {@code GET} requests, which run a query only and otherwise get status {@code 405}. It answers queries and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
- * the hash of a persisted query with {@code PersistedQueryNotFound} each time, so that the client sends the
- * document. It does not validate documents, variables or data against a schema.</p>
+ * <p>The stub serves every path and takes {@code POST} requests of {@code application/json} and
+ * {@code GET} requests, which run a query only and otherwise get status {@code 405}. It answers
+ * queries and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request
+ * that sends only the hash of a persisted query with {@code PersistedQueryNotFound} each time, so
+ * that the client sends the document. It does not validate documents, variables or data against a
+ * schema.</p>
  *
  * @since 6.0.0
  */

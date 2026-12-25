@@ -75,4 +75,4 @@ A request is answered by the name of its operation: the `operationName` it gives
 
 A client method that returns the value of the field throws for a response with errors. One that returns `GraphQLResponse<T>` does not, so the answer to an unmatched request reaches the test as a response: assert its `errors()` too.
 
-The stub answers queries and mutations only, not subscriptions. It does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
+The stub answers queries and mutations only, not subscriptions. As the server of Micronaut GraphQL does by default, it takes a `POST` of `application/json` only, runs only a query over `GET`, and refuses a request without a document or whose `operationName` its document does not define. It does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
