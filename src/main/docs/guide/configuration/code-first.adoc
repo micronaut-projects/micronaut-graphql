@@ -148,7 +148,11 @@ The file is a build output that you can diff in review, publish to a schema regi
 
 The module provides the scalars in the last five rows. A `RuntimeWiringConfigurer` that wires a scalar of the same name replaces it.
 
-`BigInteger` and `BigDecimal` accept at most 1000 digits, and an exponent of at most 1000, so that a value such as `1e999999999` is rejected rather than expanded. A temporal scalar returns only the Java types of its row, or an ISO-8601 string of its own type: a `LocalDateTime` returned for a `Date` field is an error rather than a value of another format.
+`BigInteger` and `BigDecimal` accept at most 1000 digits, and an exponent of at most 1000, so that a value such as `1e999999999` is rejected rather than expanded.
+
+A `BigDecimal` keeps its digits when it is written in the document, or sent as a JSON string in the variables. A JSON number with a fraction or an exponent does not: the JSON mapper reads the variables without their types, and such a number as a `double`, so that `98765432109876543.21` becomes `9.876543210987654E16`. Send a value that needs more than about 15 digits as a string, such as `"98765432109876543.21"`. With Jackson Databind, instead of the default Micronaut Serialization, `jackson.deserialization-features.use-big-decimal-for-floats` set to `true` reads every such number as a `BigDecimal`.
+
+A temporal scalar returns only the Java types of its row, or an ISO-8601 string of its own type: a `LocalDateTime` returned for a `Date` field is an error rather than a value of another format.
 
 [[code-first-nullability]]
 A value is nullable unless it is primitive or annotated non-null: with `@NonNull`, `@NotNull` or `@Nonnull` of any package, which includes the annotations Kotlin compiles its non-null types to. Annotate the type arguments of a list to make its elements non-null, as in `List<@NonNull Book>`.
