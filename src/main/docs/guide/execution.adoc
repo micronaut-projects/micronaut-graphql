@@ -31,7 +31,7 @@ Exceptions thrown by data fetchers are hidden from clients by default to prevent
 
 . api:graphql.GraphQLExceptionHandler[] beans and `@GraphQLError` methods for a type the exception is an instance of are consulted, the most specific type first; the first errors returned are used.
 . Otherwise registered api:graphql.GraphQLExceptionResolver[] beans are consulted in order; the first non-null error returned is used.
-. Exceptions implementing `graphql.GraphQLError` retain their own message and classification.
+. Exceptions implementing `graphql.GraphQLError` retain their own message and classification. One without a message is logged, and reported with the default message and an `errorId` extension too, as the last ones are.
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
 . All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`), classification `INTERNAL_ERROR`, and an `errorId` extension holding the id the exception was logged with.
 
@@ -90,7 +90,7 @@ A masked error tells the client nothing about its cause, but its `errorId` lets 
 
 [source,text]
 ----
-ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data (/book) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
+ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data ([book]) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
 java.net.ConnectException: Connection refused
     ...
 ----
@@ -120,7 +120,7 @@ Clients that inspect `extensions.code` instead of `extensions.classification` ca
 [[limits]]
 == Timeouts and query limits
 
-Protect the server from deeply nested queries, high fan-out documents, oversized documents, and runaway executions. Limits on depth (`15`), complexity (`500`, each field counts one), document length (`100000` characters) and errors per result (`100`) apply by default in Micronaut GraphQL 6.0, even when not configured. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`.
+Protect the server from deeply nested queries, high fan-out documents, oversized documents, and runaway executions. Limits on depth (`15`), complexity (`500`, each field counts one), document length (`100000` characters) and errors per result (`100`) apply by default in Micronaut GraphQL 6.0, even when not configured. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`. The default limits of GraphQL Java still apply then, and when a limit is set higher than them: a depth of 100, 100,000 fields, and a document of 1,048,576 characters.
 
 By default (`graphql.execution.limits.count-fragments: expanded`), every fragment spread is counted using a memoised linear-time traversal so reused fragments cannot bypass depth or complexity limits. Set `count-fragments: deduplicated` to match GraphQL Java's built-in behaviour of expanding each fragment definition once per operation. Fields and fragments that `@skip` or `@include` leaves out are not counted. Introspection fields, such as `+__schema+` and the fields it selects, are counted like any other, so a low limit can refuse the introspection query of a tool such as Graph__i__QL.
 
@@ -150,7 +150,7 @@ A document longer than `max-document-length` is not parsed: the request is answe
 
 When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP by default; override with `graphql.http.execution-timeout-status`, and executor rejections with `graphql.http.execution-rejected-status`). The time counts from the call to `GraphQLExecutor.execute`, so it covers the interceptors, the `GraphQLExecutionInputCustomizer`, the lookup of a <<persisted-documents, persisted document>> and the execution, including data fetchers that run synchronously. With a timeout, a request runs on a virtual thread of its own, so the answer does not wait for an interceptor or a fetcher that blocks. When the deadline passes, the execution is cancelled, so GraphQL Java starts no further data fetcher, and that thread is interrupted, which stops a fetcher blocked in an interruptible call such as I/O or a lock. For a subscription, the timeout covers only the start.
 
-Deadlines are checked by one shared sweeper thread, which wakes up every tenth of the shortest timeout it has seen, but never less often than every 50 ms nor more often than every 2 ms, and stops when no request with a timeout has run for a second. The tick bounds how late a timeout is _detected_: a request is found to have timed out up to one tick after its deadline. As soon as it is, its thread and the resolvers it runs on the `blocking` executor are stopped and interrupted, on a virtual thread of its own. The answer is _delivered_ separately, on a virtual thread of its own, so that a saturated `blocking` executor, whose workers the request's resolvers may hold, does not hold up the timeout response. When that thread cannot be started, the sweeper's thread delivers the answer itself, and a completion callback that runs synchronously on it, such as one an application attached to the result, delays the detection of other deadlines until it returns: the one-tick bound holds only while the sweeper is free to run. When the application shuts down, the requests with a timeout that are still running are cancelled and answered with classification `UNAVAILABLE` (`503 Service Unavailable` over HTTP), which request metrics and traces record as cancelled rather than timed out, and a request that starts as it shuts down is answered the same way without being started. A request without a timeout is not tracked, so that it costs nothing, and is left to complete.
+Deadlines are checked by one shared sweeper thread, which wakes up every tenth of the shortest timeout it has seen, but never less often than every 50 ms nor more often than every 2 ms, and stops when no request with a timeout has run for a second. The tick bounds how late a timeout is _detected_: a request is found to have timed out up to one tick after its deadline. As soon as it is, its thread and the resolvers it runs on the `blocking` executor are stopped and interrupted, on a virtual thread of its own. The answer is _delivered_ separately, on a virtual thread of its own, so that a saturated `blocking` executor, whose workers the request's resolvers may hold, does not hold up the timeout response. When that thread cannot be started, the sweeper's thread delivers the answer itself, and a completion callback that runs synchronously on it, such as one an application attached to the result, delays the detection of other deadlines until it returns: the one-tick bound holds only while the sweeper is free to run. When the application shuts down, the requests with a timeout that are still running are cancelled and answered with classification `UNAVAILABLE` (`503 Service Unavailable` over HTTP), which request metrics and traces record as cancelled rather than timed out, and a request that starts as it shuts down is answered the same way without being started. Over HTTP, this answer may not reach the client: a server that is stopped, as by `SIGTERM`, closes its connections first, and the client sees a closed connection. Set `micronaut.lifecycle.graceful-shutdown.enabled` to `true` to let the requests that end within its grace period finish. A request without a timeout is not tracked, so that it costs nothing, and is left to complete.
 
 Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution and, with a timeout, interrupts the request's thread. The HTTP endpoint does this when the client closes the connection, or resets the HTTP/2 stream, before the response is written, and the graphql-ws handler when a client sends `complete` or drops the connection.
 
@@ -159,7 +159,7 @@ Cancelling an execution, or its timing out, also cancels what its data fetchers 
 [[field-timeouts]]
 === Field timeouts
 
-A field timeout bounds one field rather than the whole operation: when it elapses, the field is `null` with an error classified `TIMEOUT`, and the rest of the operation goes on, so that one slow resolver gives partial data and not a failed request. As for any field error, a `null` in a non-null field moves to the nearest parent that may be `null`. When you call the `GraphQL` bean yourself, the error has the classification `DataFetchingException`. Over HTTP, a response with data and errors has status `200`, unless configured otherwise.
+A field timeout bounds one field rather than the whole operation: when it elapses, the field is `null` with an error classified `TIMEOUT`, and the rest of the operation goes on, so that one slow resolver gives partial data and not a failed request. As for any field error, a `null` in a non-null field moves to the nearest parent that may be `null`; in an event of a subscription where every field up to the subscription field is non-null, it ends the subscription, see <<graphql-ws, graphql-ws>>. When you call the `GraphQL` bean yourself, the error has the classification `DataFetchingException`. Over HTTP, a response with data and errors has status `200`, unless configured otherwise.
 
 .src/main/resources/application.yml
 [configuration]
@@ -188,7 +188,7 @@ The field is answered without waiting for the cancellation, which can run code o
 
 A resolver that returns its value on the calling thread, such as a `@NonBlocking` method, *cannot* be timed, and simple property fields are not. Nor is a raw `Publisher` that a `DataFetcher` of your own returns, when you call the `GraphQL` bean yourself; api:graphql.GraphQLExecutor[] turns it into a timed value. Use `graphql.execution.timeout` to bound the whole operation.
 
-When the application shuts down, fields with a timeout that are still pending are answered with classification `UNAVAILABLE`.
+When the application shuts down, fields with a timeout that are still pending are answered with classification `UNAVAILABLE`, which over HTTP may not reach the client, as for the <<limits, timeout of an operation>>.
 
 [[document-cache]]
 == Document cache

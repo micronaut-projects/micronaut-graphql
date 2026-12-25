@@ -87,7 +87,7 @@ graphql {
 
 === Code-first schemas
 
-In a <<code-first, code-first>> project the schema is not a source file: the annotation processor generates it while the project compiles, at `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` in the class output, where `<module>` is the value of the `micronaut.graphql.module` annotation processor option, or else a hash of the names of the `@GraphQLApi` classes. Call `codeFirst()` to read the generated schema instead of `src/main/resources/graphql`:
+In a <<code-first, code-first>> project the schema is not a source file: the annotation processor generates it while the project compiles, at `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` in the class output, where `<module>` is the value of the `micronaut.graphql.module` annotation processor option, with a digest if it has other characters than ASCII letters and digits, such as `books_api_48f15ec5` for `books-api`, or else a hash of the names of the `@GraphQLApi` classes. Call `codeFirst()` to read the generated schema instead of `src/main/resources/graphql`:
 
 [source,groovy]
 .build.gradle
@@ -106,7 +106,7 @@ graphql {
 
 The KSP and kapt tasks are only run when the project has them: KSP does not create `kspKotlin` when the processors are only in other configurations, such as `kspTest`.
 
-By default `codeFirst()` reads the schema of any module (the pattern `META-INF/micronaut/graphql/generated/*/schema.graphqls`). When `compileJava` passes `-Amicronaut.graphql.module=<id>`, the plugin reads that module id and only its schema; set `moduleId` when the option is given another way (such as through `kapt { arguments { ... } }` or `ksp { arg(...) }`), and `generatedSchemaPath` to use another pattern:
+By default `codeFirst()` reads the schema of any module (the pattern `META-INF/micronaut/graphql/generated/*/schema.graphqls`). When `compileJava` passes `-Amicronaut.graphql.module=<id>`, the plugin reads that module id and only its schema, in the directory that the processor names after it; set `moduleId`, to the value of the option, when the option is given another way (such as through `kapt { arguments { ... } }` or `ksp { arg(...) }`), and `generatedSchemaPath` to use another pattern:
 
 [source,groovy]
 .build.gradle
@@ -212,7 +212,7 @@ As with Gradle, the records that `generate-client` writes use the JSpecify annot
 
 |`validate`
 |`process-classes`
-|Validates the schema, and the client operations against `clientSchemaFiles` or else the schema, after the compilation so that it can read a code-first schema. Skipped when there is no schema file and no `clientSchemaFiles`.
+|Validates the schema, and the client operations against `clientSchemaFiles` or else the schema, after the compilation so that it can read a code-first schema. Skipped when there is no schema file and no `clientSchemaFiles`, with a warning if `codeFirst` is `true`.
 
 |`diff`
 |`verify`
@@ -254,7 +254,7 @@ The parameters mirror the Gradle extension, with Maven paths:
 |`validate`, `diff`, `update-baseline`
 
 |`generatedSchemaPath` (`graphql.generatedSchemaPath`)
-|`META-INF/micronaut/graphql/generated/<moduleId>/schema.graphqls`, or `META-INF/micronaut/graphql/generated/*/schema.graphqls` without `moduleId` (a glob relative to `target/classes`)
+|`META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the directory that the processor names after `moduleId`, or `META-INF/micronaut/graphql/generated/*/schema.graphqls` without `moduleId` (a glob relative to `target/classes`)
 |`validate`, `diff`, `update-baseline`
 
 |`operationsDirectory` (`graphql.operationsDirectory`)
