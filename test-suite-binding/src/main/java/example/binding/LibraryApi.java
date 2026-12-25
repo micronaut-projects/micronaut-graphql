@@ -23,6 +23,7 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.graphql.binding.InputValue;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -113,6 +114,11 @@ public class LibraryApi {
     @Mutation
     public int addSection(Optional<@Valid SectionInput> section) {
         return section.isPresent() ? 1 : 0;
+    }
+
+    @Mutation
+    public String changeSection(InputValue<@Valid SectionInput> section) {
+        return section.isOmitted() ? "omitted" : section.get() == null ? "null" : "changed";
     }
 
     @Mutation
