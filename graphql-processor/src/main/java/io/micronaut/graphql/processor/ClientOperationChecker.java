@@ -426,41 +426,43 @@ final class ClientOperationChecker {
                 + " the client writes with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         JsonNames names = JsonNames.written(type, databind);
-        Set<String> written = new HashSet<>();
-        int withoutName = 0;
-        Map<String, Boolean> alwaysWritten = new LinkedHashMap<>();
+        WrittenProperties written = new WrittenProperties();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
-            if (property.isWriteOnly() || isIgnored(property)) {
-                continue;
-            }
-            ClassElement propertyType = resolved(property.getGenericType(), type);
-            boolean nullable = JavaTypes.isNullable(property, propertyType);
-            String name = names.of(property, property.getName());
-            if (name == null) {
-                withoutName++;
-            } else {
-                written.add(name);
-                GraphQLInputObjectField field = inputType.getField(name);
-                if (field == null) {
-                    fail("The property " + property.getName() + " of " + type.getName()
-                        + (name.equals(property.getName()) ? "" : ", whose JSON name is " + name + ",") + " has no field in the input type "
-                        + inputType.getName() + ", which the service rejects. Its fields are " + inputFieldNames(inputType));
-                    continue;
-                }
-                checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
-                    "the property " + property.getName() + " of " + type.getSimpleName());
-            }
-            if (!isLeftOutWithoutValue(property, propertyType, type)) {
-                alwaysWritten.put(property.getName(), nullable || presentType(propertyType) != null);
+            if (!property.isWriteOnly() && !isIgnored(property)) {
+                checkInputProperty(inputType, type, property, names, written);
             }
         }
         if (inputType.isOneOf() && serde) {
-            checkOneOf(inputType, type, written.size() + withoutName > 1, alwaysWritten);
+            checkOneOf(inputType, type, written.names.size() + written.withoutName > 1, written.always);
         }
-        if (withoutName > 0) {
+        if (written.withoutName > 0) {
             warnOfNames(type, names, "the fields of the input type " + inputType.getName());
         } else {
-            checkRequiredFields(inputType, type, written);
+            checkRequiredFields(inputType, type, written.names);
+        }
+    }
+
+    private void checkInputProperty(GraphQLInputObjectType inputType, ClassElement type, PropertyElement property, JsonNames names,
+                                    WrittenProperties written) {
+        ClassElement propertyType = resolved(property.getGenericType(), type);
+        boolean nullable = JavaTypes.isNullable(property, propertyType);
+        String name = names.of(property, property.getName());
+        if (name == null) {
+            written.withoutName++;
+        } else {
+            written.names.add(name);
+            GraphQLInputObjectField field = inputType.getField(name);
+            if (field == null) {
+                fail("The property " + property.getName() + " of " + type.getName()
+                    + (name.equals(property.getName()) ? "" : ", whose JSON name is " + name + ",") + " has no field in the input type "
+                    + inputType.getName() + ", which the service rejects. Its fields are " + inputFieldNames(inputType));
+                return;
+            }
+            checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
+                "the property " + property.getName() + " of " + type.getSimpleName());
+        }
+        if (!isLeftOutWithoutValue(property, propertyType, type)) {
+            written.always.put(property.getName(), nullable || presentType(propertyType) != null);
         }
     }
 
@@ -980,5 +982,17 @@ final class ClientOperationChecker {
             }
             return type;
         }
+    }
+
+    /**
+     * The properties of an input object that the client writes.
+     */
+    private static final class WrittenProperties {
+
+        // the JSON names
+        private final Set<String> names = new HashSet<>();
+        private int withoutName;
+        // the names of the properties that are written without a value too, and whether they may have none
+        private final Map<String, Boolean> always = new LinkedHashMap<>();
     }
 }
