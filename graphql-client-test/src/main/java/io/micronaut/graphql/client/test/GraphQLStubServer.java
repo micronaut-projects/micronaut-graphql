@@ -218,6 +218,9 @@ public final class GraphQLStubServer implements AutoCloseable {
     }
 
     private static @Nullable String operationName(@Nullable Object value) {
+        if ("".equals(value)) {
+            return null;
+        }
         if (value == null || value instanceof String) {
             return (String) value;
         }
@@ -251,6 +254,10 @@ public final class GraphQLStubServer implements AutoCloseable {
             }
             String name = URLDecoder.decode(pair.substring(0, equals), StandardCharsets.UTF_8);
             String value = URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
+            // GraphQL over HTTP treats an empty optional parameter as omitted
+            if (value.isEmpty() && !"query".equals(name)) {
+                continue;
+            }
             boolean json = "variables".equals(name) || "extensions".equals(name);
             Object decoded = json ? jsonMapper.readValue(value, MAP) : value;
             if (decoded == null) {

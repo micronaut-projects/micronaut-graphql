@@ -450,6 +450,26 @@ class GraphQLStubServerSpec extends Specification {
         send(post('{"query":"mutation Add { add }"}')).body() == '{"data":{"add":1}}'
     }
 
+    void "empty optional parameters are omitted: #method"() {
+        given:
+        stub.on("Book").thenData('{"book":null}')
+
+        when:
+        def response = send(method == "GET" ? get(request) : post(request))
+        def received = stub.requests()[0]
+
+        then:
+        response.body() == '{"data":{"book":null}}'
+        received.operationName() == "Book"
+        received.variables() == [:]
+        received.extensions() == [:]
+
+        where:
+        method | request
+        "GET"  | "query=query%20Book%20%7B%20book%20%7D&operationName=&variables=&extensions=&documentId="
+        "POST" | '{"query":"query Book { book }","operationName":""}'
+    }
+
     private HttpRequest post(String body) {
         HttpRequest.newBuilder(stub.uri())
             .header("Content-Type", "application/json")
