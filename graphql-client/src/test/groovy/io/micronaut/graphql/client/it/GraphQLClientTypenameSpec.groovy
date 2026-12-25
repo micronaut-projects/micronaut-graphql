@@ -65,7 +65,7 @@ class GraphQLClientTypenameSpec extends Specification {
         context.getBeanDefinition(TypenameClient).executableMethods.size() == TypenameClient.declaredMethods.length
     }
 
-    void "a final class with @JsonTypeInfo is read without the type name, and a strict one only so: #type.simpleName"() {
+    void "a strict class that is final, or without @JsonTypeInfo, is read only without the type name: #type.simpleName"() {
         given:
         JsonMapper mapper = context.getBean(JsonMapper)
 
@@ -79,9 +79,11 @@ class GraphQLClientTypenameSpec extends Specification {
         thrown(IOException)
 
         where:
-        type                       | json
-        TypenameClient.StrictBook  | '{"id":"1"}'
-        TypenameClient.StrictShelf | '{"item":{"id":"1"}}'
+        type                          | json
+        TypenameClient.StrictBook     | '{"id":"1"}'
+        TypenameClient.StrictShelf    | '{"item":{"id":"1"}}'
+        TypenameClient.StrictMap      | '{"items":{"a":{"id":"1"}}}'
+        TypenameClient.StrictPlainMap | '{"items":{"a":{"id":"1"}}}'
     }
 
     /**

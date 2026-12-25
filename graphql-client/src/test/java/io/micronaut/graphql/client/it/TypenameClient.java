@@ -109,6 +109,29 @@ public interface TypenameClient {
     }
 
     @Serdeable
+    record StrictMap(@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename") Map<String, StrictBook> items) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = false)
+    @Serdeable
+    class StrictOpenBook {
+
+        private String id;
+
+        public String getId() {
+            return id;
+        }
+
+        public void setId(String id) {
+            this.id = id;
+        }
+    }
+
+    @Serdeable
+    record StrictPlainMap(Map<String, StrictOpenBook> items) {
+    }
+
+    @Serdeable
     record StrictBookShelf(@Nullable StrictBook item) {
     }
 

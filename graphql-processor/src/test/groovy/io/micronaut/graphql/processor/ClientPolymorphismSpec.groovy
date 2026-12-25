@@ -76,6 +76,11 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     static final String SHELF = SEALED + '@Serdeable record Shelf(@Nullable Named item) {}'
 
+    static final String STRICT_MAP = '''
+        @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable class Strict {
+            private String id; public String getId() { return id; } public void setId(String id) { this.id = id; } }
+        @Serdeable record Data(''' + INFO + 'java.util.@Nullable Map<String, Strict> shelf) {}'
+
     // a type with the property item that is read by the type name, and one that refuses the type name there
     static final String SHELVES = SHELF + '''
         @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id) {}
@@ -350,6 +355,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         "a concrete subtype, which Micronaut Serialization reads without it" | "SB" | SEALED | "{ book { id } }"
         "a final class with its own @JsonTypeInfo, which Micronaut Serialization reads without it" | "Named" | INFO + '@Serdeable record Named(String id) {}' | "{ node { id } }"
         "a property with @JsonTypeInfo of a final class" | "Shelf" | '@Serdeable record Named(String id) {} @Serdeable record Shelf(' + INFO + '@Nullable Named item) {}' | "{ shelf { item { id } } }"
+        "a map with @JsonTypeInfo of a final class" | "Data" | STRICT_MAP.replace("class Strict", "final class Strict") | "{ shelf { item { id } } node { id } }"
+        "a map without @JsonTypeInfo of a strict class" | "Data" | STRICT_MAP.replace(INFO, "") | "{ shelf { item { id } } node { id } }"
         "a property of a concrete subtype" | "Shelf" | SEALED + '@Serdeable record Shelf(@Nullable SB item) {}' | "{ shelf { item { id } } }"
         "a type name beside the property" | "Shelf" | NAMED.replace(INFO, "") + '@Serdeable record Shelf(' + INFO.replace('property', 'include = JsonTypeInfo.As.EXTERNAL_PROPERTY, property') + '@Nullable Named item) {}' | "{ shelf { item { id } } }"
         "a wrapper object" | "Named" | SEALED.replace('property = "__typename"', 'property = "__typename", include = JsonTypeInfo.As.WRAPPER_OBJECT') | "{ node { id } }"
