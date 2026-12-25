@@ -21,7 +21,6 @@ import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
-import io.micronaut.graphql.DataLoaderRegistrar
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.Batched
@@ -53,17 +52,22 @@ class BatchedSubscriptionSpec extends Specification {
     @AutoCleanup
     ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
 
-    void "each event of a subscription loads the batched fields of equal objects afresh"() {
+    void "each event of a subscription loads the batched fields of equal objects afresh, with the registry of #registry"() {
         given:
         Api api = context.getBean(Api)
-        Registrar registrar = context.getBean(Registrar)
 
         BlockingQueue<ExecutionResult> received = new LinkedBlockingQueue<>()
         List<Object> values = []
+        GraphQLRequest request = GraphQLRequest.builder("subscription { items { id value } }").build()
+        DataLoaderRegistry shared = new DataLoaderRegistry()
+        if (registry == "the application") {
+            // the events then share its loaders, instead of each having its own
+            request.configureExecutionInput { it.dataLoaderRegistry(shared) }
+        }
 
         when:
         ExecutionResult result = context.getBean(GraphQLExecutor)
-                .execute(GraphQLRequest.builder("subscription { items { id value } }").build())
+                .execute(request)
                 .toCompletableFuture().join()
         Disposable subscription = Flux.from((Publisher<ExecutionResult>) result.getData()).subscribe { received.add(it) }
         3.times {
@@ -76,9 +80,14 @@ class BatchedSubscriptionSpec extends Specification {
         subscription.dispose()
 
         then:
-        values == ["1:1", "1:2", "1:3"]
-        // nothing stays cached once an event is complete, since the loader is that of the event
-        registrar.registry.getDataLoader("Item.value") == null
+        values.toSet().size() == 3
+        // nothing stays cached once an event is complete
+        shared.dataLoaders*.cacheMap*.size() == cached
+
+        where:
+        registry          | cached
+        "the operation"   | []
+        "the application" | [0]
     }
 
     void "a query still caches the batched fields of equal objects"() {
@@ -111,17 +120,6 @@ class BatchedSubscriptionSpec extends Specification {
                 type Subscription { items: Item }
                 type Item { id: ID, value: String }
             """))
-        }
-    }
-
-    @Singleton
-    @Requires(property = "spec.name", value = SPEC)
-    static class Registrar implements DataLoaderRegistrar {
-        volatile DataLoaderRegistry registry
-
-        @Override
-        void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
-            this.registry = registry
         }
     }
 

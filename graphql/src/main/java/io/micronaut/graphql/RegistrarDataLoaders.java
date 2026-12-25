@@ -129,11 +129,8 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     }
 
     /**
-     * Empties the caches of the loaders of the registrars, so that what is loaded from now on is
-     * loaded afresh. So it is while keys are yet to be dispatched, as they can be when the events
-     * of a subscription overlap: a key loaded again is then twice in its batch, which is better
-     * than a later event getting an earlier value. A
-     * {@code CacheMap} that a registrar chose, which may be shared, is left as it is, as is a
+     * Empties the caches of the loaders of the registrars, also while keys are yet to be
+     * dispatched. A {@code CacheMap} that a registrar chose is left as it is, as is a
      * {@link org.dataloader.ValueCache}, unlike by {@link DataLoader#clearAll()}.
      */
     private void clearCaches() {
@@ -165,9 +162,9 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     /**
      * Calls the batch function of a data loader in the context of the operation, as a resolver
      * method runs: the thread that dispatches a batch is the one that completed the last value of
-     * a level, which may run outside the request. The data loader of the registrar stays the one
-     * that holds the keys and the cache, so that what was loaded or primed with it, and whoever
-     * kept a reference to it, share them.
+     * a level, which may run outside the request. In the registry of the operation it wraps the
+     * data loader of the registrar itself, so that what was loaded or primed with that one, and
+     * whoever kept a reference to it, share its keys and cache. In that of an event it wraps a copy.
      *
      * @param <K> the type of the keys
      * @param <V> the type of the values

@@ -221,13 +221,13 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         api.events.tryEmitNext(new Item("2")).orThrow()
 
         then:
-        api.aside["2"].get(5, TimeUnit.SECONDS) == 20
+        api.aside("2").get(5, TimeUnit.SECONDS) == 20
 
         when:
         first.complete(new Item("1"))
 
         then:
-        api.aside["1"].get(5, TimeUnit.SECONDS) == 20
+        api.aside("1").get(5, TimeUnit.SECONDS) == 20
 
         cleanup:
         subscription?.dispose()
@@ -439,10 +439,15 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         Registrar registrar
         volatile Sinks.Many<Item> events
         volatile Publisher<Item> source
-        final Map<String, CompletableFuture<Integer>> aside = new ConcurrentHashMap<>()
+        private final Map<String, CompletableFuture<Integer>> loadedAside = new ConcurrentHashMap<>()
         final Map<String, CompletableFuture<Item>> gate = new ConcurrentHashMap<>()
         final CountDownLatch blocked = new CountDownLatch(1)
         final CountDownLatch release = new CountDownLatch(1)
+
+        CompletableFuture<Integer> aside(String id) {
+            // the resolver may run on another thread, after the test asks for it
+            return loadedAside.computeIfAbsent(id) { new CompletableFuture<>() }
+        }
 
         @Query
         String hello() {
@@ -495,7 +500,7 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
 
         @Field
         String aside(@Source Item item, DataLoader<String, Integer> late) {
-            aside.put(item.id(), late.load("aside"))
+            late.load("aside").thenAccept { aside(item.id()).complete(it) }
             return "loading"
         }
 
