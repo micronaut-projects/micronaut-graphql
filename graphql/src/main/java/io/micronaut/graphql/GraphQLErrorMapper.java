@@ -279,13 +279,15 @@ final class GraphQLErrorMapper {
     }
 
     /**
-     * @return the error, or, if it lacks a path or locations, a copy of it with the path or the
-     * locations of the error GraphQL Java made of the exception, each filled in independently
+     * @return the error, or, if it lacks a path, locations, a message or a type, a copy of it with
+     * the path or the locations of the error GraphQL Java made of the exception, each filled in
+     * independently, and with a message and a type
      */
+    @SuppressWarnings({"java:S2583", "java:S2589"}) // an error class of the application may have no message or type
     private GraphQLError located(Throwable exception, GraphQLError handled, GraphQLError error) {
         boolean hasPath = handled.getPath() != null;
         boolean hasLocations = handled.getLocations() != null && !handled.getLocations().isEmpty();
-        if (hasPath && hasLocations) {
+        if (hasPath && hasLocations && handled.getMessage() != null && handled.getErrorType() != null) {
             return handled;
         }
         return complete(exception, handled, error)
@@ -304,6 +306,7 @@ final class GraphQLErrorMapper {
      * @param error     the error GraphQL Java made of the exception
      * @return a copy of the application's error, without its path and locations
      */
+    @SuppressWarnings({"java:S2583", "java:S2589"}) // an error class of the application may have no message or type
     private GraphqlErrorBuilder<?> complete(Throwable exception, GraphQLError own, GraphQLError error) {
         String message = own.getMessage();
         ErrorClassification errorType = own.getErrorType();
