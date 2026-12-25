@@ -64,8 +64,8 @@ import java.util.concurrent.Executors;
  * answered with a GraphQL error that names the stubbed operations, and one whose document has no
  * operation of the name it gives with status {@code 422}.</p>
  *
- * <p>The stub serves every path, takes {@code POST} and {@code GET} requests, and answers queries
- * and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
+ * <p>The stub serves every path, takes {@code POST} requests of {@code application/json} and
+ * {@code GET} requests, and answers queries and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
  * the hash of a persisted query with {@code PersistedQueryNotFound} each time, so that the client sends the
  * document. It does not validate documents, variables or data against a schema.</p>
  *
@@ -134,8 +134,8 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     /**
      * @return the requests that the server has received so far, oldest first, the unmatched ones
-     * included. A request that the server refused before matching it, because it cannot read it,
-     * because of its method or because it asks for a WebSocket, is not in the list.
+     * included. A request that the server refused before reading it, because of its method or content
+     * type, or because it asks for a WebSocket, and one that it cannot read, is not in the list.
      * @since 6.0.0
      */
     public List<StubRequest> requests() {
@@ -163,6 +163,10 @@ public final class GraphQLStubServer implements AutoCloseable {
             Request request;
             try {
                 if ("POST".equals(method)) {
+                    if (!isJson(exchange.getRequestHeaders().getFirst("Content-Type"))) {
+                        refuse(exchange, 415, "The GraphQL stub server takes POST requests of application/json only");
+                        return;
+                    }
                     request = read(exchange, jsonMapper.readValue(exchange.getRequestBody().readAllBytes(), MAP));
                 } else if ("GET".equals(method)) {
                     request = read(exchange, parameters(exchange.getRequestURI().getRawQuery()));
@@ -177,6 +181,10 @@ public final class GraphQLStubServer implements AutoCloseable {
             requests.add(request.recorded());
             answer(exchange, request);
         }
+    }
+
+    private static boolean isJson(@Nullable String contentType) {
+        return contentType != null && "application/json".equalsIgnoreCase(contentType.split(";", 2)[0].strip());
     }
 
     private Request read(HttpExchange exchange, @Nullable Map<String, Object> body) throws IOException {

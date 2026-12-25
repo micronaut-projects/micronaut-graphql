@@ -39,6 +39,7 @@ class GraphQLStubServerSpec extends Specification {
 
     private static final Duration WAIT = Duration.ofSeconds(10)
     private static final String BOOK = '{"book":{"id":"1","title":"Excession"}}'
+    private static final String QUERY = '{"query":"query Book { book }"}'
 
     @AutoCleanup
     GraphQLStubServer stub = GraphQLStubServer.start()
@@ -277,7 +278,7 @@ class GraphQLStubServerSpec extends Specification {
 
     void "a body that is not a GraphQL request is refused: #body"() {
         when:
-        def response = send(HttpRequest.newBuilder(stub.uri()).POST(HttpRequest.BodyPublishers.ofString(body)).build())
+        def response = send(post(body))
 
         then:
         response.statusCode() == 400
@@ -357,8 +358,41 @@ class GraphQLStubServerSpec extends Specification {
         response.body() == '{"errors":[{"message":"The document has no operation Two"}]}'
     }
 
+    void "a POST request that is not application/json is refused: #contentType"() {
+        given:
+        stub.on("Book").thenData(BOOK)
+        def request = HttpRequest.newBuilder(stub.uri()).POST(HttpRequest.BodyPublishers.ofString(QUERY))
+        if (contentType != null) {
+            request.header("Content-Type", contentType)
+        }
+
+        when:
+        def response = send(request.build())
+
+        then:
+        response.statusCode() == 415
+        stub.requests().empty
+
+        where:
+        contentType << [null, "text/plain", "application/x-www-form-urlencoded"]
+    }
+
+    void "a content type may have parameters"() {
+        given:
+        stub.on("Book").thenData('{"book":null}')
+
+        expect:
+        send(HttpRequest.newBuilder(stub.uri())
+            .header("Content-Type", "Application/JSON; charset=utf-8")
+            .POST(HttpRequest.BodyPublishers.ofString(QUERY))
+            .build()).statusCode() == 200
+    }
+
     private HttpRequest post(String body) {
-        HttpRequest.newBuilder(stub.uri()).POST(HttpRequest.BodyPublishers.ofString(body)).build()
+        HttpRequest.newBuilder(stub.uri())
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build()
     }
 
     private ApplicationContext context(Map<String, Object> properties = [:]) {
