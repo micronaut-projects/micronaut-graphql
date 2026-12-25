@@ -286,7 +286,7 @@ class GraphQLStubServerSpec extends Specification {
         stub.requests().empty
 
         where:
-        body << ["", "not json", "[]", '{"query":"{"}', '{"variables":1}']
+        body << ["", "not json", "[]", '{"query":"{"}']
     }
 
     void "data is sent as it is written, with its numbers"() {
@@ -419,12 +419,22 @@ class GraphQLStubServerSpec extends Specification {
         stub.on("Book").thenData(BOOK)
 
         expect:
-        send(method == "GET" ? get(request) : post(request)).statusCode() == 400
+        send(method == "GET" ? get(request) : post(request)).statusCode() == 422
+        stub.requests().empty
 
         where:
         method | request
         "POST" | '{"query":"query Book { book }","operationName":1}'
+        "POST" | '{"query":"query Book { book }","variables":1}'
+        "POST" | '{"query":"query Book { book }","extensions":[]}'
+        "POST" | '{"query":"query Book { book }","documentId":1}'
         "GET"  | "query=query%20Book%20%7B%20book%20%7D&variables=null"
+        "GET"  | "query=query%20Book%20%7B%20book%20%7D&extensions=%5B1%5D"
+    }
+
+    void "a parameter that is not JSON cannot be read"() {
+        expect:
+        send(get("query=query%20Book%20%7B%20book%20%7D&variables=%7B")).statusCode() == 400
     }
 
     void "a GET request runs a query only: #kind"() {

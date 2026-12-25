@@ -79,6 +79,7 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     private static final String GRAPHQL_RESPONSE = "application/graphql-response+json";
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
+    private static final Argument<Object> ANY = Argument.OBJECT_ARGUMENT;
     private static final Argument<JsonNode> TREE = Argument.of(JsonNode.class);
 
     private final JsonMapper jsonMapper = JsonMapper.createDefault();
@@ -177,6 +178,9 @@ public final class GraphQLStubServer implements AutoCloseable {
                     refuse(exchange, 405, "The GraphQL stub server takes GET and POST requests, not " + method);
                     return;
                 }
+            } catch (WrongTypeException e) {
+                refuse(exchange, 422, e.getMessage());
+                return;
             } catch (IOException | IllegalArgumentException | InvalidSyntaxException e) {
                 refuse(exchange, 400, "The GraphQL stub server cannot read the request: " + e.getMessage());
                 return;
@@ -195,7 +199,8 @@ public final class GraphQLStubServer implements AutoCloseable {
             throw new IllegalArgumentException("it has no body");
         }
         String query = body.get("query") instanceof String text ? text : null;
-        String operationName = operationName(body.get("operationName"));
+        String operationName = string("operationName", body.get("operationName"));
+        String documentId = string("documentId", body.get("documentId"));
         OperationDefinition operation = query == null ? null : operation(Parser.parse(query), operationName);
         if (operationName == null && operation != null) {
             operationName = operation.getName();
@@ -205,7 +210,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
             Collections.unmodifiableMap(headers), query, operationName,
             object(body.get("variables")), object(body.get("extensions")));
-        return new Request(recorded, operation, body.get("documentId") instanceof String id && !id.isEmpty());
+        return new Request(recorded, operation, documentId != null);
     }
 
     private static @Nullable OperationDefinition operation(Document document, @Nullable String operationName) {
@@ -219,14 +224,17 @@ public final class GraphQLStubServer implements AutoCloseable {
             .orElse(null);
     }
 
-    private static @Nullable String operationName(@Nullable Object value) {
+    /**
+     * An optional parameter that is a string, null if it is empty, as the server takes it.
+     */
+    private static @Nullable String string(String name, @Nullable Object value) {
         if ("".equals(value)) {
             return null;
         }
         if (value == null || value instanceof String) {
             return (String) value;
         }
-        throw new IllegalArgumentException("its operationName must be a string");
+        throw new WrongTypeException("The " + name + " parameter must be a string");
     }
 
     private static Map<String, @Nullable Object> object(@Nullable Object value) {
@@ -234,7 +242,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             return Map.of();
         }
         if (!(value instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("its variables and extensions must be objects");
+            throw new WrongTypeException("The variables and extensions parameters must be JSON objects");
         }
         Map<String, @Nullable Object> object = new LinkedHashMap<>();
         map.forEach((name, member) -> object.put(String.valueOf(name), member));
@@ -261,9 +269,10 @@ public final class GraphQLStubServer implements AutoCloseable {
                 continue;
             }
             boolean json = "variables".equals(name) || "extensions".equals(name);
-            Object decoded = json ? jsonMapper.readValue(value, MAP) : value;
+            Object decoded = json ? jsonMapper.readValue(value, ANY) : value;
+            // the text null is not an omitted parameter
             if (decoded == null) {
-                throw new IllegalArgumentException("its variables and extensions must be objects");
+                throw new WrongTypeException("The " + name + " parameter must be a JSON object");
             }
             parameters.put(name, decoded);
         }
@@ -528,6 +537,16 @@ public final class GraphQLStubServer implements AutoCloseable {
 
         boolean subscription() {
             return operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
+        }
+    }
+
+    /**
+     * A parameter of a type that the server answers with status {@code 422}.
+     */
+    private static final class WrongTypeException extends RuntimeException {
+
+        private WrongTypeException(String message) {
+            super(message);
         }
     }
 
