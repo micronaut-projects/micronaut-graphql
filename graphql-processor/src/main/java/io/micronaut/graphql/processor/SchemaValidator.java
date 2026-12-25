@@ -40,6 +40,7 @@ import graphql.language.Value;
 import graphql.parser.Parser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -87,6 +88,7 @@ final class SchemaValidator {
     private static final String WITHOUT_PROPERTY = "does not include the property";
     private static final String THE_ARGUMENT = " has the argument ";
     private static final String DATA_FETCHING_ENVIRONMENT = "graphql.schema.DataFetchingEnvironment";
+    private static final String VALID = "jakarta.validation.Valid";
     /**
      * The kinds of operations, in the order in which the problems of their fields are reported.
      */
@@ -899,6 +901,7 @@ final class SchemaValidator {
 
     private void checkInput(Type<?> schemaType, ClassElement type, Usage usage) {
         ClassElement javaType = JavaTypes.unwrapInput(type);
+        checkCascade(schemaType, type, usage);
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, usage);
             return;
@@ -934,6 +937,72 @@ final class SchemaValidator {
 
     private static boolean hasValue(@Nullable Value<?> defaultValue) {
         return defaultValue != null && !(defaultValue instanceof NullValue);
+    }
+
+    /**
+     * Fails for a {@code @Valid} on an {@code InputValue}, unless its type argument has one too: Bean
+     * Validation then validates the {@code InputValue}, which has no constraints, and not the input
+     * object in it, so the constraints of the input object are silently not checked.
+     */
+    private void checkCascade(Type<?> schemaType, ClassElement type, Usage usage) {
+        if (!JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
+                || !(registry.getTypeOrNull(TypeInfo.typeInfo(schemaType).getName()) instanceof InputObjectTypeDefinition)
+                || !hasValid(type.getTypeAnnotationMetadata()) && (usage.nested() || !isValidated(usage.at()))) {
+            return;
+        }
+        ClassElement value = JavaTypes.elementType(type);
+        Type<?> valueType = nullable(schemaType);
+        while (!hasValid(value.getTypeAnnotationMetadata())) {
+            ClassElement unwrapped = JavaTypes.unwrapInput(value);
+            if (unwrapped != value) {
+                value = unwrapped;
+            } else if (valueType instanceof ListType list && JavaTypes.isCollection(value)) {
+                value = JavaTypes.elementType(value);
+                valueType = nullable(list.getType());
+            } else {
+                problems.fail(usage, " is an InputValue with @Valid, which does not validate the input object in it. "
+                        + (isKapt(usage.at())
+                        ? "Compile with KSP and annotate its type argument instead, as in InputValue<@Valid Input>, which kapt does not keep"
+                        : "Annotate its type argument instead, as in InputValue<@Valid Input>"));
+                return;
+            }
+        }
+    }
+
+    private static Type<?> nullable(Type<?> type) {
+        return type instanceof NonNullType nonNull ? nonNull.getType() : type;
+    }
+
+    private static boolean hasValid(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(VALID);
+    }
+
+    /**
+     * @return whether an argument or input field has a {@code @Valid}: for a constructor parameter,
+     * also one of its property, which is what is validated of an input object
+     */
+    private static boolean isValidated(Element at) {
+        if (hasValid(at.getAnnotationMetadata())) {
+            return true;
+        }
+        if (at instanceof ParameterElement parameter && parameter.getMethodElement() instanceof ConstructorElement constructor) {
+            for (PropertyElement property : constructor.getDeclaringType().getBeanProperties()) {
+                if (property.getName().equals(parameter.getName())) {
+                    return hasValid(property.getAnnotationMetadata());
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return whether the element is compiled by kapt, whose stubs lack the annotations of type
+     * arguments
+     */
+    private boolean isKapt(Element at) {
+        MemberElement member = at instanceof ParameterElement parameter ? parameter.getMethodElement()
+                : at instanceof MemberElement own ? own : null;
+        return member != null && context.getLanguage() == VisitorContext.Language.JAVA && isKotlin(member.getDeclaringType());
     }
 
     /**
