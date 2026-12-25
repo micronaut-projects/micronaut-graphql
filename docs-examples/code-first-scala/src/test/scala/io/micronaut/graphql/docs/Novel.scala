@@ -9,7 +9,7 @@ import org.jspecify.annotations.NonNull
 /**
  * A published novel.
  *
- * Novels are ''immutable''.
+ * Novels are <em>immutable</em>.
  *
  * @param title the title, such as `"Dune"`
  */

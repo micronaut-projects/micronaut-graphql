@@ -52,8 +52,7 @@ class CatalogApiTest @Inject() (tester: GraphQLTester):
   @Test
   def theDocumentationCommentsDescribeTheSchema(): Unit =
     val sdl = GeneratedSchema.sdl
-    assertTrue(sdl.contains("A published novel."), sdl)
-    assertTrue(sdl.contains("the title, such as"), sdl)
+    assertTrue(sdl.contains("\"\"\"\nA published novel.\n\nNovels are immutable.\n\"\"\"\ntype Novel {\n  \"the title, such as `\\\"Dune\\\"`\"\n  title: String!\n}"), sdl)
     tester.document("{ novels { title } }")
       .execute()
       .path("novels[0].title").entity(classOf[String]).isEqualTo("Dune")
