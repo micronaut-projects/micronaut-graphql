@@ -52,6 +52,8 @@ final class Observations {
     private final PropagatedContext context;
     private final AtomicBoolean completed = new AtomicBoolean();
     private final List<GraphQLError> payloadErrors = Collections.synchronizedList(new ArrayList<>());
+    // guarded by payloadErrors: the payload whose errors were added last
+    private @Nullable DelayedIncrementalPartialResult added;
     /**
      * Whether the caller subscribed to the payloads, which then complete the observations.
      */
@@ -132,10 +134,17 @@ final class Observations {
     }
 
     private void addErrors(DelayedIncrementalPartialResult payload) {
-        if (payload.getIncremental() != null) {
-            for (IncrementalPayload item : payload.getIncremental()) {
-                if (item.getErrors() != null) {
-                    payloadErrors.addAll(item.getErrors());
+        synchronized (payloadErrors) {
+            if (payload == added) {
+                // the last one, whose delivery and the end of the payloads both add its errors
+                return;
+            }
+            added = payload;
+            if (payload.getIncremental() != null) {
+                for (IncrementalPayload item : payload.getIncremental()) {
+                    if (item.getErrors() != null) {
+                        payloadErrors.addAll(item.getErrors());
+                    }
                 }
             }
         }

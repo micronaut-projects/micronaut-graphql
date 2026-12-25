@@ -52,6 +52,7 @@ import reactor.core.scheduler.Scheduler
 import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
@@ -918,6 +919,61 @@ class IncrementalDeliverySpec extends Specification {
 
         where:
         timeout << [null, "30s"]
+    }
+
+    void "closing the executor ends the request of an operation whose subscriber is not done with the last payload: #outcome, timeout #timeout"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true", "spec.incremental-metrics": "true"] + (timeout ? ["graphql.execution.timeout": timeout] : [:]))
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        CountDownLatch delivering = new CountDownLatch(1)
+        CountDownLatch done = new CountDownLatch(1)
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        CompletableFuture<List> payloads = CompletableFuture.supplyAsync {
+            Flux.from(result.incrementalItemPublisher)
+                    .doOnNext {
+                        delivering.countDown()
+                        done.await(10, TimeUnit.SECONDS)
+                    }
+                    .collectList().block(Duration.ofSeconds(15))
+        }
+
+        then:
+        delivering.await(5, TimeUnit.SECONDS)
+        meters.find(GraphQLMetrics.REQUEST).timers().isEmpty()
+
+        when:
+        executor.close()
+
+        then: "the request has ended as the last payload says, while the subscriber still has it"
+        new PollingConditions(timeout: 5).eventually {
+            assert meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, outcome).timer()?.count() == 1
+            assert spans.finishedSpanItems.find { it.name == "query" }?.attributes
+                    ?.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == outcome
+        }
+        !payloads.done
+        state.registries[0].closed
+
+        when:
+        done.countDown()
+
+        then: "the subscriber gets no other payload, and the request has ended once"
+        payloads.get(5, TimeUnit.SECONDS)*.hasNext() == [false]
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        executor.inFlight.isEmpty()
+
+        cleanup:
+        done.countDown()
+
+        where:
+        document                                             | timeout | outcome
+        DEFERRED                                             | null    | "SUCCESS"
+        DEFERRED                                             | "30s"   | "SUCCESS"
+        '{ book(id: "1") { title ... @defer { failing } } }' | null    | "INTERNAL_ERROR"
     }
 
     void "the timeout is one deadline for the operation, though each payload arrives within it of the one before"() {
