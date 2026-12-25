@@ -15,17 +15,21 @@
  */
 package example.client;
 
+import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Two generated clients in one application, each with its own JSON form of the {@code DateTime} scalar.
@@ -43,26 +47,51 @@ class WireFormsTest {
     @Inject
     Iso iso;
 
+    @Inject
+    JsonMapper jsonMapper;
+
     @Test
-    void aClientWithItsOwnTypeSendsAndReadsNumbers() {
+    void aClientWithItsOwnTypeSendsAndReadsNumbers() throws IOException {
         List<EpochSeconds> reprints = List.of(new EpochSeconds(FIRST), new EpochSeconds(SECOND));
-        assertEquals(new example.client.epoch.GetEditionQuery.Edition(
-            "{\"at\":1798193730,\"reprints\":[1798193730,1798761600]}", new EpochSeconds(FIRST), reprints),
-            epoch.edition(new EpochSeconds(FIRST), reprints));
-        assertEquals(new example.client.epoch.GetEditionQuery.Edition(
-            "{\"at\":null,\"reprints\":[1798761600]}", null, List.of(new EpochSeconds(SECOND))),
-            epoch.edition(null, List.of(new EpochSeconds(SECOND))));
+        var edition = epoch.edition(new EpochSeconds(FIRST), reprints);
+        assertJson("{\"at\":1798193730,\"reprints\":[1798193730,1798761600]}", edition.sent());
+        assertEquals(new EpochSeconds(FIRST), edition.at());
+        assertEquals(reprints, edition.reprints());
+
+        var withoutDate = epoch.edition(null, List.of(new EpochSeconds(SECOND)));
+        assertJson("{\"at\":null,\"reprints\":[1798761600]}", withoutDate.sent());
+        assertNull(withoutDate.at());
+        assertEquals(List.of(new EpochSeconds(SECOND)), withoutDate.reprints());
     }
 
     @Test
-    void theOtherClientSendsAndReadsTexts() {
-        assertEquals(new example.client.iso.GetEditionQuery.Edition(
-            "{\"at\":\"2026-12-25T10:15:30Z\",\"reprints\":[\"2026-12-25T10:15:30Z\",\"2027-01-01T00:00:00Z\"]}",
-            FIRST, List.of(FIRST, SECOND)),
-            iso.edition(FIRST, List.of(FIRST, SECOND)));
-        assertEquals(new example.client.iso.GetEditionQuery.Edition(
-            "{\"at\":null,\"reprints\":[\"2027-01-01T00:00:00Z\"]}", null, List.of(SECOND)),
-            iso.edition(null, List.of(SECOND)));
+    void theOtherClientSendsAndReadsTexts() throws IOException {
+        var edition = iso.edition(FIRST, List.of(FIRST, SECOND));
+        assertJson("{\"at\":\"2026-12-25T10:15:30Z\",\"reprints\":[\"2026-12-25T10:15:30Z\",\"2027-01-01T00:00:00Z\"]}", edition.sent());
+        assertEquals(FIRST, edition.at());
+        assertEquals(List.of(FIRST, SECOND), edition.reprints());
+
+        var withoutDate = iso.edition(null, List.of(SECOND));
+        assertJson("{\"at\":null,\"reprints\":[\"2027-01-01T00:00:00Z\"]}", withoutDate.sent());
+        assertNull(withoutDate.at());
+        assertEquals(List.of(SECOND), withoutDate.reprints());
+    }
+
+    @Test
+    void theGeneratedVariablesHaveTheFormOfTheirClient() throws IOException {
+        assertJson("{\"at\":1798193730,\"reprints\":[1798193730,1798761600]}",
+            jsonMapper.writeValueAsString(new example.client.epoch.GetEditionQuery.Variables(
+                new EpochSeconds(FIRST), List.of(new EpochSeconds(FIRST), new EpochSeconds(SECOND)))));
+        assertJson("{\"at\":\"2026-12-25T10:15:30Z\",\"reprints\":[\"2026-12-25T10:15:30Z\",\"2027-01-01T00:00:00Z\"]}",
+            jsonMapper.writeValueAsString(new example.client.iso.GetEditionQuery.Variables(FIRST, List.of(FIRST, SECOND))));
+    }
+
+    /**
+     * Compares the values, whatever the order of the keys.
+     */
+    private void assertJson(String expected, String actual) throws IOException {
+        assertEquals(jsonMapper.readValue(expected, Argument.mapOf(String.class, Object.class)),
+            jsonMapper.readValue(actual, Argument.mapOf(String.class, Object.class)));
     }
 
     @GraphQLClient("/")
