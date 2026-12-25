@@ -210,6 +210,16 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 override fun unmatched(ids: List<String>): String = ""
             }
 
+            // nor does it if an abstract class, which can leave a method to Micronaut, implements the method
+            interface Partly<T> {
+                @Query fun partly(ids: List<T>): String
+            }
+
+            @GraphQLApi
+            abstract class PartlyApi : Partly<String> {
+                override fun partly(ids: List<String>): String = ""
+            }
+
             @GraphQLApi
             open class ValueApi : Value<Id> {
                 override fun value(id: Id): String = id.value
@@ -301,6 +311,18 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 @Query override fun optional(limit: Int?): String = ""
 
                 override fun optional(limit: Int): String = ""
+            }
+
+            interface Partial {
+                @Query fun implemented(): String
+
+                @Query fun missing(): String
+            }
+
+            // an abstract class need not implement what Micronaut may
+            @GraphQLApi
+            abstract class PartialApi : Partial {
+                @Query override fun implemented(): String = ""
             }
             """)
     }
@@ -401,6 +423,39 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
             """)
     }
 
+    // Micronaut implements an abstract class that has mappers
+    void mapper(String annotation) {
+        file("src/main/kotlin/app/MapperApi.kt", """
+            package app
+
+            import io.micronaut.context.annotation.Mapper
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            data class Row(val id: String)
+
+            @Introspected
+            data class Book(val id: String)
+
+            interface Mapped {
+                @Query fun mapped(): Book
+
+                @Query fun mapping(row: Row): Book
+            }
+
+            @GraphQLApi
+            abstract class MapperApi : Mapped {
+                ${annotation}
+                override fun mapped(): Book = mapping(Row("1"))
+
+                ${annotation}
+                @Mapper
+                abstract override fun mapping(row: Row): Book
+            }
+            """)
+    }
+
     static List<String> errors(String output) {
         return output.findAll(/With kapt, [^\r\n]*/).unique().sort()
     }
@@ -420,6 +475,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         sources("")
         unrepeatable()
         overloads()
+        mapper("")
         decided()
 
         expect:
@@ -434,6 +490,9 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 repeat("HiddenApi", "HiddenList.hidden"),
                 repeat("HiddenApi", "Shown.hidden"),
                 repeat("ListedApi", "Listed.listed"),
+                repeat("MapperApi", "Mapped.mapped"),
+                repeat("MapperApi", "Mapped.mapping"),
+                useKsp("PartlyApi", "Partly.partly"),
                 repeat("MatchedApi", "Matched.matched"),
                 repeat("PrimitiveApi", "Primitive.primitive"),
                 repeat("PropertyApi", "Property.getProperty"),
@@ -449,6 +508,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         when: "the methods repeat the annotations"
         delete("src/main/kotlin/app/ValueApi.kt")
         delete("src/main/kotlin/app/OverloadApi.kt")
+        mapper("@Query")
         sources("@Query", '@Secured("ADMIN")', "@get:Query")
 
         then:
@@ -459,6 +519,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         given:
         sample("ksp")
         sources("")
+        mapper("")
         decided()
 
         when:
@@ -468,6 +529,6 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
         ["listed", "matched", "suspended", "byDefault", "own", "inherited", "overloaded", "typed", "suspending", "defaulted",
-         "optional"].every { schema.contains(it + "(") || schema.contains(it + ":") }
+         "optional", "mapped", "mapping"].every { schema.contains(it + "(") || schema.contains(it + ":") }
     }
 }

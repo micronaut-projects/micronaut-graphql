@@ -96,14 +96,15 @@ final class ResolverContracts {
 
     /**
      * With kapt no method of a Kotlin class takes annotations from an interface, as javac does not
-     * see every method that Kotlin implements. This fails a class that may expect it to.
+     * see every method that Kotlin implements. This fails a class that may expect it to. An abstract
+     * class, which Micronaut may implement, can leave methods of an interface to it.
      *
      * @param type    a {@link GraphQLApi} class
      * @param context the visitor context
      */
     static void checkKapt(ClassElement type, VisitorContext context) {
         Set<ClassElement> hierarchy = JavaTypes.hierarchy(type);
-        if (type.isAbstract() || type.isInterface()
+        if (type.isInterface()
                 || hierarchy.stream().noneMatch(parent -> !parent.isInterface() && isStub(parent, context))) {
             return;
         }
@@ -113,18 +114,20 @@ final class ResolverContracts {
                 .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
                 .filter(ResolverContracts::isContract)
                 .forEach(contract -> {
-                    List<MethodElement> namesakes = type.getEnclosedElements(
-                            ElementQuery.ALL_METHODS.onlyConcrete().onlyInstance().named(contract.getName()));
+                    // an abstract class can declare a method that Micronaut implements
+                    List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName()))
+                            .stream().filter(method -> !method.isAbstract() || method.getDeclaringType().getName().equals(type.getName())).toList();
                     if (isImplemented(contract, namesakes, hierarchy, context)) {
                         return;
                     }
                     String name = contract.getDeclaringType().getName() + "." + contract.getName();
                     List<MethodElement> overrides = namesakes.stream().filter(method -> isStub(method.getDeclaringType(), context)
                             && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method)).toList();
-                    // javac takes an annotated method for a second resolver if it does not match it to a default method
-                    if (!overrides.isEmpty() && (contract.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
+                    // javac takes an annotated method for a second resolver if it does not match it to a default method,
+                    // or to one that an abstract class may leave to Micronaut
+                    if (!overrides.isEmpty() && (contract.isAbstract() && !type.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
                         context.fail(message + ". Use KSP, or repeat the annotations of " + name + ", access annotations included", type);
-                    } else if (!overrides.isEmpty() || contract.isAbstract() && namesakes.stream().allMatch(method ->
+                    } else if (!overrides.isEmpty() || !type.isAbstract() && contract.isAbstract() && namesakes.stream().allMatch(method ->
                             isStub(method.getDeclaringType(), context) && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))) {
                         // kapt leaves out a method with a mangled name; one of a base class is no override
                         context.fail(message + ", " + name + " included. Use KSP", type);
