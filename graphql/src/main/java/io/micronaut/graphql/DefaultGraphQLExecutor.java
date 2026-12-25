@@ -636,7 +636,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             FetchEnvironments environments = executionInput.getGraphQLContext().get(FetchEnvironments.KEY);
             ExecutionResult mapped = error != null
                     ? errorMapper.failed(StreamErrors.unwrap(error))
-                    : errorMapper.mapErrors(executionResult, environments);
+                    : errorMapper.mapErrors(withoutCancelledEvents(executionResult, executionInput), environments);
             // what discards the payloads or events, once, whether the request completed before
             // they were added to those pending or before they were delivered
             AtomicReference<@Nullable Runnable> discard = new AtomicReference<>();
@@ -660,6 +660,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             release.run();
             result.completeExceptionally(failure);
         }
+    }
+
+    /**
+     * Drops the events that GraphQL Java gives once a subscription is cancelled: cancelling a
+     * pending fetch completes it, and with it the event that waits for it. No one receives such an
+     * event, so its errors, which are those of the cancellation, are neither resolved nor logged.
+     */
+    private static ExecutionResult withoutCancelledEvents(ExecutionResult executionResult, ExecutionInput executionInput) {
+        if (executionResult.isDataPresent() && executionResult.getData() instanceof Publisher<?> events) {
+            Flux<?> delivered = Flux.from(events).filter(event -> !InFlightFetches.isCancelled(executionInput));
+            return executionResult.transform(builder -> builder.data(delivered));
+        }
+        return executionResult;
     }
 
     /**

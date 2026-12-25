@@ -1,5 +1,8 @@
 package io.micronaut.graphql.ws
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionInput
 import io.micronaut.graphql.GraphQLExecutionInputCustomizer
 import io.micronaut.context.ApplicationContext
@@ -15,6 +18,7 @@ import org.reactivestreams.Publisher
 import io.micronaut.http.context.ServerRequestContext
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+import org.slf4j.LoggerFactory
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -375,6 +379,41 @@ class GraphQLWsHandlerSpec extends Specification {
         nextResult.getPayload().get("data") == [foo: "bar", partial: null]
         !(nextResult.getPayload().get("errors") as List).isEmpty()
         completeResult instanceof CompleteMessage
+    }
+
+    void "a field error that no nullable field takes ends a subscription, and a nullable subscription field takes it" () {
+        given:
+        initialise(graphQLWsClient)
+        Logger logger = (Logger) LoggerFactory.getLogger("io.micronaut.graphql")
+        ListAppender<ILoggingEvent> appender = new ListAppender<>()
+        appender.start()
+        logger.addAppender(appender)
+
+        when: "every field above the one that fails is non-null"
+        graphQLWsClient.send(new SubscribeMessage("strict", new SubscribeMessage.SubscribePayload("subscription { strict { number } }")))
+        List<Message> strict = (1..2).collect { graphQLWsClient.nextResponse() }
+
+        then: "the operation ends, and only the path of the subscription field is logged"
+        strict[0] instanceof NextMessage
+        strict[0].payload.get("data") == [strict: [number: 1]]
+        strict[1] instanceof ErrorMessage
+        strict[1].payload*.message == ["Internal server error"]
+        appender.list*.formattedMessage.any { it.contains("The field at path '/strict' ") }
+        !appender.list.any { it.formattedMessage.contains("the cause") || it.throwableProxy?.message == "the cause" }
+
+        when: "the subscription field is nullable"
+        graphQLWsClient.send(new SubscribeMessage("lenient", new SubscribeMessage.SubscribePayload("subscription { lenient { number } }")))
+        List<Message> lenient = (1..4).collect { graphQLWsClient.nextResponse() }
+
+        then: "the event has the error, which is logged, and the next one arrives"
+        lenient[0..2]*.payload*.get("data") == [[lenient: [number: 1]], [lenient: null], [lenient: [number: 3]]]
+        lenient[1].payload.get("errors")*.extensions*.classification == ["INTERNAL_ERROR", "NullValueInNonNullableField"]
+        lenient[1].payload.get("errors")*.path.every { it == ["lenient", "number"] }
+        lenient[3] instanceof CompleteMessage
+        appender.list.any { it.formattedMessage.startsWith("Exception while fetching data ([lenient, number])") && it.throwableProxy.message == "the cause" }
+
+        cleanup:
+        logger?.detachAppender(appender)
     }
 
     void "reject subscription without a connection" () {

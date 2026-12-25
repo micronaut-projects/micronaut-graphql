@@ -80,8 +80,8 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
 
     /**
      * The glob pattern of the SDL file the annotation processor generates, relative to {@code target/classes}:
-     * by default {@code META-INF/micronaut/graphql/generated/<moduleId>/schema.graphqls}, or
-     * {@value #DEFAULT_GENERATED_SCHEMA_PATH} without module id.
+     * by default {@code META-INF/micronaut/graphql/generated/<module>/schema.graphqls}, where the annotation
+     * processor names the directory after the module id, or {@value #DEFAULT_GENERATED_SCHEMA_PATH} without one.
      */
     @Parameter(property = "graphql.generatedSchemaPath")
     String generatedSchemaPath;
@@ -206,13 +206,27 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
             return generatedSchemaPath;
         }
         if (moduleId != null && !moduleId.isBlank()) {
-            StringBuilder id = new StringBuilder();
-            for (char c : moduleId.toCharArray()) {
-                id.append(Character.isLetterOrDigit(c) && c < 128 ? c : '_');
-            }
-            return GENERATED_SCHEMAS_DIRECTORY + id + "/schema.graphqls";
+            return GENERATED_SCHEMAS_DIRECTORY + generatedSchemaDirectory(moduleId) + "/schema.graphqls";
         }
         return DEFAULT_GENERATED_SCHEMA_PATH;
+    }
+
+    /**
+     * @param moduleId the id of a module, as given to the annotation processor
+     * @return the name of the directory that the annotation processor writes the schema of the module to: the id,
+     * if it has only ASCII letters and digits, and otherwise the id with an underscore for each other character
+     * and the start of its digest, as the {@code ModuleWriter} of the processor names it, which is not on the
+     * class path of the plugin
+     */
+    private static String generatedSchemaDirectory(String moduleId) {
+        StringBuilder name = new StringBuilder();
+        boolean replaced = false;
+        for (char c : moduleId.toCharArray()) {
+            boolean kept = Character.isLetterOrDigit(c) && c < 128;
+            name.append(kept ? c : '_');
+            replaced |= !kept;
+        }
+        return replaced ? name + "_" + digest(moduleId, 4) : name.toString();
     }
 
     /**
@@ -222,9 +236,13 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
      * of their own, also on a case-insensitive file system
      */
     static String executionName(String executionId) {
+        return executionId.replaceAll("[^A-Za-z0-9._-]", "_") + "-" + digest(executionId, 8);
+    }
+
+    private static String digest(String text, int bytes) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(executionId.getBytes(StandardCharsets.UTF_8));
-            return executionId.replaceAll("[^A-Za-z0-9._-]", "_") + "-" + HexFormat.of().formatHex(digest, 0, 8);
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, bytes);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }

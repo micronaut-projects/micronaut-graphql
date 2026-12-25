@@ -22,6 +22,7 @@ import graphql.execution.AbortExecutionException;
 import graphql.execution.DataFetcherResult;
 import graphql.execution.ExecutionContext;
 import graphql.execution.ResultPath;
+import graphql.execution.SubscriptionExecutionStrategy;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
@@ -74,6 +75,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link GraphQLError} methods that take them, when the execution's context holds
  * {@link FetchEnvironments}, and registers the pending values of the data fetchers with the
  * execution's {@link InFlightFetches}, which cancelling the execution cancels.</p>
+ *
+ * <p>The events of a subscription keep the order of its source, unless the execution's context
+ * already says otherwise.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -140,6 +144,12 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                     .message("The operation defers a fragment with @defer, and the request does not accept incremental results")
                     .errorType(GraphQLErrorType.INCREMENTAL_DELIVERY_NOT_ACCEPTED)
                     .build()));
+        }
+        if (operation == OperationDefinition.Operation.SUBSCRIPTION) {
+            // GraphQL Java gives an event when its fields complete, and so out of order when they do
+            // not complete in the order of the source, unless told to keep it; the application may
+            // have decided otherwise
+            executionContext.getGraphQLContext().computeIfAbsent(SubscriptionExecutionStrategy.KEEP_SUBSCRIPTION_EVENTS_ORDERED, key -> true);
         }
         return super.beginExecuteOperation(parameters, state);
     }
