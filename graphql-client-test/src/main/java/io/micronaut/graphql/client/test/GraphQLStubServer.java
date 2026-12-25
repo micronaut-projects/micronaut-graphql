@@ -299,7 +299,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
         String name = received.operationName();
         // a name that the request gives must be that of an operation of its document
-        if (received.query() != null && name != null && request.operation() == null) {
+        if (name != null && request.operation() == null) {
             refuse(exchange, 422, "The document has no operation " + name);
             return;
         }
