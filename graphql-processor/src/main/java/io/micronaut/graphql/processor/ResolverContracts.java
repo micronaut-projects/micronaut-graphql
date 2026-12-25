@@ -118,7 +118,7 @@ final class ResolverContracts {
                     // an abstract class can have a method that Micronaut implements
                     List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName()))
                             .stream().filter(method -> !method.isAbstract() || type.isAbstract() && !method.getDeclaringType().isInterface()).toList();
-                    if (isImplemented(contract, namesakes, hierarchy, context)) {
+                    if (isImplemented(contract, namesakes, hierarchy)) {
                         return;
                     }
                     String name = contract.getDeclaringType().getName() + "." + contract.getName();
@@ -146,10 +146,9 @@ final class ResolverContracts {
      * @param methods   the methods of the class with its name
      * @param hierarchy the class and its supertypes
      */
-    private static boolean isImplemented(MethodElement contract, List<MethodElement> methods, Set<ClassElement> hierarchy, VisitorContext context) {
-        return methods.stream().anyMatch(method -> isStub(method.getDeclaringType(), context)
-                        && KaptStubs.isOverride(method.getNativeType()) && isDecided(method) && isImplementation(method, contract))
-                // the first one is the class
+    private static boolean isImplemented(MethodElement contract, List<MethodElement> methods, Set<ClassElement> hierarchy) {
+        return methods.stream().anyMatch(method -> isDecided(method) && isImplementation(method, contract))
+                // the first one is the class; the annotated method is its own, as nothing implements one of a supertype
                 && hierarchy.stream().skip(1)
                 .flatMap(type -> type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(contract.getName())).stream())
                 .filter(declared -> !declared.isPrivate())
