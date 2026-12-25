@@ -235,6 +235,7 @@ class GraphQLErrorsSpec extends Specification {
         // a handler's error with a path and locations of its own
         "empty"     | ["spec.incomplete": true, "spec.coordinates": true] | IncompleteException     | "Internal server error" | ErrorType.DataFetchingException     | [code: 7]  | ["custom"]
         "untyped"   | ["spec.incomplete": true, "spec.coordinates": true] | IncompleteException     | "No type"               | ErrorType.DataFetchingException     | [code: 7]  | ["custom"]
+        "typed"     | ["spec.incomplete": true, "spec.coordinates": true] | IncompleteException     | "Internal server error" | ErrorType.ValidationError           | [code: 7]  | ["custom"]
     }
 
     void "the distance of a type to its supertypes counts superclasses and interfaces"() {
@@ -262,7 +263,7 @@ class GraphQLErrorsSpec extends Specification {
         @Singleton
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
-                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, waited: String, argument(id: ID): String, ok: String, aborted: String, empty: String, untyped: String }
+                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, waited: String, argument(id: ID): String, ok: String, aborted: String, empty: String, untyped: String, typed: String }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
@@ -275,6 +276,7 @@ class GraphQLErrorsSpec extends Specification {
                             .dataFetcher("ok", { "ok" } as DataFetcher)
                             .dataFetcher("aborted", { throw new AbortExecutionException() } as DataFetcher)
                             .dataFetcher("empty", { throw new IncompleteException(null) } as DataFetcher)
+                            .dataFetcher("typed", { throw new IncompleteException(null, ErrorType.ValidationError) } as DataFetcher)
                             .dataFetcher("untyped", { throw new IncompleteException("No type") } as DataFetcher)
                             .dataFetcher("checked", { throw new IOException("checked") } as DataFetcher)
                             .dataFetcher("waited", { CompletableFuture.failedFuture(new BookNotFoundException("2")).get() } as DataFetcher))
@@ -296,19 +298,17 @@ class GraphQLErrorsSpec extends Specification {
     }
 
     /**
-     * An error without a type, though every error should have one.
+     * An error that may lack a message or a type, though every error should have both.
      */
     static class IncompleteException extends RuntimeException implements graphql.GraphQLError {
         List<Object> path
         List<graphql.language.SourceLocation> locations
 
-        IncompleteException(String message) {
-            super(message)
-        }
+        final graphql.ErrorClassification errorType
 
-        @Override
-        graphql.ErrorClassification getErrorType() {
-            return null
+        IncompleteException(String message, graphql.ErrorClassification errorType = null) {
+            super(message)
+            this.errorType = errorType
         }
 
         @Override
