@@ -411,7 +411,7 @@ final class ClientSelectionChecker {
      * @return the properties that are read, by their JSON names; one whose name is not known is left out, with a warning
      */
     private Map<String, Element> readProperties(ClassElement type, GraphQLCompositeType schemaType) {
-        JsonNames names = JsonNames.read(type);
+        JsonNames names = JsonNames.read(type, parent.isDatabind());
         Set<String> withoutName = new HashSet<>();
         Map<String, Element> properties = new LinkedHashMap<>();
         Map<String, PropertyElement> beanProperties = new HashMap<>();
@@ -445,7 +445,7 @@ final class ClientSelectionChecker {
             }
         }
         if (!withoutName.isEmpty()) {
-            parent.warnOfNames(type, "the selected fields of " + schemaType.getName());
+            parent.warnOfNames(type, names, "the selected fields of " + schemaType.getName());
         }
         return properties;
     }

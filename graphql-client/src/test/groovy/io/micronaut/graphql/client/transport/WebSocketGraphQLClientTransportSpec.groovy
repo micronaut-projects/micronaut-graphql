@@ -886,7 +886,11 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
             service.accept().withStreams { input, output ->
                 String handshake = ""
                 while (!handshake.endsWith("\r\n\r\n")) {
-                    handshake += (char) input.read()
+                    int next = input.read()
+                    if (next == -1) {
+                        return
+                    }
+                    handshake += (char) next
                 }
                 String key = (handshake =~ /(?i)sec-websocket-key: (.*)\r\n/)[0][1]
                 String accept = Base64.encoder.encodeToString(MessageDigest.getInstance("SHA-1")
