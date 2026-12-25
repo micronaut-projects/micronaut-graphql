@@ -1,0 +1,11 @@
+type Query {
+    echo(person: PersonInput!): Person!
+}
+
+type Person {
+    firstName: String!
+}
+
+input PersonInput {
+    firstName: String!
+}

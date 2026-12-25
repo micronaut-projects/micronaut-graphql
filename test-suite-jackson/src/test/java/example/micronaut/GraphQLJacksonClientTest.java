@@ -4,6 +4,7 @@ import example.micronaut.EchoClient.Book;
 import example.micronaut.EchoClient.BookPatch;
 import example.micronaut.EchoClient.Chapter;
 import example.micronaut.EchoClient.ChapterPatch;
+import example.micronaut.PersonClient.Person;
 import io.micronaut.graphql.InputValue;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import org.junit.jupiter.api.Test;
@@ -46,5 +47,10 @@ class GraphQLJacksonClientTest {
     @Test
     void aResultIsReadIntoRecords(EchoClient client) {
         assertEquals(new Book("Matter", List.of(new Chapter("Factory", 12))), client.book());
+    }
+
+    @Test
+    void theNamingStrategyOfMicronautSerializationDoesNotApply(PersonClient client) {
+        assertEquals(new Person("Ann"), client.echo(new Person("Ann")));
     }
 }
