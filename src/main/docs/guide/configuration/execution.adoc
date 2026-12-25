@@ -53,7 +53,7 @@ An exception thrown by a data fetcher is not reported to the client as it is, si
 
 . each api:graphql.GraphQLExceptionHandler[] bean and `@GraphQLError` method of a type that the exception is an instance of is asked, the most specific type first, and the first errors one returns are reported;
 . otherwise each api:graphql.GraphQLExceptionResolver[] bean is asked, in order, and the first error one returns is reported;
-. otherwise an exception that implements `GraphQLError` is reported with its own message and classification;
+. otherwise an exception that implements `GraphQLError` is reported with its own message and classification. One without a message is logged, and reported with the default message and an `errorId` extension too, as below;
 . otherwise an exception whose type is listed in `graphql.execution.errors.show-messages-for`, and not in `hide-messages-for`, is reported with its message;
 . otherwise the error is logged and reported with the default message, classified `INTERNAL_ERROR`, and with an `errorId` extension that holds the id the exception was logged with.
 
