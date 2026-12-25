@@ -31,7 +31,7 @@ Exceptions thrown by data fetchers are hidden from clients by default to prevent
 
 . api:graphql.GraphQLExceptionHandler[] beans and `@GraphQLError` methods for a type the exception is an instance of are consulted, the most specific type first; the first errors returned are used.
 . Otherwise registered api:graphql.GraphQLExceptionResolver[] beans are consulted in order; the first non-null error returned is used.
-. Exceptions implementing `graphql.GraphQLError` retain their own message and classification.
+. Exceptions implementing `graphql.GraphQLError` retain their own message and classification. One without a message is logged, and reported with the default message and an `errorId` extension too, as the last ones are.
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
 . All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`), classification `INTERNAL_ERROR`, and an `errorId` extension holding the id the exception was logged with.
 
