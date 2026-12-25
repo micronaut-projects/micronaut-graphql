@@ -427,6 +427,29 @@ class GraphQLStubServerSpec extends Specification {
         "GET"  | "query=query%20Book%20%7B%20book%20%7D&variables=null"
     }
 
+    void "a GET request runs a query only: #kind"() {
+        given:
+        stub.on("Add").thenData('{"add":1}')
+
+        when:
+        def byGet = send(get("query=${kind}%20Add%20%7B%20add%20%7D"))
+
+        then:
+        byGet.statusCode() == 405
+        byGet.body().contains("GET")
+
+        where:
+        kind << ["mutation", "subscription"]
+    }
+
+    void "a mutation is answered over POST"() {
+        given:
+        stub.on("Add").thenData('{"add":1}')
+
+        expect:
+        send(post('{"query":"mutation Add { add }"}')).body() == '{"data":{"add":1}}'
+    }
+
     private HttpRequest post(String body) {
         HttpRequest.newBuilder(stub.uri())
             .header("Content-Type", "application/json")

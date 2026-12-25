@@ -66,7 +66,7 @@ import java.util.concurrent.Executors;
  * the identifier or hash of a persisted one.</p>
  *
  * <p>The stub serves every path, takes {@code POST} requests of {@code application/json} and
- * {@code GET} requests, and answers queries and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
+ * {@code GET} requests, which run a query only and otherwise get status {@code 405}. It answers queries and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request that sends only
  * the hash of a persisted query with {@code PersistedQueryNotFound} each time, so that the client sends the
  * document. It does not validate documents, variables or data against a schema.</p>
  *
@@ -278,6 +278,12 @@ public final class GraphQLStubServer implements AutoCloseable {
         // a name that the request gives must be that of an operation of its document
         if (received.query() != null && name != null && request.operation() == null) {
             refuse(exchange, 422, "The document has no operation " + name);
+            return;
+        }
+        // a GET must be safe, so it runs a query only
+        if ("GET".equals(received.method()) && request.operation() != null
+            && request.operation().getOperation() != OperationDefinition.Operation.QUERY) {
+            refuse(exchange, 405, "The GraphQL stub server runs only a query over GET: send this operation by POST");
             return;
         }
         if (request.subscription()) {
