@@ -335,6 +335,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         "a final class with its own @JsonTypeInfo, which Micronaut Serialization reads without it" | "Named" | INFO + '@Serdeable record Named(String id) {}' | "{ node { id } }"
         "a property with @JsonTypeInfo of a final class" | "Shelf" | '@Serdeable record Named(String id) {} @Serdeable record Shelf(' + INFO + '@Nullable Named item) {}' | "{ shelf { item { id } } }"
         "a property of a concrete subtype" | "Shelf" | SEALED + '@Serdeable record Shelf(@Nullable SB item) {}' | "{ shelf { item { id } } }"
+        "a type name beside the property" | "Shelf" | NAMED.replace(INFO, "") + '@Serdeable record Shelf(' + INFO.replace('property', 'include = JsonTypeInfo.As.EXTERNAL_PROPERTY, property') + '@Nullable Named item) {}' | "{ shelf { item { id } } }"
         "a wrapper object" | "Named" | SEALED.replace('property = "__typename"', 'property = "__typename", include = JsonTypeInfo.As.WRAPPER_OBJECT') | "{ node { id } }"
     }
 

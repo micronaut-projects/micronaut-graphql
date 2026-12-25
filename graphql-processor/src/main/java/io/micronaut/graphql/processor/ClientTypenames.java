@@ -127,7 +127,9 @@ final class ClientTypenames {
         String include = typeInfo == null ? "" : typeInfo.stringValue(TYPE_INFO, "include").orElse("");
         boolean byTypename = !plain && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
             // the name is the key of the wrapping object
-            && !include.equals("WRAPPER_OBJECT");
+            && !include.equals("WRAPPER_OBJECT")
+            // the name is beside the property, where __typename is that of the object that has the property
+            && !(include.equals("EXTERNAL_PROPERTY") && typeInfo == property);
         // the subtypes of a type may hold the type again
         if (!read.add(new Read(JavaTypes.describe(javaType), byTypename, type.getName(), selections))) {
             return;
