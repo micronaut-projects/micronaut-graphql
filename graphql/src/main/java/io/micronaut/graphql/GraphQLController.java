@@ -1261,6 +1261,7 @@ public class GraphQLController {
      * @param json    the JSON
      * @param hasNext whether another part follows
      */
+    @SuppressWarnings("java:S6218") // parts are written, and never compared
     private record EncodedPart(byte[] json, boolean hasNext) {
     }
 }

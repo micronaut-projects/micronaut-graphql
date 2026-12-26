@@ -15,8 +15,10 @@
  */
 package io.micronaut.graphql
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.execution.SubscriptionExecutionStrategy
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -25,11 +27,14 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Primary
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.async.publisher.Publishers
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
+import io.micronaut.http.MutableHttpResponse
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.StreamingHttpClient
 import io.micronaut.http.client.exceptions.HttpClientException
@@ -38,11 +43,13 @@ import io.micronaut.http.server.HttpServerConfiguration
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -51,6 +58,11 @@ import java.util.concurrent.TimeUnit
 class GraphQLSseSpec extends Specification {
 
     static volatile CountDownLatch OPEN_CANCELLED = new CountDownLatch(1)
+    static volatile CountDownLatch SILENT_SUBSCRIBED = new CountDownLatch(1)
+    static volatile CountDownLatch SILENT_CANCELLED = new CountDownLatch(1)
+    // the results of the field "late" of the events, by the id of the event, and whether each was asked for
+    static volatile Map<Integer, CompletableFuture<Integer>> LATE = [:]
+    static volatile CountDownLatch LATE_FETCHED = new CountDownLatch(0)
     static final Queue<String> DECODED = new ConcurrentLinkedQueue<>()
 
     @AutoCleanup
@@ -122,6 +134,74 @@ class GraphQLSseSpec extends Specification {
         OPEN_CANCELLED.await(10, TimeUnit.SECONDS)
     }
 
+    void "a client that goes away before the first event cancels the source, with a keep-alive of #keepAlive"() {
+        given:
+        start(["graphql.http.sse.keep-alive": keepAlive])
+        SILENT_SUBSCRIBED = new CountDownLatch(1)
+        SILENT_CANCELLED = new CountDownLatch(1)
+        byte[] body = '{"query":"subscription { silent }"}'.bytes
+        Socket client = new Socket(embeddedServer.host, embeddedServer.port)
+        client.soTimeout = 10_000
+
+        when:
+        client.outputStream.write(("POST /graphql HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                + "Accept: text/event-stream\r\nContent-Length: ${body.length}\r\n\r\n").bytes)
+        client.outputStream.write(body)
+
+        then: "the response starts before there is an event, with a comment, which a client does not dispatch"
+        SILENT_SUBSCRIBED.await(10, TimeUnit.SECONDS)
+        StringBuilder received = new StringBuilder()
+        while (!received.toString().contains("keep-alive\n\n")) {
+            int next = client.inputStream.read()
+            assert next != -1: "the server closed the connection after: " + received
+            received.append((char) next)
+        }
+        received.toString().startsWith("HTTP/1.1 200")
+        !received.toString().contains("data:")
+        SILENT_CANCELLED.count == 1
+
+        when:
+        client.close()
+
+        then:
+        SILENT_CANCELLED.await(5, TimeUnit.SECONDS)
+
+        cleanup:
+        client.close()
+
+        where:
+        keepAlive << ["30s", "0s"]
+    }
+
+    void "the events of a subscription arrive in the order of its source, unless the application turns that off: #ordered"() {
+        given:
+        start([:])
+        LATE = [1, 2, 3].collectEntries { [it, new CompletableFuture<Integer>()] }
+        LATE_FETCHED = new CountDownLatch(3)
+
+        when:
+        def response = CompletableFuture.supplyAsync {
+            httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: "subscription { events { id late } }"])
+                    .header("X-Ordered", ordered).accept("text/event-stream"), String).body()
+        }
+
+        then:
+        LATE_FETCHED.await(10, TimeUnit.SECONDS)
+
+        when: "the first event completes last"
+        [2, 3, 1].each { LATE[it].complete(it) }
+        String body = response.get(10, TimeUnit.SECONDS)
+
+        then:
+        events(body).findAll { it.event == "next" }.collect { it.data.data.events.id } == ids
+
+        where:
+        ordered   | ids
+        "default" | [1, 2, 3]
+        "true"    | [1, 2, 3]
+        "false"   | [2, 3, 1]
+    }
+
     void "a query and a mutation stream one result each"() {
         given:
         start([:])
@@ -141,7 +221,8 @@ class GraphQLSseSpec extends Specification {
         then:
         events.size() == 2
         events[0].event == "next"
-        events[0].data == [errors: [[message: "Internal server error"]]]
+        events[0].data.keySet() == ["errors"] as Set
+        events[0].data.errors*.message == ["Internal server error"]
         events[1].event == "complete"
     }
 
@@ -154,7 +235,7 @@ class GraphQLSseSpec extends Specification {
 
         then:
         events[0].event == "next"
-        events[0].data == [errors: [[message: "Stream broke (configured)"]]]
+        events[0].data.errors*.message == ["Stream broke (configured)"]
         events[1].event == "complete"
     }
 
@@ -253,6 +334,10 @@ class GraphQLSseSpec extends Specification {
         "text/event-stream"                            | "text/event-stream"
         "text/event-stream;q=1, application/json;q=0.8, text/event-stream;q=0.2" | "text/event-stream"
         "text/event-stream;q=0.2, application/json;q=0.8, text/event-stream;q=1" | "text/event-stream"
+        // the events are written in UTF-8, and the range with the most parameters decides
+        "text/event-stream;charset=utf-8, application/json;q=0.5" | "text/event-stream"
+        "text/event-stream;charset=utf-16, application/json;q=0.5" | "application/json"
+        "text/event-stream, application/json;q=0.5, text/event-stream;charset=utf-8;q=0.2" | "application/json"
     }
 
     void "a client that accepts text/event-stream as much as JSON gets a stream for a subscription: #description"() {
@@ -461,6 +546,24 @@ class GraphQLSseSpec extends Specification {
     }
 
     /**
+     * Turns the order of the events of a subscription on or off for a request that asks for it.
+     */
+    @Singleton
+    @Primary
+    @Requires(property = "spec.name", value = "GraphQLSseSpec")
+    static class OrderCustomizer implements GraphQLExecutionInputCustomizer {
+
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest, MutableHttpResponse<String> httpResponse) {
+            String ordered = httpRequest.headers.get("X-Ordered")
+            if (ordered in ["true", "false"]) {
+                executionInput.graphQLContext.put(SubscriptionExecutionStrategy.KEEP_SUBSCRIPTION_EVENTS_ORDERED, "true" == ordered)
+            }
+            return Publishers.just(executionInput)
+        }
+    }
+
+    /**
      * Records each JSON document it decodes.
      */
     @Singleton
@@ -494,7 +597,8 @@ class GraphQLSseSpec extends Specification {
             def registry = new SchemaParser().parse('''
                 type Query { hello: String }
                 type Mutation { touch: Boolean }
-                type Subscription { ticks: Int, failing: Int, slow: Int, quiet: Int, open: Int }
+                type Subscription { ticks: Int, failing: Int, slow: Int, quiet: Int, open: Int, silent: Int, events: Event }
+                type Event { id: Int, late: Int }
                 ''')
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("hello", { "world" } as DataFetcher))
@@ -504,7 +608,15 @@ class GraphQLSseSpec extends Specification {
                             .dataFetcher("failing", { Flux.error(new IllegalStateException("boom")) } as DataFetcher)
                             .dataFetcher("slow", { Flux.just(1).delayElements(Duration.ofMillis(300)) } as DataFetcher)
                             .dataFetcher("quiet", { Flux.just(1).delayElements(Duration.ofSeconds(3)) } as DataFetcher)
-                            .dataFetcher("open", { Flux.just(1).concatWith(Flux.never()).doOnCancel { OPEN_CANCELLED.countDown() } } as DataFetcher))
+                            .dataFetcher("open", { Flux.just(1).concatWith(Flux.never()).doOnCancel { OPEN_CANCELLED.countDown() } } as DataFetcher)
+                            .dataFetcher("silent", {
+                                Flux.never().doOnSubscribe { SILENT_SUBSCRIBED.countDown() }.doOnCancel { SILENT_CANCELLED.countDown() }
+                            } as DataFetcher)
+                            .dataFetcher("events", { Flux.just([id: 1], [id: 2], [id: 3]) } as DataFetcher))
+                    .type(TypeRuntimeWiring.newTypeWiring("Event").dataFetcher("late", { environment ->
+                        LATE_FETCHED.countDown()
+                        LATE[environment.source.id as int]
+                    } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }

@@ -111,7 +111,7 @@ public final class InFlightFetches {
         executionInput.cancel();
         InFlightFetches fetches = executionInput.getGraphQLContext().get(KEY);
         if (fetches != null) {
-            OperationPropagatedContext.of(executionInput.getGraphQLContext()).propagate(() -> fetches.cancel());
+            ContextCleanup.run(OperationPropagatedContext.of(executionInput.getGraphQLContext()), fetches::cancel);
         }
     }
 

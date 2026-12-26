@@ -52,6 +52,7 @@ import reactor.core.scheduler.Scheduler
 import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
@@ -333,6 +334,9 @@ class IncrementalDeliverySpec extends Specification {
         "application/json, text/event-stream;q=0.5, multipart/mixed" | "multipart/mixed"
         "text/event-stream, application/json, multipart/mixed"       | "multipart/mixed"
         "multipart/mixed, text/event-stream;q=0.5"                    | "multipart/mixed"
+        // server-sent events are written in UTF-8
+        "text/event-stream;charset=utf-16, multipart/mixed;q=0.5"     | "multipart/mixed"
+        "text/event-stream;charset=utf-8, multipart/mixed;q=0.5"      | "text/event-stream"
         "multipart/mixed, multipart/mixed;deferSpec=20220824;boundary=other;q=0" | "multipart/mixed"
         "multipart/mixed;q=0, multipart/mixed;boundary=\"-\";deferSpec=20220824" | "multipart/mixed"
     }
@@ -762,6 +766,36 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "the deadline ends the payloads while the error of a deferred fragment is still being resolved"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms", "spec.incremental-slow-resolver": "true"])
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        String document = '{ book(id: "1") { title ... @defer(label: "later") { failing } } }'
+        CompletableFuture<List<DelayedIncrementalPartialResult>> received = new CompletableFuture<>()
+
+        when: "a thread subscribes that the resolver may block"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        Thread.start {
+            Flux.from(result.incrementalItemPublisher).collectList().subscribe({ received.complete(it) }, { received.completeExceptionally(it) })
+        }
+        List<Map> payloads = received.get(5, TimeUnit.SECONDS)*.toSpecification()
+
+        then: "the caller gets the timeout, and not the error, before the resolver returns"
+        state.resolving.count == 0
+        state.release.count == 1
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental.size() == 1
+        payloads[0].incremental[0].label == "later"
+        payloads[0].incremental[0].errors*.message == ["The operation did not complete within PT0.3S"]
+        state.inputs[0].isCancelled()
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
     void "a timeout reports the unlabeled fragment that was not delivered, though another of the same object was"() {
         given:
         start(true, ["graphql.execution.timeout": "200ms"])
@@ -821,6 +855,125 @@ class IncrementalDeliverySpec extends Specification {
         cleanup:
         Schedulers.resetFactory()
         state?.release?.countDown()
+    }
+
+    void "no timeout follows the last payload, though its subscriber takes longer than the deadline for it"() {
+        given:
+        start(true, ["graphql.execution.timeout": "1s", "spec.incremental-metrics": "true"])
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        // a timer that starts once the deadline has passed fires at once, before the payloads can complete
+        Schedulers.setFactory(new Schedulers.Factory() {
+            @Override
+            Scheduler newParallel(int parallelism, ThreadFactory threadFactory) {
+                new DueTimers()
+            }
+        })
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher)
+                .doOnNext { Thread.sleep(1200) }
+                .collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then:
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental[0].data == [slow: "slow 1", author: [name: "Author a1"]]
+
+        and: "the operation has succeeded, and was not cancelled"
+        !state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "SUCCESS").timer().count() == 1
+
+        cleanup:
+        Schedulers.resetFactory()
+    }
+
+    void "closing the executor while the last payload is delivered adds no other: timeout #timeout"() {
+        given:
+        start(true, ["spec.incremental-metrics": "true"] + (timeout ? ["graphql.execution.timeout": timeout] : [:]))
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher)
+                .doOnNext { executor.close() }
+                .collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then:
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental[0].data == [slow: "slow 1", author: [name: "Author a1"]]
+
+        and:
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "SUCCESS").timer().count() == 1
+
+        where:
+        timeout << [null, "30s"]
+    }
+
+    void "closing the executor ends the request of an operation whose subscriber is not done with the last payload: #outcome, timeout #timeout"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true", "spec.incremental-metrics": "true"] + (timeout ? ["graphql.execution.timeout": timeout] : [:]))
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        CountDownLatch delivering = new CountDownLatch(1)
+        CountDownLatch done = new CountDownLatch(1)
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        CompletableFuture<List> payloads = CompletableFuture.supplyAsync {
+            Flux.from(result.incrementalItemPublisher)
+                    .doOnNext {
+                        delivering.countDown()
+                        done.await(10, TimeUnit.SECONDS)
+                    }
+                    .collectList().block(Duration.ofSeconds(15))
+        }
+
+        then:
+        delivering.await(5, TimeUnit.SECONDS)
+        meters.find(GraphQLMetrics.REQUEST).timers().isEmpty()
+
+        when:
+        executor.close()
+
+        then: "the request has ended as the last payload says, while the subscriber still has it"
+        new PollingConditions(timeout: 5).eventually {
+            assert meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, outcome).timer()?.count() == 1
+            assert spans.finishedSpanItems.find { it.name == "query" }?.attributes
+                    ?.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == outcome
+        }
+        !payloads.done
+        state.registries[0].closed
+
+        when:
+        done.countDown()
+
+        then: "the subscriber gets no other payload, and the request has ended once"
+        payloads.get(5, TimeUnit.SECONDS)*.hasNext() == [false]
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        executor.inFlight.isEmpty()
+
+        cleanup:
+        done.countDown()
+
+        where:
+        document                                             | timeout | outcome
+        DEFERRED                                             | null    | "SUCCESS"
+        DEFERRED                                             | "30s"   | "SUCCESS"
+        '{ book(id: "1") { title ... @defer { failing } } }' | null    | "INTERNAL_ERROR"
     }
 
     void "the timeout is one deadline for the operation, though each payload arrives within it of the one before"() {
@@ -1623,6 +1776,20 @@ class IncrementalDeliverySpec extends Specification {
             Thread.sleep(20)
         }
         return condition()
+    }
+
+    /**
+     * A scheduler that runs a task without a delay at once, on the thread that schedules it, and
+     * whose delayed tasks never run.
+     */
+    static class DueTimers extends FrozenTimers {
+        @Override
+        Disposable schedule(Runnable task, long delay, TimeUnit unit) {
+            if (delay <= 0) {
+                task.run()
+            }
+            Disposables.single()
+        }
     }
 
     /**

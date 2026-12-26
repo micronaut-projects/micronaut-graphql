@@ -15,6 +15,7 @@
  */
 package example.binding;
 
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
@@ -116,6 +117,11 @@ public class LibraryApi {
     }
 
     @Mutation
+    public String changeSection(InputValue<@Valid SectionInput> section) {
+        return section.isOmitted() ? "omitted" : section.get() == null ? "null" : "changed";
+    }
+
+    @Mutation
     public Book updateBook(String id, BookPatch patch) {
         Book book = book(id);
         if (book == null) {
@@ -131,7 +137,8 @@ public class LibraryApi {
 
     @Subscription
     public Publisher<Book> bookAdded() {
-        return library.added.asFlux();
+        // the sink drops an event that the subscriber has not asked for yet
+        return library.added.asFlux().onBackpressureBuffer();
     }
 
     @Subscription

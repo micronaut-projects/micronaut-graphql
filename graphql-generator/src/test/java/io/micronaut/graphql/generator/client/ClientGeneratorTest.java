@@ -604,6 +604,75 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void fieldMappingOfAnObjectAppliesToFragmentsOnItsInterfaces() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { item: Item, priced: Priced }
+            interface Priced { price: Money, tax: Money }
+            type Item implements Priced { price: Money, tax: Money }
+            scalar Money
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query FragmentFirst { item { ...Prices price } }
+            query FieldFirst { item { price ...Prices } }
+            query FragmentOnly { item { ...Prices } }
+            query Interface { priced { price ... on Item { tax } } }
+            fragment Prices on Priced { price tax }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Item.price", "java.math.BigDecimal", "Item.tax", "java.lang.Long",
+            "Priced.price", "java.lang.String", "Priced.tax", "java.lang.String")));
+
+        Path pkg = dir.resolve("out/example/client");
+        for (String operation : List.of("FragmentFirst", "FieldFirst", "FragmentOnly")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+            assertTrue(source.contains("@Nullable Long tax"), source);
+        }
+        String source = Fixtures.read(pkg.resolve("InterfaceQuery.java"));
+        assertTrue(source.contains("@Nullable String price"), source);
+        assertTrue(source.contains("@Nullable Long tax"), source);
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", " ")));
+        for (String operation : List.of("FragmentFirst", "FieldFirst", "FragmentOnly")) {
+            source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
+    }
+
+    @Test
+    void fieldMappingDoesNotDependOnTheOrderOfTheSelections() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { item: Item, priced: Priced }
+            interface Priced { price: Money }
+            interface Costed { price: Money }
+            type Item implements Priced & Costed { price: Money }
+            scalar Money
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query PricedFirst { item { ... on Priced { price } ... on Costed { price } price } }
+            query CostedFirst { item { price ... on Costed { price } ... on Priced { price } } }
+            query InterfaceFirst { priced { price ... on Item { price } } }
+            query ObjectFirst { priced { ... on Item { price } price } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
+
+        Path pkg = dir.resolve("out/example/client");
+        // of two interfaces, the first by its name
+        for (String operation : List.of("PricedFirst", "CostedFirst")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable Long price"), source);
+        }
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", "java.lang.Long")));
+        // the type of the field that the record is for, which other objects may be of too
+        for (String operation : List.of("InterfaceFirst", "ObjectFirst")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
+    }
+
+    @Test
     void packageNamesMustBeValidJavaPackageNames() {
         for (String packageName : List.of("example.class", "example.true", "null.client", "example._", "example.1st", "example..client")) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new ClientGeneratorConfig(List.of(),
@@ -1071,19 +1140,37 @@ class ClientGeneratorTest {
     }
 
     @Test
-    void dollarSignsInSchemaDescriptionsDoNotBreakJavaPoet() {
+    void dollarSignsInSchemaDescriptionsAreKept() {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
               "Price in $USD, formatted as $1,000.00"
-              price: String!
+              price(limit: Limit, currency: Currency): String!
+            }
+            "At most $5"
+            input Limit {
+              "The $ amount"
+              amount: Int
+            }
+            "Shown as $L"
+            enum Currency {
+              "The $$ sign"
+              USD
             }
             """);
-        Fixtures.write(dir, "ops/ops.graphql", "query Price { price }");
+        Fixtures.write(dir, "ops/ops.graphql",
+            "query Price($limit: Limit, $currency: Currency) { price(limit: $limit, currency: $currency) }");
 
         ClientGenerator.generate(config(false, Map.of()));
 
-        String source = Fixtures.read(dir.resolve("out/example/client/PriceQuery.java"));
-        assertTrue(source.contains("$USD"), source);
+        Path pkg = dir.resolve("out/example/client");
+        String query = Fixtures.read(pkg.resolve("PriceQuery.java"));
+        assertTrue(query.contains("@param price Price in $USD, formatted as $1,000.00\n"), query);
+        String limit = Fixtures.read(pkg.resolve("Limit.java"));
+        assertTrue(limit.contains(" * At most $5\n"), limit);
+        assertTrue(limit.contains("@param amount The $ amount\n"), limit);
+        String currency = Fixtures.read(pkg.resolve("Currency.java"));
+        assertTrue(currency.contains(" * Shown as $L\n"), currency);
+        assertTrue(currency.contains(" * The $$ sign\n"), currency);
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
     }
 

@@ -221,7 +221,7 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
         description(registry, "Patrol", "start") == null
         type(registry, "Patrol", "start") == "DateTime"
         and: "the DateTime scalar serializes the Instant, not the pattern"
-        query('{ name patrol { start } }', api) == [name: "name", patrol: [start: "2020-01-12T10:00Z"]]
+        query('{ name patrol { start } }', api) == [name: "name", patrol: [start: "2020-01-12T10:00:00Z"]]
 
         and: "the compiler warns of the formats that are not applied"
         warnings.findAll { it.contains("is not applied in GraphQL") }.size() == 2

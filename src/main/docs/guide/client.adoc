@@ -59,12 +59,16 @@ Without a schema, the processor still:
 With a schema, the processor additionally verifies that:
 
 * every property on your `@Serdeable` (or `@SerdeImport`) return DTO is selected by the operation;
+* the classes that Micronaut Serialization writes and reads have one of those annotations, and a class for a `@oneOf` input leaves out the properties without a value. Neither is checked if Jackson Databind (`micronaut-jackson-databind`) is on the compile class path, as it may write and read them instead: it needs no annotation, and leaves out empty values by default;
 * input DTO properties exist on the schema input type and all required fields are provided;
+* the properties of both are found by their JSON names: the name that `@JsonProperty` gives, or else the one that the naming strategy of the class makes, as in `@Serdeable(naming = SnakeCaseStrategy.class)`. With a naming strategy of your own, or one for only one of `@Serdeable.Serializable` and `@Serdeable.Deserializable`, the names may not be known: the build then warns, and does not check them. It does the same for a class with a strategy if Jackson Databind is on the compile class path, as that does not use the strategy of `@Serdeable`. It does not see a strategy that only the configuration sets, with `micronaut.serde.property-naming-strategy`, or a Jackson Databind that is on the runtime class path only;
 * scalar, list, enum, and nullability types match Java parameter and return types;
 * the Java types of results hold every value of their scalar: an `Int` read into a `short`, a `Float` into an `int` or `long`, or an `ID` (which a service writes as a string) into an `int` or `Integer` fails the build, and a type that holds only some of its values, such as a `float` for a `Float`, a `long` for an `ID`, or a number for a `String`, is reported as a warning;
 * a custom scalar maps to any Java type, a collection included, as only the service knows its JSON: the build does not find a type that does not fit it;
 * a `byte[]` maps to a custom scalar, such as a `Base64`, and in a variable or an input object to nothing else: the client sends it as Base64 text, even when `micronaut.serde.write-binary-as-array`, which is on by default, has the application write bytes as an array of numbers. For a scalar with another text, such as hexadecimal digits, use a `String`, or a class with a `@JsonValue`;
 * fields under `@skip` or `@include` map to nullable types unless guaranteed by all branches, and so do fields under `@defer` in what a method returns <<clientDefer, before they have arrived>>.
+
+A decimal number in a response is read as a double, also into a `BigDecimal`, which then holds no more than its 17 or so digits, and `10.0` for `10.00`. For an exact `BigDecimal`, let the service send the number as a string.
 
 The client does not support uploads, as it sends its requests as JSON: with or without a schema, a parameter bound to a variable of the type `Upload` fails the build, and with one, so does a property for an `Upload` field of an input object. Send files in a <<multipart, multipart request>> with an HTTP client.
 
@@ -195,12 +199,21 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="subscription"]
 
+In Kotlin, a query or a subscription may also return a `Flow`:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="flow", language="kotlin"]
+
+A `Flow` needs the Kotlin runtime of Micronaut, which converts a `Publisher` to it. Without this dependency, the build passes and the call fails:
+
+dependency:micronaut-kotlin-runtime[groupId="io.micronaut.kotlin"]
+
 By default, subscriptions run over WebSockets using the `graphql-transport-ws` protocol at `webSocketPath` (`/graphql-ws` by default):
 
 * **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. A subscription whose `subscribe` message cannot be written, such as one with a variable that the `JsonMapper` cannot serialize, fails alone; the others on its connection go on. When no active operations remain, the idle connection closes cleanly.
 * **Authentication**: Register a api:graphql.client.GraphQLWsConnectionParams[] bean to supply the `connection_init` payload. It is called for each subscription, in its context, and the payload it gives decides the connection that the subscription may share.
+* **Connection timeout**: A service has `graphql.client.connection-ack-timeout`, 10 seconds by default, to open a connection and acknowledge it. After that, a connection that never opened is tried again while reconnect attempts are left, as one that is refused, and one that opened but was not acknowledged fails its subscriptions.
 * **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects. The delay doubles with each attempt, up to 30 seconds (or the configured delay if it is longer), and each attempt waits for a random time between half of its delay and all of it. The attempts are counted until a connection carries a message after its acknowledgement, such as an event, a `ping` of the service, or the `pong` that answers a keep-alive `ping`: a service that accepts each connection only to close it again spends them, and the subscriptions fail. For subscriptions that are often quiet, of a service that sends no pings, enable the keep-alive, so that disconnects that are hours apart do not add up. Each reconnection resolves the headers (of `@Header` and the api:graphql.client.GraphQLClientHeaderProvider[] beans) and the `connection_init` payload again, so a refreshed token is sent rather than the one the connection was first opened with; subscriptions that resolve different headers or payloads then reconnect on connections of their own.
-* **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets. A stream that ends without a `complete` event, such as one that a proxy cut off, fails the subscription. Cancelling a subscription closes its connection at once.
+* **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets. A stream that ends without a `complete` event, such as one that a proxy cut off, fails the subscription; the event may come without a `data` line, as some servers send it. Cancelling a subscription closes its connection at once.
 
 === Quiet subscriptions
 

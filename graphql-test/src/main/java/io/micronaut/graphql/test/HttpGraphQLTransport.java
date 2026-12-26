@@ -235,7 +235,8 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     /**
      * Reads the JSON response of a request that the server did not execute: its errors are the
-     * only result, as long as it is a GraphQL response.
+     * only result, as long as it is a GraphQL response. One whose results may be incremental may
+     * have a whole result instead.
      */
     private Mono<Map<String, Object>> errors(ByteBodyHttpResponse<?> response, boolean incremental) {
         return Mono.fromCompletionStage(response.byteBody()::buffer)
@@ -249,16 +250,25 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static void emit(HttpResponse<?> response, @Nullable Map<String, Object> body, boolean failed, boolean incremental,
                              SynchronousSink<Map<String, Object>> sink) {
-        if (incremental && body != null && isIncremental(body)) {
-            sink.next(body);
-            return;
-        }
-        IllegalStateException problem = problem(response, body, failed, null);
+        IllegalStateException problem = incremental ? incrementalProblem(response, body, !failed) : problem(response, body, failed, null);
         if (problem != null) {
             sink.error(problem);
         } else if (body != null) {
             sink.next(body);
         }
+    }
+
+    /**
+     * As {@link #problem} for a request whose results may be incremental, which only the events of a
+     * stream are. A server may also answer with a whole result, if the operation defers nothing.
+     *
+     * @param stream whether the body is an event of a stream
+     */
+    private static @Nullable IllegalStateException incrementalProblem(HttpResponse<?> response, @Nullable Map<String, Object> body,
+                                                                      boolean stream) {
+        boolean graphQL = body != null
+            && (stream && isIncremental(body) || (response.code() >= 400 ? isGraphQLResponse(body) : isResult(body)));
+        return graphQL ? null : notGraphQL(response, null);
     }
 
     /**
@@ -326,7 +336,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         return data == null || data instanceof Map<?, ?>;
     }
 
-    private Map<String, Object> read(String json) {
+    private @Nullable Map<String, Object> read(String json) {
         try {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException e) {
@@ -334,7 +344,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         }
     }
 
-    private Map<String, Object> readOrNull(byte[] json) {
+    private @Nullable Map<String, Object> readOrNull(byte[] json) {
         try {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException | RuntimeException e) {

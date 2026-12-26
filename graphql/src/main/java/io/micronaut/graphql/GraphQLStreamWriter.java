@@ -90,14 +90,7 @@ final class GraphQLStreamWriter {
     }
 
     private static BigDecimal eventStreamQuality(Collection<MediaType> accept) {
-        BigDecimal eventStream = BigDecimal.ZERO;
-        for (MediaType range : accept) {
-            if (range.getName().equalsIgnoreCase(MediaType.TEXT_EVENT_STREAM)) {
-                // the best of the ranges that name it, as for the JSON media types
-                eventStream = eventStream.max(GraphQLMediaTypeNegotiator.parseQuality(range));
-            }
-        }
-        return eventStream;
+        return GraphQLMediaTypeNegotiator.namedQuality(accept, MediaType.TEXT_EVENT_STREAM_TYPE);
     }
 
     private static Collection<MediaType> accept(HttpRequest<?> httpRequest) {
@@ -122,12 +115,18 @@ final class GraphQLStreamWriter {
                 // the empty data field of a complete event is written as "data:", without which a
                 // client would not dispatch the event
                 .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
+        if (result.getData() instanceof Publisher) {
+            // the server writes the status and the headers with the first element, and notices only
+            // then that the client went away, so a source that is still quiet would not be cancelled
+            events = events.startWith(keepAliveComment());
+        }
         if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
             return events;
         }
+        Flux<Event<String>> stream = events;
         return Flux.defer(() -> {
             Sinks.Empty<Void> done = Sinks.empty();
-            return events
+            return stream
                     .doFinally(signal -> done.tryEmitEmpty())
                     .mergeWith(Flux.interval(keepAlive, keepAlive)
                             // a client that reads slowly misses heartbeats rather than results

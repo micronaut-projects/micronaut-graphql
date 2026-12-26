@@ -207,7 +207,11 @@ final class DefaultValueConverter {
         if ("java.lang.String".equals(name) || "char".equals(name) || "java.lang.Character".equals(name)) {
             return raw;
         }
-        if (isNumberScalar(type) || isBooleanScalar(type) || BINDABLE_STRING_SCALARS.contains(name)) {
+        if (isNumberScalar(type)) {
+            // without the fraction or the exponent of an integer, which no converter reads
+            return literal;
+        }
+        if (isBooleanScalar(type) || BINDABLE_STRING_SCALARS.contains(name)) {
             return raw.strip();
         }
         if (type instanceof EnumElement enumElement

@@ -16,6 +16,10 @@
 *.q      text eol=lf
 
 *.sh     text eol=lf
+
+# compared byte for byte with the generated sources
+graphql-generator/src/test/resources/golden/** text eol=lf
+
 gradlew  text eol=lf
 
 *.bat    text eol=crlf

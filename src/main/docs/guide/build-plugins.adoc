@@ -87,7 +87,7 @@ graphql {
 
 === Code-first schemas
 
-In a <<code-first, code-first>> project the schema is not a source file: the annotation processor generates it while the project compiles, at `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` in the class output, where `<module>` is the value of the `micronaut.graphql.module` annotation processor option, or else a hash of the names of the `@GraphQLApi` classes. Call `codeFirst()` to read the generated schema instead of `src/main/resources/graphql`:
+In a <<code-first, code-first>> project the schema is not a source file: the annotation processor generates it while the project compiles, at `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` in the class output, where `<module>` is the value of the `micronaut.graphql.module` annotation processor option, with a digest if it has other characters than ASCII letters and digits, such as `books_api_48f15ec5` for `books-api`, or else a hash of the names of the `@GraphQLApi` classes. Call `codeFirst()` to read the generated schema instead of `src/main/resources/graphql`:
 
 [source,groovy]
 .build.gradle
@@ -106,7 +106,7 @@ graphql {
 
 The KSP and kapt tasks are only run when the project has them: KSP does not create `kspKotlin` when the processors are only in other configurations, such as `kspTest`.
 
-By default `codeFirst()` reads the schema of any module (the pattern `META-INF/micronaut/graphql/generated/*/schema.graphqls`). When `compileJava` passes `-Amicronaut.graphql.module=<id>`, the plugin reads that module id and only its schema; set `moduleId` when the option is given another way (such as through `kapt { arguments { ... } }` or `ksp { arg(...) }`), and `generatedSchemaPath` to use another pattern:
+By default `codeFirst()` reads the schema of any module (the pattern `META-INF/micronaut/graphql/generated/*/schema.graphqls`). When `compileJava` passes `-Amicronaut.graphql.module=<id>`, the plugin reads that module id and only its schema, in the directory that the processor names after it; set `moduleId`, to the value of the option, when the option is given another way (such as through `kapt { arguments { ... } }` or `ksp { arg(...) }`), and `generatedSchemaPath` to use another pattern:
 
 [source,groovy]
 .build.gradle
@@ -212,7 +212,7 @@ As with Gradle, the records that `generate-client` writes use the JSpecify annot
 
 |`validate`
 |`process-classes`
-|Validates the schema, and the client operations against `clientSchemaFiles` or else the schema, after the compilation so that it can read a code-first schema. Skipped when there is no schema file and no `clientSchemaFiles`.
+|Validates the schema, and the client operations against `clientSchemaFiles` or else the schema, after the compilation so that it can read a code-first schema. Skipped when there is no schema file and no `clientSchemaFiles`, with a warning if `codeFirst` is `true`.
 
 |`diff`
 |`verify`
@@ -254,7 +254,7 @@ The parameters mirror the Gradle extension, with Maven paths:
 |`validate`, `diff`, `update-baseline`
 
 |`generatedSchemaPath` (`graphql.generatedSchemaPath`)
-|`META-INF/micronaut/graphql/generated/<moduleId>/schema.graphqls`, or `META-INF/micronaut/graphql/generated/*/schema.graphqls` without `moduleId` (a glob relative to `target/classes`)
+|`META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the directory that the processor names after `moduleId`, or `META-INF/micronaut/graphql/generated/*/schema.graphqls` without `moduleId` (a glob relative to `target/classes`)
 |`validate`, `diff`, `update-baseline`
 
 |`operationsDirectory` (`graphql.operationsDirectory`)
@@ -373,6 +373,7 @@ public record GetBookQuery(
 * By default (`nullability = "JSPECIFY"`), the generator emits a `@NullMarked` `package-info.java` and JSpecify `@Nullable` type-use annotations on nullable fields, nullable list elements (`List<@Nullable String>`), nullable variables, and conditional selections. Set `nullability = "NONE"` to omit nullability annotations and `package-info.java`.
 * Scalars map to `String` (`ID`, `String`), `Integer` (`Int`), `Double` (`Float`) and `Boolean` (`Boolean`), plus any mappings discovered from `META-INF/micronaut/graphql/scalars.properties` on the generator classpath (`fully.qualified.Type=ScalarName`). Override them per scalar or per field (`Type.field`) with `scalars` (for example `Date` to `java.time.LocalDate`, or `Book.published` to `java.time.Instant`). Unmapped custom scalars are generated as `Object` with a warning, or fail generation when `failOnUnmappedScalars = true`. Uploads are not supported: a variable of an operation, or a field of an input object it uses, whose type is `Upload` fails generation, mapped or not.
 * Generation runs through the `ClientEmitter` SPI (default style `records`, implemented via Micronaut SourceGen). Additional styles can be registered with `ServiceLoader` and selected via `style`. An emitter names its files, of any extension, without a directory: a name that leads out of the generated package fails the generation.
+* When both an object type and its interface have a scalar mapping for a field, such as `Item.price` and `Priced.price`, a nonblank `Item.price` takes precedence in a selection on `Item`, also when a fragment on `Priced` selects `price`.
 * With `serdeable` enabled, the types are annotated with `@Serdeable`, and fields whose name is a Java keyword get a `@JsonProperty` with the GraphQL name; the project then needs `micronaut-serde-jackson`, which brings the Jackson annotations as well, on its classpath, and the `micronaut-serde-processor` annotation processor. The fields of `@oneOf` inputs, and nullable input fields with a default value, are annotated with `@JsonInclude(JsonInclude.Include.NON_NULL)`: a `null` is left out, since a `@oneOf` input rejects it and it would replace the default value.
 * Names that Java does not accept get a `+_+` suffix: fields and enum values named like a Java keyword, and enums and input objects named like a keyword or a restricted identifier (`record`, `var`, `yield`, `sealed`, `permits`). The suffix is repeated when the name is taken, so the inputs `class` and `+class_+` become `+class__+` and `+class_+`. Enums and input objects named like the first identifier of a qualified name the generated sources use (`java`, `io`, `com`, or that of `packageName` or of a scalar mapping) get the suffix too, since they would hide that package.
 * When an enum or input object has the name of a type the sources use (such as `Integer`, `Double`, `Object`, `List` or `Serdeable`), the sources qualify that type (`java.lang.Integer`). An input object or enum named `Variables` is referred to by its qualified name in operations, where `Variables` is the nested record.

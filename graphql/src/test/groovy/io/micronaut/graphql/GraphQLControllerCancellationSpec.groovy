@@ -398,6 +398,26 @@ class GraphQLControllerCancellationSpec extends Specification {
         }
     }
 
+    void "a POST request whose body arrives after its headers is answered with an error when the executor throws an Error"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+        CloseableAvailableByteBody body = Stub(CloseableAvailableByteBody) {
+            toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
+        }
+        def failing = new GraphQLController({ GraphQLRequest executed -> throw new AssertionError("unexpected") } as GraphQLExecutor,
+                new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()), httpConfiguration, new GraphQLExecutionConfiguration(), blocking)
+
+        when:
+        CompletionStage<HttpResponse<?>> response = failing.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        buffered.complete(body)
+
+        then:
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS).status() == HttpStatus.INTERNAL_SERVER_ERROR
+    }
+
     void "a POST body that is buffered is read and executed"() {
         given:
         CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)

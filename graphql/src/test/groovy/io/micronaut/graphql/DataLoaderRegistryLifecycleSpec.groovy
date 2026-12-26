@@ -26,6 +26,8 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.BeanProvider
 import io.micronaut.context.scope.AbstractConcurrentCustomScope
 import io.micronaut.context.scope.CreatedBean
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.graphql.persisted.PersistedDocumentInterceptorSpec.FailingContextElement
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.inject.BeanIdentifier
@@ -126,6 +128,26 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         registries.created[0].closedIn == "/graphql?n=1"
     }
 
+    void "a prototype registry is destroyed though the context of its request cannot be restored on the thread that #ends it"() {
+        given:
+        start("prototype")
+        def registries = context.getBean(Registries)
+        PropagatedContext failing = PropagatedContext.empty().plus(new FailingContextElement(Thread.currentThread()))
+
+        when:
+        CompletableFuture<ExecutionResult> result = failing.propagate({
+            context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+        Thread.start { ends == "cancels" ? result.cancel(false) : registries.pending.complete("done") }.join(5000)
+
+        then:
+        result.completedExceptionally
+        registries.created[0].closed
+
+        where:
+        ends << ["cancels", "completes"]
+    }
+
     void "a registry that a custom scope holds is not destroyed when a query ends"() {
         given:
         start("custom")
@@ -219,6 +241,7 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
     static class Registries {
         final List<ClosingRegistry> created = new CopyOnWriteArrayList<>()
         final List<Dependency> dependencies = new CopyOnWriteArrayList<>()
+        final CompletableFuture<String> pending = new CompletableFuture<>()
     }
 
     /**
@@ -306,13 +329,13 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
 
         @Bean
         @Singleton
-        GraphQL graphQL() {
+        GraphQL graphQL(Registries registries) {
             def registry = new SchemaParser().parse("type Query { hello: String greeting: String pending: String } type Subscription { ticks: Int }")
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
-                            // a value that never comes
-                            .dataFetcher("pending", { new CompletableFuture<String>() } as DataFetcher)
+                            // a value that comes only when a test gives it
+                            .dataFetcher("pending", { registries.pending } as DataFetcher)
                             .dataFetcher("greeting", { env -> env.getDataLoader("greeting").load("world") } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription").dataFetcher("ticks", { Flux.range(1, 3) } as DataFetcher))
                     .build()

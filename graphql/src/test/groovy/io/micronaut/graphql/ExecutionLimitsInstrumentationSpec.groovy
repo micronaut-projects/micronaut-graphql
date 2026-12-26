@@ -320,6 +320,91 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         context.close()
     }
 
+    void "a field whose arguments a variable makes invalid fails alone, and counts one and the fields below it: #field"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.weighted": "true",
+            "graphql.execution.limits.max-complexity": 5
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when: "the document is valid, as the variable has a default, but the variable is null"
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("query(\$n: Int = 5) { $field { id } node { id } }")
+            .variables([n: null]).build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [(name): null, node: [id: "1"]]
+        result.errors*.path == [[name]]
+        recorder.measurements*.complexity() == [4]
+
+        cleanup:
+        context.close()
+
+        where:
+        field                        | name
+        "limited(first: \$n)"        | "limited"
+        "within(limit: { n: \$n })"  | "within"
+    }
+
+    void "the fields below one whose arguments are invalid, and which its data fetcher does not read, are limited: #selection, #limit"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.weighted": "true",
+            "graphql.execution.limits.max-complexity": limit
+        ])
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("query(\$n: Int = 5) { unread(first: \$n) { $selection } }")
+            .variables([n: null]).build()).toCompletableFuture().join()
+
+        then:
+        result.errors*.message == errors
+        result.getData() == data
+
+        cleanup:
+        context.close()
+
+        where:
+        selection                | limit | errors                                        | data
+        "id child { id }"        | 4     | []                                            | [unread: [id: "1", child: [id: "2"]]]
+        "id child { id }"        | 3     | ["maximum query complexity exceeded 4 > 3"]   | null
+        "sized(first: 20) { id }" | 22    | []                                            | [unread: [sized: [id: "2"]]]
+        "sized(first: 20) { id }" | 21    | ["maximum query complexity exceeded 22 > 21"] | null
+    }
+
+    void "a FieldComplexityCalculator is not given a field whose arguments are invalid as the parent of another: observe-only #observeOnly"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.unboxing": "true",
+            "graphql.execution.limits.max-complexity": 50,
+            "graphql.execution.limits.observe-only": observeOnly
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when: "the fields of a fragment are below a field with invalid arguments, and below one with valid ones"
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("""
+            query(\$n: Int = 5) { limited(first: \$n) { ...Fields } page(first: 10) { ...Fields } node { id } }
+            fragment Fields on Node { id child { id } }
+            """).variables([n: null]).build()).toCompletableFuture().join()
+
+        then: "a field below the page counts ten"
+        result.getData() == [limited: null, page: [[id: "1", child: null]], node: [id: "1"]]
+        result.errors*.path == [["limited"]]
+        recorder.measurements*.complexity() == [(1 + 1 + 2) + (1 + 10 + 11) + 2]
+
+        cleanup:
+        context.close()
+
+        where:
+        observeOnly << [true, false]
+    }
+
     void "a FieldComplexityCalculator can weight the fields of a fragment by the fields around each spread"() {
         given:
         ApplicationContext context = ApplicationContext.run([
@@ -413,6 +498,20 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         }
     }
 
+    /**
+     * Weights a field by the size of the page it is on, which has a size if its schema declares it.
+     */
+    @Singleton
+    @Requires(property = "spec.unboxing", value = "true")
+    static class UnboxingCalculator implements FieldComplexityCalculator {
+        @Override
+        int calculate(FieldComplexityEnvironment env, int childComplexity) {
+            FieldComplexityEnvironment parent = env.parentEnvironment
+            int size = parent?.fieldDefinition?.getArgument("first") == null ? 1 : ((Integer) parent.arguments.get("first")).intValue()
+            return size + childComplexity
+        }
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Schema implements TypeDefinitionRegistryConfigurer {
@@ -423,10 +522,15 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
                     node: Node
                     items(first: Int!): [Node!]!
                     page(first: Int = 10): [Node!]!
+                    limited(first: Int! = 1): Node
+                    within(limit: Limit): Node
+                    unread(first: Int! = 1): Node
                 }
+                input Limit { n: Int! = 1 }
                 type Node {
                     id: ID!
                     child: Node
+                    sized(first: Int!): Node
                 }
             """))
         }
@@ -437,12 +541,27 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
     static class Api {
         @Query
         Map<String, Object> node() {
-            return [id: "1", child: [id: "2", child: [id: "3"]]]
+            return [id: "1", child: [id: "2", child: [id: "3"]], sized: [id: "2"]]
         }
 
         @Query
         List<Map<String, Object>> page(int first) {
             return [[id: "1"]]
+        }
+
+        @Query
+        Map<String, Object> limited(int first) {
+            return node()
+        }
+
+        @Query
+        Map<String, Object> within(Map<String, Object> limit) {
+            return node()
+        }
+
+        @Query
+        Map<String, Object> unread() {
+            return node()
         }
 
         @Query

@@ -54,6 +54,8 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         @interface AdminParameter {}
         '''
 
+    static final String OWN = '@Introspected record Account(@Own String id) { public String id() { return id; } }'
+
     static final String RESOLVER = 'public @Query @Nullable String audit() { return null; }'
 
     static final String EXPRESSION = " has a @Secured rule that is an expression, which the rules of a property do not support. Use roles, isAuthenticated(), isAnonymous() or denyAll()"
@@ -183,6 +185,17 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "one that the record declares"           | '@Introspected record Account(@Own String id) { public String id() { return id; } @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {} }'
         "one of two components"                  | '@Introspected record Account(@PermitAll String name, @RolesAllowed("ADMIN") String id) { public String name() { return name; } public String id() { return id; } }'
         "@Secured with a constant"               | '@Introspected record Account(@Secured(io.micronaut.security.rules.SecurityRule.DENY_ALL) String id) { public String id() { return id; } }'
+        "one that an interface declares"         | '@Introspected record Account(@Own String id) implements Owner { public String id() { return id; } } interface Owner { @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {} }'
+        "an annotation with an alias for roles"  | '@Introspected record Account(@HasRole("ADMIN") String id) { public String id() { return id; } } @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.METHOD) @interface HasRole { @io.micronaut.context.annotation.AliasFor(annotation = Secured.class, member = "value") String value(); }'
+        "an alias by way of another annotation"  | '@Introspected record Account(@HasOne(name = "isAnonymous()", role = "ADMIN") String id) { public String id() { return id; } } @interface HasRole { @io.micronaut.context.annotation.AliasFor(annotation = Secured.class, member = "value") String value(); } @Target(ElementType.METHOD) @interface HasOne { String name(); @io.micronaut.context.annotation.AliasFor(annotation = HasRole.class, member = "value") String role(); }'
+        "one of two aliases of an annotation"    | '@Introspected record Account(@HasOne(name = "isAnonymous()", role = "ADMIN") String id) { public String id() { return id; } } @interface HasRole { String label(); @io.micronaut.context.annotation.AliasFor(annotation = Secured.class, member = "value") String value(); } @Target(ElementType.METHOD) @interface HasOne { @io.micronaut.context.annotation.AliasFor(annotation = HasRole.class, member = "label") String name(); @io.micronaut.context.annotation.AliasFor(annotation = HasRole.class, member = "value") String role(); }'
+        "@Secured that permits everyone"         | '@Introspected record Account(@Secured(io.micronaut.security.rules.SecurityRule.IS_ANONYMOUS) String id) { public String id() { return id; } }'
+        "an alias that permits everyone"         | '@Introspected record Account(@HasRole("isAnonymous()") String id) { public String id() { return id; } } @Target(ElementType.METHOD) @interface HasRole { @io.micronaut.context.annotation.AliasFor(annotation = Secured.class, member = "value") String value(); }'
+        "an alias of an annotation with roles"   | '@Introspected record Account(@HasRole("isAnonymous()") String id) { public String id() { return id; } } @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface HasRole { @io.micronaut.context.annotation.AliasFor(annotation = Secured.class, member = "value") String value(); }'
+        "an alias of one with roles"             | '@Introspected record Account(@Named("id") String id) { public String id() { return id; } } @RolesAllowed("ADMIN") @interface Admin { String name(); } @Target(ElementType.METHOD) @interface Named { @io.micronaut.context.annotation.AliasFor(annotation = Admin.class, member = "name") String value(); }'
+        "one named as the record"                | 'interface Owner { @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Account {} } @Introspected record Account(@Account String id) implements Owner { public String id() { return id; } }'
+        "a comment within the accessor"          | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { public String id /* of (the) account */ // line (\n () { return id; } }'
+        "a Unicode escape in the accessor"       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { public String \\u0069d() { return id; } }'
         "an array, in an unusual layout"         | '@Introspected record Account(@AdminMethod @Deprecated String... id) { public String\n id (/* none */) [] { return id; } }'
         "one that applies to parameters only"    | '@Introspected record Account(@AdminParameter String id) { }'
         "the accessor of an interface has one"   | 'interface Owned { @Secured("USER") String id(); } @Introspected record Account(@RolesAllowed("ADMIN") String id) implements Owned { public String id() { return id; } }'
@@ -204,10 +217,48 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "one on the accessor too"                 | true       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { @RolesAllowed("USER") public String id() { return id; } }'
         "@PermitAll on the accessor"              | false      | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { @PermitAll public String id() { return id; } }'
         "@PermitAll"                              | false      | '@Introspected record Account(@PermitAll String id) { public String id() { return id; } }'
-        "@Secured that permits everyone"          | false      | '@Introspected record Account(@Secured("isAnonymous()") String id) { public String id() { return id; } }'
-        "@Secured with a constant that does"      | false      | '@Introspected record Account(@Secured(io.micronaut.security.rules.SecurityRule.IS_ANONYMOUS) String id) { public String id() { return id; } }'
+        "one of its own that permits everyone"    | false      | '@Introspected record Account(@Everyone String id) { public String id() { return id; } } @Target(ElementType.METHOD) @Secured("isAnonymous()") @interface Everyone {}'
+        "another annotation of an interface"      | false      | '@Introspected record Account(@Own String id, @Owner.Own @Deprecated String name) implements Owner { public String id() { return id; } public String name() { return name; } } interface Owner { @Target(ElementType.METHOD) @interface Own {} }'
         "another annotation of the same name"     | false      | '@Introspected record Account(@RolesAllowed String id) { public String id() { return id; } @Target(ElementType.METHOD) @interface RolesAllowed {} }'
         "a method with parameters"                | true       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { public String id(String prefix) { return prefix + id(); } }'
+    }
+
+    void "an annotation of a component is the one that the compiler finds by its name: #description"() {
+        when:
+        String source = """
+            package test;
+
+            $imports
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import jakarta.annotation.security.RolesAllowed;
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Target;
+
+            @GraphQLApi class Api { @Query Outer.Account account() { return null; } }
+            class Restricted { @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {} @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Native {} }
+            class Unrestricted { @Target(ElementType.METHOD) @interface Own {} }
+            $types
+            """
+        String failure = null
+        try {
+            buildBeanDefinition("test.Api", source)
+        } catch (RuntimeException e) {
+            failure = e.message
+        }
+
+        then:
+        fails ? failure.contains('The component id of test.Outer$Account has an access annotation that the accessor does not have') : failure == null
+
+        where:
+        description                                    | fails | imports                                                   | types
+        "not a private one of an imported class"       | true  | "import test.Hidden.*; import test.Restricted.*;"         | "class Hidden { private @interface Own {} } class Outer { $OWN }"
+        "not one that an imported class inherits"      | true  | "import test.Heir.*; import test.Restricted.*;"           | "class Heir extends Unrestricted {} class Outer { $OWN }"
+        "one that a statically imported class inherits" | false | "import static test.Heir.*;"                             | "class Heir extends Unrestricted {} class Outer { $OWN }"
+        "not a private one of a superclass"            | true  | "import test.Restricted.*;"                               | "class Hidden { private @interface Own {} } class Outer extends Hidden { $OWN }"
+        "one that the class around the record inherits" | false | "import test.Restricted.*;"                              | "class Outer extends Unrestricted { $OWN }"
+        "one of the package before an imported package" | false | "import test.Restricted.*;"                              | "@Target(ElementType.METHOD) @interface Own {} class Outer { $OWN }"
+        "an imported one before one of a module"       | true  | "import module java.base; import test.Restricted.*;"      | "class Outer { ${OWN.replace('@Own', '@Native')} }"
     }
 
     void "an access annotation of a component of a nested record that the accessor does not have fails the build"() {

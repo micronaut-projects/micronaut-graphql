@@ -607,7 +607,7 @@ final class SchemaGenerator {
             // the page information of the connections, which a resolver may also return itself
             return pageInfo(at, what);
         }
-        if (type.isInterface() || type.isAbstract()) {
+        if (JavaTypes.isAbstract(type)) {
             return abstractType(type, at, what);
         }
         return objectType(type, at, what);
@@ -1015,7 +1015,7 @@ final class SchemaGenerator {
             return null;
         }
         String scalar = ScalarTypes.scalarName(type);
-        if (scalar == null && (type.isInterface() || type.isAbstract() || type.getName().equals(CONNECTION) || JavaTypes.isMulti(type))) {
+        if (scalar == null && (JavaTypes.isAbstract(type) || type.getName().equals(CONNECTION) || JavaTypes.isMulti(type))) {
             failType(what, type, ". An input must be a concrete class or record", at);
             return null;
         }

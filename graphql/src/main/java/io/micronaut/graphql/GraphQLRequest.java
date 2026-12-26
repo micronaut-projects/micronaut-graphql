@@ -65,6 +65,7 @@ public final class GraphQLRequest {
     private final Transport transport;
     private final boolean incrementalDelivery;
     // created on first use, once: every view and every registration share the list installed first
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
     private GraphQLRequest(Builder builder) {

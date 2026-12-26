@@ -52,6 +52,8 @@ final class Observations {
     private final PropagatedContext context;
     private final AtomicBoolean completed = new AtomicBoolean();
     private final List<GraphQLError> payloadErrors = Collections.synchronizedList(new ArrayList<>());
+    // guarded by payloadErrors: the final payload, once its errors were added
+    private @Nullable DelayedIncrementalPartialResult added;
     /**
      * Whether the caller subscribed to the payloads, which then complete the observations.
      */
@@ -78,9 +80,10 @@ final class Observations {
             return;
         }
         try {
-            context.propagate(() -> completeEach(outcome, result, error));
+            ContextCleanup.run(context, () -> completeEach(outcome, result, error));
         } catch (Throwable e) {
-            LOG.warn("The context of a GraphQL request could not be restored for its observers", e);
+            // of the context, as the failure of an observer is caught
+            LOG.warn("The context of a GraphQL request could not be left after its observers were told", e);
         }
     }
 
@@ -131,10 +134,20 @@ final class Observations {
     }
 
     private void addErrors(DelayedIncrementalPartialResult payload) {
-        if (payload.getIncremental() != null) {
-            for (IncrementalPayload item : payload.getIncremental()) {
-                if (item.getErrors() != null) {
-                    payloadErrors.addAll(item.getErrors());
+        synchronized (payloadErrors) {
+            if (payload == added) {
+                // the last one, whose delivery and the end of the payloads both add its errors
+                return;
+            }
+            if (!payload.hasNext()) {
+                // the others are added once, and are not kept while the next is pending
+                added = payload;
+            }
+            if (payload.getIncremental() != null) {
+                for (IncrementalPayload item : payload.getIncremental()) {
+                    if (item.getErrors() != null) {
+                        payloadErrors.addAll(item.getErrors());
+                    }
                 }
             }
         }
