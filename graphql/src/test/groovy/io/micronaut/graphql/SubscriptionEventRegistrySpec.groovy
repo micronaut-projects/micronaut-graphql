@@ -39,6 +39,7 @@ import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
+import org.dataloader.stats.SimpleStatisticsCollector
 import org.dataloader.stats.StatisticsCollector
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
@@ -52,7 +53,8 @@ import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
 
 /**
- * What sees the data loader registry of an event of a subscription.
+ * What sees the data loader registry of an event of a subscription, and what the registry of the
+ * operation says of the events.
  */
 class SubscriptionEventRegistrySpec extends Specification {
 
@@ -97,6 +99,42 @@ class SubscriptionEventRegistrySpec extends Specification {
         environment                                   | wrapping
         "the environment of GraphQL Java"             | false
         "an environment of the instrumentations' own" | true
+    }
+
+    void "the registry of the operation counts what the events load, with #collector"() {
+        given:
+        Seen seen = context.getBean(Seen)
+        context.getBean(Loaders).collectors = collectors
+
+        when:
+        List<ExecutionResult> events = execute("subscription { tick { loaded added counted { batches } } }")
+
+        then:
+        events.every { it.errors.isEmpty() }
+
+        and: "a batch of the operation itself, and two of each of the two events, in which the fields share the loads"
+        seen.operation.statistics.loadCount == loads
+        seen.operation.statistics.batchLoadCount == batches
+        seen.operation.statistics.cacheHitCount == loads - batches
+
+        and: "an event sees the same totals"
+        events*.data*.tick*.counted*.batches == during
+
+        and: "no loader of an event is left"
+        seen.operation.dataLoaders == [seen.operation.getDataLoader("names")]
+
+        where:
+        collector                   | collectors                                    | loads | batches | during
+        "a collector for each call" | { new SimpleStatisticsCollector() }           | 9     | 5       | [3, 5]
+        "one collector"             | sharing(new ConcurrentHashMap<>())            | 9     | 5       | [3, 5]
+        "no collector"              | null                                          | 0     | 0       | [0, 0]
+    }
+
+    /**
+     * @return a function that gives the same collector for each name
+     */
+    private static Closure<StatisticsCollector> sharing(Map<String, StatisticsCollector> collectors) {
+        return { String name -> collectors.computeIfAbsent(name) { new SimpleStatisticsCollector() } }
     }
 
     private List<ExecutionResult> execute(String document) {

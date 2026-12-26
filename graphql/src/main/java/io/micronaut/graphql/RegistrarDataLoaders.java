@@ -28,6 +28,8 @@ import org.dataloader.DataLoaderRegistry;
 import org.dataloader.DelegatingDataLoader;
 import org.dataloader.DispatchResult;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
+import org.dataloader.stats.Statistics;
+import org.dataloader.stats.StatisticsCollector;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -55,7 +57,15 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     /**
      * The registries of the events of a subscription that are being executed.
      */
-    private final Map<ExecutionContext, DataLoaderRegistry> events = new ConcurrentHashMap<>();
+    private final Map<ExecutionContext, EventDataLoaders> events = new ConcurrentHashMap<>();
+    /**
+     * What the loaders counted that data fetchers added to the registries of events that ended.
+     */
+    private Statistics ended = new Statistics();
+    /**
+     * The collectors of such loaders that count for all events, by the name of the loader.
+     */
+    private final Map<String, StatisticsCollector> addedShared = new ConcurrentHashMap<>();
 
     RegistrarDataLoaders(@Nullable DataLoaderInstrumentation instrumentation) {
         super(new HashMap<>(), instrumentation);
@@ -101,9 +111,12 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      * @param event the execution context of an event that is complete
      */
     void endEvent(ExecutionContext event) {
-        DataLoaderRegistry loaders = events.remove(event);
+        EventDataLoaders loaders = events.remove(event);
         if (loaders != null) {
             loaders.dispatchAll();
+            synchronized (this) {
+                ended = ended.combine(loaders.added());
+            }
         }
     }
 
@@ -145,6 +158,31 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     }
 
     /**
+     * @return what the loaders of the operation counted, and those of its events, also of the ones
+     * that are complete, whose loaders are gone
+     */
+    @Override
+    public synchronized Statistics getStatistics() {
+        Statistics statistics = super.getStatistics().combine(ended);
+        for (EventDataLoaders event : events.values()) {
+            statistics = statistics.combine(event.added());
+        }
+        for (StatisticsCollector shared : addedShared.values()) {
+            statistics = statistics.combine(shared.getStatistics());
+        }
+        return statistics;
+    }
+
+    /**
+     * @return the collector that a loader and its copies all count with, or {@code null} if each
+     * gets another one
+     */
+    private static @Nullable StatisticsCollector sharedCollector(DataLoader<?, ?> loader) {
+        StatisticsCollector collector = loader.getOptions().getStatisticsCollector();
+        return collector == loader.getOptions().getStatisticsCollector() ? collector : null;
+    }
+
+    /**
      * @return the loaders to dispatch, which are also those of the events: GraphQL Java dispatches
      * the registry of the operation only
      */
@@ -176,13 +214,44 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      */
     private final class EventDataLoaders extends DataLoaderRegistry {
 
+        private final Set<DataLoader<?, ?>> given;
+
         EventDataLoaders() {
             super(new HashMap<>(), RegistrarDataLoaders.this.instrumentation);
             // not registered, which would add the instrumentation to them again
             RegistrarDataLoaders.this.dataLoaders.forEach((name, loader) -> dataLoaders.put(name,
-                    loader instanceof ContextDataLoader && loader.getOptions().cacheMap().isEmpty()
-                            ? new ContextDataLoader<>(loader.transform(builder -> { }))
+                    loader instanceof ContextDataLoader<?, ?> registrarLoader && loader.getOptions().cacheMap().isEmpty()
+                            ? registrarLoader.forEvent()
                             : loader));
+            given = Set.copyOf(dataLoaders.values());
+        }
+
+        /**
+         * @return the statistics of the operation, which the loaders of this event are part of
+         */
+        @Override
+        public Statistics getStatistics() {
+            return RegistrarDataLoaders.this.getStatistics();
+        }
+
+        /**
+         * @return what the loaders counted that data fetchers added, but for those that count with
+         * a collector of all events, which is kept instead
+         */
+        private Statistics added() {
+            Statistics statistics = new Statistics();
+            for (Map.Entry<String, DataLoader<?, ?>> entry : dataLoaders.entrySet()) {
+                DataLoader<?, ?> loader = entry.getValue();
+                if (!given.contains(loader)) {
+                    StatisticsCollector shared = sharedCollector(loader);
+                    if (shared == null) {
+                        statistics = statistics.combine(loader.getStatistics());
+                    } else {
+                        addedShared.put(entry.getKey(), shared);
+                    }
+                }
+            }
+            return statistics;
         }
     }
 
@@ -191,15 +260,42 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      * method runs: the thread that dispatches a batch is the one that completed the last value of
      * a level, which may run outside the request. In the registry of the operation it wraps the
      * data loader of the registrar itself, so that what was loaded or primed with that one, and
-     * whoever kept a reference to it, share its keys and cache. In that of an event it wraps a copy.
+     * whoever kept a reference to it, share its keys and cache. In that of an event it wraps a
+     * copy, and what the copies count is part of the statistics of the one of the operation.
      *
      * @param <K> the type of the keys
      * @param <V> the type of the values
      */
     private final class ContextDataLoader<K, V> extends DelegatingDataLoader<K, V> {
 
+        /**
+         * What the copies count with, once there is one, if that is not what this one counts with.
+         */
+        private volatile @Nullable StatisticsCollector copies;
+
         ContextDataLoader(DataLoader<K, V> delegate) {
             super(delegate);
+        }
+
+        /**
+         * @return a copy for an event, with an empty cache
+         */
+        synchronized ContextDataLoader<K, V> forEvent() {
+            if (copies == null && sharedCollector(this) == null) {
+                copies = getOptions().getStatisticsCollector();
+            }
+            StatisticsCollector collector = copies;
+            return new ContextDataLoader<>(transform(builder -> {
+                if (collector != null) {
+                    builder.options(getOptions().transform(options -> options.setStatisticsCollector(() -> collector)));
+                }
+            }));
+        }
+
+        @Override
+        public Statistics getStatistics() {
+            StatisticsCollector collector = copies;
+            return collector == null ? super.getStatistics() : super.getStatistics().combine(collector.getStatistics());
         }
 
         @Override
