@@ -390,7 +390,7 @@ snippet::io.micronaut.graphql.docs.EpochSeconds[project-base="docs-examples/clie
 <1> Makes the value from the number in the JSON.
 <2> Gives the number that is written.
 
-and name it in the build of the client of that service:
+Write it in Java if the other classes of the project are in Groovy or Python: the generated records are Java sources, and `compileJava` does not see the Groovy or Python classes of the same project. Name the type in the build of the client of that service:
 
 [source,groovy]
 .build.gradle
@@ -404,7 +404,7 @@ graphql {
 }
 ----
 
-The records of this client then have `EpochSeconds` components and `List<EpochSeconds>` for lists. They are Java sources, and `compileJava` does not see the Groovy or Python classes of the same project: for such a project, write the type in Java. A parameter of a <<client, `@GraphQLClient`>> method can have the type too, in each language:
+The records of this client then have `EpochSeconds` components and `List<EpochSeconds>` for lists. A parameter of a <<client, `@GraphQLClient`>> method can have the type too, in each language. Here `schema` names the file with the schema of that service, since the application has more than one:
 
 snippet::io.micronaut.graphql.docs.EditionClient[project-base="docs-examples/client", tags="clazz"]
 

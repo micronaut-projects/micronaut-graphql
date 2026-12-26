@@ -18,12 +18,12 @@ class EditionClientTest:
     def test_next_edition(self) -> None:
         # tag::usage[]
         published = Instant.parse("2026-12-25T10:15:30Z")
-        next = self.client.next_edition(EpochSeconds(published)).instant
+        following = self.client.next_edition(EpochSeconds(published)).instant
         # end::usage[]
-        assert next == Instant.parse("2026-12-26T10:15:30Z")
+        assert following == Instant.parse("2026-12-26T10:15:30Z")
 
     @Test
     def test_after_2038(self) -> None:
         """An int of Python is an int of Java, which is too small for these seconds: the type uses Long."""
-        next = self.client.next_edition(EpochSeconds(Instant.parse("2100-01-01T00:00:00Z"))).instant
-        assert next == Instant.parse("2100-01-02T00:00:00Z")
+        following = self.client.next_edition(EpochSeconds(Instant.parse("2100-01-01T00:00:00Z"))).instant
+        assert following == Instant.parse("2100-01-02T00:00:00Z")
