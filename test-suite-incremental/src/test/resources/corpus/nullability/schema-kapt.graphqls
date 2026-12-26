@@ -1,0 +1,21 @@
+# kapt keeps no nullability of type arguments, so the elements of lists are nullable (see the language notes of the guide)
+type Query {
+  book(title: String!, note: String, year: Int!, pages: Int): Book!
+  books(titles: [String]!): [Book]!
+  gaps(years: [Int]): [Book]!
+  maybeBook(like: BookInput!, unlike: BookInput): Book
+  shelves: [[Book]]
+  wishes(title: String): [Book]
+}
+
+type Book {
+  title: String!
+  note: String
+  tags: [String]!
+}
+
+input BookInput {
+  title: String!
+  note: String
+  tags: [String]!
+}

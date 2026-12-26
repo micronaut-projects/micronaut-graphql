@@ -1,0 +1,20 @@
+type Query {
+  book(title: String!, note: String, year: Int!, pages: Int): Book!
+  books(titles: [String!]!): [Book!]!
+  gaps(years: [Int]): [Book]!
+  maybeBook(like: BookInput!, unlike: BookInput): Book
+  shelves: [[Book]!]
+  wishes(title: String): [Book]
+}
+
+type Book {
+  title: String!
+  note: String
+  tags: [String!]!
+}
+
+input BookInput {
+  title: String!
+  note: String
+  tags: [String!]!
+}
