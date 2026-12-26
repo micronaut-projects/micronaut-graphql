@@ -40,7 +40,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import java.util.Locale;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * The data fetcher of a field that a resolver method resolves, one object at a time.

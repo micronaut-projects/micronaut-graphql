@@ -60,6 +60,7 @@ class GraphQLConfigurationSpec extends Specification {
         "graphql.execution.limits.max-tokens"        | "15k"     | "Integer"
         "graphql.execution.limits.max-document-length" | "100kb" | "Integer"
         "graphql.execution.limits.max-errors"        | "ten"     | "Integer"
+        "graphql.http.execution-rejected-status"     | "4xx"     | "Integer"
         "graphql.http.sse.keep-alive"                | 15        | "Duration"
         "graphql.graphql-ws.keep-alive"              | "15"      | "Duration"
         "graphql.graphql-ws.idle-timeout"            | "never"   | "Duration"

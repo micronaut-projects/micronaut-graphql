@@ -27,7 +27,7 @@ import java.util.List;
 /**
  * Stops an application from starting with a value that a setting cannot have. Micronaut gives a
  * setting that may be {@code null} no value when it cannot convert the one that is configured, and
- * {@code null} turns a timeout, a limit or a keep-alive off.
+ * {@code null} turns a timeout, a limit or a keep-alive off, or stands for the default.
  *
  * @since 6.0.0
  */
@@ -49,6 +49,7 @@ final class ConfigurationCheck {
             new Setting(LIMITS + "max-tokens", Integer.class),
             new Setting(LIMITS + "max-document-length", Integer.class),
             new Setting(LIMITS + "max-errors", Integer.class),
+            new Setting(GraphQLHttpConfiguration.PREFIX + ".execution-rejected-status", Integer.class),
             new Setting(GraphQLHttpConfiguration.PREFIX + "." + GraphQLHttpConfiguration.SseConfiguration.PREFIX + ".keep-alive", Duration.class),
             new Setting(GRAPHQL_WS + "keep-alive", Duration.class),
             new Setting(GRAPHQL_WS + "idle-timeout", Duration.class));
