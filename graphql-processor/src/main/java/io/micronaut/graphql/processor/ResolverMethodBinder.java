@@ -81,6 +81,7 @@ final class ResolverMethodBinder {
      * root field that takes the {@code @Source} as an argument and the field of the source's type
      */
     static List<ResolverBinding> bindings(MethodElement method, VisitorContext context, Reporter reporter) {
+        ResolverContracts.apply(method, context, reporter);
         List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
         for (Class<? extends Annotation> candidate : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
             if (method.hasStereotype(candidate)) {

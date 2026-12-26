@@ -20,11 +20,12 @@ graalvmNative {
     }
 }
 
-// the sources, schema and tests of the kapt suite
+// the sources, schema and tests of the kapt suite, but the resolver contracts, which take no annotations with kapt
 def kotlinSuite = rootProject.file("test-suite-binding-kotlin")
 sourceSets {
     main {
         kotlin.srcDir(new File(kotlinSuite, "src/main/kotlin"))
+        kotlin.exclude("**/ContractApi.kt")
         resources.srcDir(new File(kotlinSuite, "src/main/resources"))
     }
     test {

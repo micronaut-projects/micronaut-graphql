@@ -32,6 +32,8 @@ dependencies {
     // the mappers and visitors of MicroProfile GraphQL, for the samples that use its annotations
     sampleKsp(projects.micronautGraphqlMicroprofile)
     sampleCompile(projects.micronautGraphqlAnnotations)
+    // the @Secured of the samples with access rules
+    sampleCompile(mnSecurity.micronaut.security.annotations)
     // the types of graphql-java that @GraphQLError methods take and return
     sampleCompile(libs.managed.graphql.java)
     sampleCompile(libs.managed.microprofile.graphql.api)
