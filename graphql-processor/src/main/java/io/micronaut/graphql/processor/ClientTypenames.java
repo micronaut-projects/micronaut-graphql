@@ -73,6 +73,7 @@ final class ClientTypenames {
     private static final String SUB_TYPES = "com.fasterxml.jackson.annotation.JsonSubTypes";
     private static final String TYPE_NAME = "com.fasterxml.jackson.annotation.JsonTypeName";
     private static final String IGNORE_PROPERTIES = "com.fasterxml.jackson.annotation.JsonIgnoreProperties";
+    private static final Set<String> TEXTS = Set.of("java.lang.String", "java.lang.CharSequence", "io.micronaut.json.tree.JsonNode");
     /**
      * The members that name the class of a value whose {@code __typename} is not that of a subtype.
      */
@@ -252,7 +253,7 @@ final class ClientTypenames {
                 read((GraphQLOutputType) list.getWrappedType(), selections, JavaTypes.elementType(valueType), property);
             case GraphQLCompositeType composite when JavaTypes.isMap(valueType) -> {
                 ClassElement fieldType = valueType.getTypeArguments("java.util.Map").get("V");
-                Value value = new Value(selections, List.of(), false);
+                Value value = new Value(selections, List.of(), fieldType != null && !isText(fieldType));
                 if (fieldType != null) {
                     // both mappers take the @JsonTypeInfo of a map for its values
                     ClientSelectionChecker.possibleTypes(schema, composite).forEach(object -> checker.collectOf(object, selections)
@@ -393,6 +394,14 @@ final class ClientTypenames {
     private boolean isStrict(ClassElement type) {
         return Stream.concat(parent.mixins(type), Stream.of(type)).filter(source -> source.hasAnnotation(IGNORE_PROPERTIES)).findFirst()
             .filter(source -> !source.booleanValue(IGNORE_PROPERTIES, "ignoreUnknown").orElse(false)).isPresent();
+    }
+
+    /**
+     * @return whether a text, as {@code __typename} is one, can be read into the type
+     */
+    private static boolean isText(ClassElement type) {
+        ClassElement bound = JavaTypes.upperBound(type);
+        return bound == null || !bound.isArray() && TEXTS.contains(bound.getName());
     }
 
     /**

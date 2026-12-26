@@ -201,6 +201,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             SEALED, "java.util.Map<String, Named>",
             "{ a: node { id } b: book { id } }",
             "{ a: node { __typename id } b: book { __typename id } }"],
+        ["a map of a wildcard",
+            SEALED, "java.util.Map<String, ? extends Named>",
+            "{ a: node { id } b: book { id } }",
+            "{ a: node { __typename id } b: book { __typename id } }"],
         ["a fragment in a fragment",
             SHELF, "Shelf",
             "{ shelf { ...S } } fragment S on Shelf { ...T } fragment T on Shelf { item { ...N } } fragment N on Node { id }",
@@ -444,6 +448,30 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
                 "{ book { ...F near { title } } } fragment F on Node { near { near { id } } }",
                 "{ book { ...F near { title } } } fragment F on Node { near { near { id } } }"]
         ]
+    }
+
+    @Unroll
+    void "a map refuses __typename unless its values are read from a text: #values"() {
+        when:
+        def operation = compile(NEAR.replace("@Nullable Named other", "java.util.@Nullable Map<String, $values> near"), "Named",
+            "{ node { near { ... on Film { minutes } } } }")
+
+        then:
+        operation.stringValue(PREPARED, "document").get() == "{ node { __typename $sent } }"
+
+        where:
+        values                            | refused
+        "Integer"                         | true
+        "? extends Integer"               | true
+        "String[]"                        | true
+        "Strict"                          | true
+        "String"                          | false
+        "? extends CharSequence"          | false
+        "Object"                          | false
+        "?"                               | false
+        "io.micronaut.json.tree.JsonNode" | false
+        sent = refused ? "... on Book { near { __typename } } near { ... on Film { minutes } }"
+            : "near { __typename ... on Film { minutes } }"
     }
 
     @Unroll
