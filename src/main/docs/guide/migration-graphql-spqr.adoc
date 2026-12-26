@@ -1,0 +1,108 @@
+This page moves a schema built with https://github.com/leangen/graphql-spqr[GraphQL SPQR] (`io.leangen.graphql`) to <<code-first, code-first schemas>>: the build generates the schema from <<annotated-resolvers, annotated resolvers>>. It compares SPQR 0.12.4 with Micronaut GraphQL 6.0. See also <<migration, Upgrading from 5.x>>.
+
+== Save the old schema
+
+Before you change anything, print the SPQR schema with GraphQL Java's `SchemaPrinter`, for example in a test, and save the text as `graphql/schema-baseline.graphqls`. `new SchemaPrinter().print(graphQLSchema)` returns it. Keep the default options: `includeDirectives(false)` would leave out the directives that your annotations apply.
+
+== Set up the build
+
+Check the <<platform, Platform Requirements>>. Remove `io.leangen.graphql:spqr`, and add:
+
+dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
+
+Delete the factory that calls `GraphQLSchemaGenerator`. A `GraphQL` bean that you declare takes precedence over the module's.
+
+== Move the resolvers
+
+Annotate each class that you gave to `withOperationsFromSingleton` with `@GraphQLApi`, which also makes it a singleton, and replace the annotations of its methods and parameters as the <<spqr-annotations, table below>> says. A parameter takes the argument of its own name, so most need no `@Argument`:
+
+snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="clazz"]
+
+The `DataConnections` and `Pageable` of this example need the dependency `io.micronaut.data:micronaut-data-model`.
+
+In the model classes, replace `@GraphQLQuery` and `@GraphQLNonNull` on the getters with JSpecify's `@NonNull`, and annotate the class with `@Introspected` or `@Serdeable`:
+
+snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/code-first", tags="clazz"]
+
+The new annotations are in `io.micronaut.graphql.annotation`. In Kotlin, the nullability of a type takes the place of `@NonNull`.
+
+[[spqr-annotations]]
+== Replace the annotations
+
+|===
+|SPQR |Micronaut GraphQL
+
+|`@GraphQLQuery`, `@GraphQLMutation`, `@GraphQLSubscription` |`@Query`, `@Mutation`, `@Subscription` in a `@GraphQLApi` class
+|Their `name`, `description`, `deprecationReason` |The annotation value, `@GraphQLDescription`, `@GraphQLDeprecated`
+|`@GraphQLQuery` on a model member |`@GraphQLName` to rename. Move a method with arguments to a `@Field` method
+|`@GraphQLContext Book book` |`@Field` on the method, `@Source Book book` on the parameter
+|`@GraphQLArgument` |`@Argument`, `@GraphQLDescription`. Write `defaultValue` as a GraphQL literal: `"\"abc\""` for a string
+|`@GraphQLInputField` |`@GraphQLName`, `@GraphQLDescription`, <<input-field-defaults, `@Bindable(defaultValue = ...)`>>
+|`@GraphQLEnumValue` |`@GraphQLName`, `@GraphQLDescription`, `@GraphQLDeprecated`
+|`@GraphQLNonNull` |`@NonNull`, or <<code-first-nullability, `@NullMarked`>>
+|`@GraphQLId` |`@GraphQLId`. Nothing for `relayId = true`: encode the global ID yourself
+|`@GraphQLIgnore` |`@GraphQLIgnore` on a property. Nothing for a type or a parameter
+|`@GraphQLType(name = ...)` |`@GraphQLName`. Nothing for `fieldOrder`
+|`@GraphQLInterface` |A `sealed` interface with properties. It is in the schema only when a field returns it
+|`@GraphQLUnion` on an interface |A `sealed` interface without properties. Nothing for an inline union
+|SPQR directive annotations |`@GraphQLDirective` with `@GraphQLDirectiveDefinition`. The schema is built only if each directive has a `SchemaDirectiveWiring`: list one that only adds metadata under `graphql.schema.inert-directives`, see <<annotated-resolvers, Annotated Resolvers>>
+|`@GraphQLScalar` |Nothing for "any value". `@GraphQLScalar("Name")` names a scalar that you register
+|`@GraphQLRootContext("key")` |`@ContextValue("key")`, filled by an <<interceptors, interceptor>>
+|`@GraphQLEnvironment` |A `DataFetchingEnvironment` or `DataFetchingFieldSelectionSet` parameter, without an annotation, in place of a `ResolutionEnvironment` or a `Set<String>` of subfields. Nothing for `ValueMapper`
+|`@Batched` with `List<@GraphQLContext Book>` |`@Field` and `@Batched` with `@Source List<Book>`
+|`Page<Book>` |`Connection<Book>`
+|===
+
+== Compare the schemas
+
+Apply the <<build-plugins, Gradle plugin>>, set `graphql { codeFirst() }` and run `./gradlew graphqlDiff`. It compares the generated schema with the baseline, but not the directives that the two apply: compare those by hand. Look for these differences:
+
+* A top-level `getBook()` is `book` in SPQR and `getBook` here.
+* A public field without a getter is no longer in the schema.
+* The input type of a class `BookInput` is `BookInput`, not `BookInputInput`.
+* `@JsonProperty` no longer renames an input field: use `@GraphQLName`.
+* The `@NotNull`, `@NotEmpty` and `@NotBlank` of Bean Validation no longer make a type non-null: add `@NonNull`.
+* A primitive argument with a default is `Int!`, not `Int`.
+* Connections have `edges: [BookEdge!]!` and `node: Book!`, where SPQR's are nullable.
+* The descriptions `Query root` and `Mutation root` are gone.
+* Javadoc becomes descriptions. Turn it off with the processor option `micronaut.graphql.schema.descriptions=none`.
+
+== Scalars
+
+|===
+|Java type |SPQR |Micronaut GraphQL
+
+|`byte`, `short` |`Byte`, `Short` |`Int`
+|`char` |`Char` |`String`
+|`UUID` |`UUID` |`ID`
+|`LocalDate`, `LocalTime` |`LocalDate`, `LocalTime` |`Date`, `Time`
+|`Instant`, `OffsetDateTime`, `ZonedDateTime` |Named as the type |`DateTime`
+|`byte[]` |`Base64String` |`[Int!]`: return a `String` instead
+|`java.util.Date` |`Date`, an instant |Fails the build: use `Instant`
+|`URI`, `URL`, `Duration` |A scalar each |Fails the build, unless annotated `@GraphQLScalar("String")`
+|`Locale` |A scalar |As `URI`, but a `Locale` parameter of a resolver is the locale of the request, not an argument: take a `String`
+|`Map` |A scalar |Fails the build: use a class, or a JSON scalar that you register and name with `@GraphQLScalar`
+|`Object` |A scalar |Fails the build: use a concrete type
+|===
+
+`Long`, `BigInteger` and `BigDecimal` keep their names. `Date` now means a date without a time. To keep the name `LocalDate`, pass `-Amicronaut.graphql.schema.scalars=java.time.LocalDate=LocalDate` to the processor, and set `graphql.schema.scalars.aliases.Date` to `LocalDate`.
+
+Values differ too. SPQR writes a `char` as its number, such as `120`, and Micronaut GraphQL as `"x"`. An `Instant` with zero seconds is written `1970-01-01T00:00Z`, not `1970-01-01T00:00:00Z`. A `ZonedDateTime` loses its zone ID, such as `[Europe/Paris]`. SPQR accepts epoch milliseconds for a date or time that is written in the document, such as `instant(v: 0)`, not in a variable. Micronaut GraphQL does not accept them.
+
+== Replace the generator settings
+
+|===
+|`GraphQLSchemaGenerator` |Micronaut GraphQL
+
+|Resolver builders that expose unannotated methods, base packages |Nothing: annotate each resolver
+|Type mappers, converters |Only for scalars: a api:graphql.binding.GraphQLScalarProvider[] bean
+|Resolver interceptors |A api:graphql.binding.GraphQLFieldDecorator[] bean
+|Schema transformers |A api:graphql.binding.TypeDefinitionRegistryConfigurer[] bean
+|`@GraphQLComplexity` |A `FieldComplexityCalculator` bean, see <<limits, limits>>
+|Relay mutation wrappers, `node` query inference |Nothing: write the types and the query
+|Generic types such as `Wrapper<Book>` |One type argument gives a type `Wrapper`, not `Wrapper_Book` as in SPQR. For more, write a subclass for each, such as `BookWrapper extends Wrapper<Book>`. Declare these classes at the top level, not inside another class
+|Polymorphic input types |Nothing: write a concrete class for each
+|Type naming, argument injectors, string interpolation, modules |Nothing
+|===

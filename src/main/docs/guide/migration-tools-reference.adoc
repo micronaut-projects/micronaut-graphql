@@ -1,0 +1,306 @@
+Micronaut GraphQL Tools (`io.micronaut.graphql.tools`) is a third-party schema-first library, not a part of Micronaut. This page lists its configuration keys and error codes with their equivalents in Micronaut GraphQL 6.0. It describes the 2.x line of the library. Neither 1.x nor 2.x has a final release, and a 1.x preview can have other keys.
+
+These keys have no equivalent in 6.0: `execution.field-timeout`, `execution.field-timeouts`, `+execution.data-loader-*+`, `+execution.shared-data-loaders.*+`, `schema.max-tokens`, `schema.comment-descriptions`, `precedence`, `resolver-directives`, `resolver-accessor-prefixes`, `type-class-convention`, `strict`, the other `checks.<code>`, `allow.unreachable`, `allow.schema-customizer-directives`, `allow.findings`, `eager-init`, `+manifest.*+`, `+endpoints.graphql-binding.*+`, `graphql-ws.pong-timeout`, `graphql-ws.max-pending-events`, `graphql-ws.overflow-policy`, `+graphql.graphql-apollo-ws.*+` (see <<legacy-websocket, The older Apollo protocol>>), `micronaut.metrics.binders.graphql.max-operations`, `client.clients.<name>.fail-on-error-status`, `client.version-check`, `security.enabled`, `micronaut.metrics.binders.graphql.shared-cache.enabled`, `client.max-session-cookies` and `client.max-session-cookie-bytes`.
+
+Tools keys without a leading `graphql.` or `micronaut.` are under `micronaut.graphql.tools.`. A dash means that there is no equivalent, or, in a status column, that no HTTP status applies. The default of a key is in parentheses.
+
+IMPORTANT: With Jackson Databind, set `jackson.serialization-inclusion` to `ALWAYS`. Without it, 6.0 leaves `null` fields, empty lists and empty strings out of its responses (<<jackson, Notes on using Jackson serialization>>). Tools keeps `null` fields and empty lists by default.
+
+== Execution, errors and protection
+
+[cols="3,3,3"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0 |Difference
+
+|`execution.executor` (`blocking`)
+|`graphql.schema.blocking-executor` (`blocking`), `graphql.schema.offload-blocking` (`true`)
+|Tools moves the whole operation. 6.0 moves each synchronous resolver method.
+
+|`execution.timeout` (none)
+|`graphql.execution.timeout` (none)
+|The error and the status differ, see <<tools-error-codes, Error codes>>.
+
+|`errors.details` (`false`)
+|`graphql.execution.errors.show-messages-for` (empty)
+|6.0 lists the exception types whose message is reported.
+
+|`errors.stack-traces` (`false`)
+|-
+|6.0 logs a masked error with its `errorId`.
+
+|`protection.document-cache-size` (`1000`, `0` for none)
+|`graphql.execution.document-cache.maximum-size` (`1000`), `enabled` (`true`)
+|Turn the cache off with `enabled`. 6.0 also has `maximum-weight` (`1048576`) and `maximum-document-length` (`65536`).
+
+|`protection.max-depth` (`0`, only the limit of GraphQL Java)
+|`graphql.execution.limits.max-depth` (`15`)
+|6.0 has a lower limit by default.
+
+|`protection.max-complexity` (`0`, only the limit of GraphQL Java)
+|`graphql.execution.limits.max-complexity` (`500`)
+|6.0 has a lower limit by default. It counts each fragment spread. Set `count-fragments` to `deduplicated` to count as GraphQL Java does.
+
+|`protection.max-depth-observe-only`, `protection.max-complexity-observe-only` (`false`)
+|`graphql.execution.limits.observe-only-depth`, `observe-only-complexity`, `observe-only` (`false`)
+|
+
+|`protection.introspection` (`true`)
+|`graphql.execution.introspection.enabled` (`true`), `roles` (empty)
+|
+
+|-
+|`graphql.execution.limits.max-tokens` (`15000`), `max-document-length` (`100000`), `max-errors` (`100`)
+|`max-tokens` has the default of GraphQL Java. The other two are limits of 6.0.
+|===
+
+== Schema and checks
+
+[cols="3,3,3"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0 |Difference
+
+|`schema.locations` (`+classpath:graphql/**/*.graphqls+`)
+|`graphql.schema.locations` (empty)
+|6.0 compiles the SDL of `src/main/resources/graphql` into the application. Set the key only to parse files when the application runs.
+
+|`schema.expected`
+|`graphql.schema.check-files` (`true`)
+|Not the same check: 6.0 compares each SDL file with what it compiled.
+
+|`checks.unwired-directive`
+|`graphql.schema.check-unwired-directives` (`true`)
+|On or off.
+
+|`allow.inert-directives`
+|`graphql.schema.inert-directives` (empty)
+|Directive names, not patterns.
+|===
+
+== HTTP and WebSocket
+
+Both libraries use `graphql.graphql-ws.enabled` (`false`), `path` (`/graphql-ws`) and `connection-init-wait-timeout` (`15s`) of this module. In the table, `graphql-ws.*` in the first column is under `micronaut.graphql.tools.`.
+
+[cols="3,3,3"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0 |Difference
+
+|`http.enabled` (`true`)
+|-
+|`graphql.enabled: false` turns the whole server off.
+
+|`http.get.enabled` (`true`)
+|-
+|6.0 serves queries over `GET`.
+
+|`http.execution-timeout-status` (none: `200`)
+|`graphql.http.execution-timeout-status` (`503`)
+|The default changes.
+
+|`http.execution-rejected-status` (none: `200`)
+|`graphql.http.execution-rejected-status` (none: `500`)
+|Not the same: 6.0 uses it only when the whole request is rejected. A rejected resolver method is an error of its field, with the status `200`.
+
+|`micronaut-graphql-tools-upload`, `upload.enabled` (`true`)
+|`graphql.http.multipart.enabled` (`false`), `require-preflight-header` (`true`)
+|Uploading clients send a preflight header, see <<multipart, GraphQL Multipart Requests>>.
+
+|`graphql-ws.ping-interval` (none)
+|`graphql.graphql-ws.keep-alive` (`30s`)
+|On by default.
+
+|`graphql-ws.max-operations` (`0`, no limit)
+|`graphql.graphql-ws.max-operations` (`100`)
+|6.0 limits by default.
+
+|-
+|`graphql.graphql-ws.allowed-origins` (empty: the server's own origin)
+|An upgrade from another origin gets `403`.
+|===
+
+== Persisted queries, metrics and tracing
+
+[cols="3,3,3"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0 |Difference
+
+|`persisted-queries.mode: off` (the default)
+|`graphql.persisted-documents.enabled` (not set: off)
+|
+
+|`persisted-queries.mode: apq`
+|`graphql.persisted-documents.enabled: true`, `automatic.enabled` (`true`)
+|
+
+|`persisted-queries.mode: allow-list`
+|`graphql.persisted-documents.enabled: true`, `trusted-only: true`
+|The error code differs.
+
+|`persisted-queries.store-size` (`1000`)
+|`graphql.persisted-documents.automatic.max-size` (`1000`)
+|
+
+|`persisted-queries.store-max-characters` (`4194304`)
+|`graphql.persisted-documents.automatic.max-weight` (`1048576`)
+|The default is a quarter.
+
+|`persisted-queries.max-query-length` (`65536`)
+|`graphql.persisted-documents.automatic.max-document-length` (`65536`)
+|Tools runs a longer document without storing it. 6.0 rejects it with `400`.
+
+|`persisted-queries.location`
+|`graphql.persisted-documents.manifests` (`classpath:META-INF/graphql/persisted-documents.json`), `validate` (`true`)
+|Compare the file format before you reuse a file, see <<persisted-documents, Persisted Documents>>.
+
+|`micronaut.metrics.binders.graphql.enabled` (`true`)
+|`graphql.metrics.enabled` (`true`)
+|The meters differ.
+
+|`tracing.enabled` (`true`)
+|`graphql.tracing.enabled` (`true`)
+|
+
+|`tracing.fields` (empty), `tracing.add-operation-name-to-span-name` (`false`)
+|`graphql.tracing.data-fetchers` (`true`)
+|By default, 6.0 records a span for each field whose data fetcher is not a trivial one, which only reads a property, and for each batch of a DataLoader. `false` turns all of them off. There is no choice of single fields. The name of the operation is never in the name of the span.
+|===
+
+== Scalars and client
+
+[cols="3,3,3"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0 |Difference
+
+|`scalars.enabled`, `scalars.<id>.enabled`, `scalars.<id>.name`
+|`graphql.schema.scalars.disabled`, `aliases`
+|Built-in scalars of 6.0 only, see below.
+
+|`scalars.<id>.format`, `scalars.compatibility`, `scalars.zone-conversion-enabled`, `scalars.zone`
+|-
+|
+
+|`client.clients.<name>.service-id`, `url`, `endpoint`
+|`@GraphQLClient(id = "...", path = "...")` and `micronaut.http.services.<id>.*`
+|
+
+|`client.subscriptions.connection-ack-timeout` (`10s`)
+|`graphql.client.connection-ack-timeout` (`10s`)
+|
+
+|`client.subscriptions.max-pending-results` (`64`)
+|`graphql.client.max-buffered-events` (`1024`)
+|The closest setting.
+|===
+
+The built-in scalars of 6.0 are `Long`, `BigInteger`, `BigDecimal`, `Date`, `Time`, `LocalDateTime`, `DateTime` and `Upload`, see <<code-first, Code-first Schemas>>. To keep a Tools name for one of them, set an alias: `Date: LocalDate` under `graphql.schema.scalars.aliases` wires `Date` as `LocalDate`. For another scalar, such as `Short`, `Instant`, `UUID` or `JSON`, supply a api:graphql.binding.GraphQLScalarProvider[] bean, or take it from `graphql-java-extended-scalars` where that library has it.
+
+`Date` changes its meaning. It is a timestamp (`java.util.Date`) in GraphQL Tools and a calendar date in 6.0. A built-in date-time or time scalar of 6.0 leaves out seconds that are zero, as in `2026-12-11T10:15Z`, and `DateTime` neither writes nor accepts a region such as `[Europe/Paris]`. If released clients depend on the old format, supply the scalar.
+
+[[tools-error-codes]]
+== Error codes
+
+Micronaut GraphQL Tools puts its code in `extensions.code`. Micronaut GraphQL 6.0 puts it in `extensions.classification`, and copies it to `extensions.code` when `graphql.execution.errors.code-extension` is `true`.
+
+The statuses in the table are those of an `application/graphql-response+json` response. A request without an `Accept` header gets `application/json` from GraphQL Tools and `application/graphql-response+json` from 6.0. To keep `application/json` and the status `200`, see <<http-legacy-status-codes, Legacy status codes>>.
+
+[cols="3,3,2,3,2"]
+|===
+|Situation |Tools code |Tools status |6.0 |6.0 status
+
+|Exception that nothing handles
+|`INTERNAL_ERROR`
+|`200`
+|`INTERNAL_ERROR`, with `errorId`
+|`200`
+
+|Anonymous user on a secured field
+|`UNAUTHENTICATED`
+|`200`
+|`UNAUTHORIZED`
+|`200`
+
+|User without the role
+|`FORBIDDEN`
+|`200`
+|`FORBIDDEN`
+|`200`
+
+|Operation timeout
+|`EXECUTION_TIMEOUT`
+|`200`, or as configured
+|`TIMEOUT`
+|`503`, or as configured
+
+|Executor rejects the work
+|`EXECUTION_REJECTED`
+|`200`, or as configured
+|`INTERNAL_ERROR`, with `errorId`, for each field whose resolver is rejected
+|`200`
+
+|Application shuts down, with `graphql.execution.timeout` set
+|-
+|-
+|`UNAVAILABLE`
+|`503`
+
+|Persisted query not found
+|`PERSISTED_QUERY_NOT_FOUND`
+|`400`
+|`code` `PERSISTED_QUERY_NOT_FOUND`, classification `PERSISTED_DOCUMENT_NOT_FOUND`
+|`422`
+
+|Malformed `persistedQuery` extension
+|`PERSISTED_QUERY_NOT_SUPPORTED`
+|`400`
+|`BAD_REQUEST`
+|`400`
+
+|Hash does not match the document
+|`PERSISTED_QUERY_HASH_MISMATCH`
+|`400`
+|`BAD_REQUEST`
+|`400`
+
+|Document not on the allow list, sent with its text
+|`PERSISTED_QUERY_NOT_ALLOWED`
+|`400`
+|`PERSISTED_DOCUMENT_REQUIRED`
+|`422`
+
+|Hash not on the allow list, sent without the text
+|`PERSISTED_QUERY_NOT_ALLOWED`
+|`400`
+|`code` `PERSISTED_QUERY_NOT_SUPPORTED`, classification `PERSISTED_DOCUMENT_NOT_SUPPORTED`
+|`422`
+
+|Unknown `documentId`
+|-
+|-
+|`PERSISTED_DOCUMENT_NOT_FOUND`
+|`422`
+
+|Constraint violation
+|`CONSTRAINT_VIOLATION`, one error for each violation
+|`200`
+|`BAD_REQUEST`, one error with `violations`
+|`200`
+
+|Argument that cannot be converted
+|`INPUT_CONVERSION_FAILED`, with `coordinate` and `inputPath`
+|`200`
+|`BAD_REQUEST`, with `argument` and `expectedType`
+|`200`
+
+|Mutation over `GET`
+|`METHOD_NOT_ALLOWED`
+|`405`
+|`OPERATION_NOT_ALLOWED`
+|`405`
+
+|Too many operations on a WebSocket connection
+|`TOO_MANY_OPERATIONS`
+|-
+|`error` message without a code
+|-
+|===
+
+6.0 has no equivalent of `FIELD_TIMEOUT`, `EXECUTION_CANCELLED`, `SUBSCRIPTION_OVERFLOW`, `SHARED_CACHE_PARTITION_UNAVAILABLE`, `DATA_LOADER_UNAVAILABLE`, `INVALID_MULTIPART_REQUEST`, `HTTP_RESPONSE_UNAVAILABLE`, `CONTEXT_VALUE_ABSENT` or `CONTEXT_VALUE_AMBIGUOUS`. It has further classifications, such as `TOO_MANY_ERRORS` and `INCREMENTAL_DELIVERY_NOT_ACCEPTED`, see <<errors, Errors>>.
