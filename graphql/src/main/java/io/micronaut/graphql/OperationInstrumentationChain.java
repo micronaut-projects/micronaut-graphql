@@ -53,6 +53,10 @@ import java.util.concurrent.CompletableFuture;
  * instrumentations several times for every field, which for a list of objects is most of what
  * executing the operation costs, though they have nothing to do there.
  *
+ * <p>As the outermost instrumentation it also gives the former, and the data fetchers, the
+ * environment of a field with the data loaders of the event of a subscription that the field is
+ * part of, so that all of them see the same registry.</p>
+ *
  * @author Graeme Rocher
  * @since 6.0.0
  */
@@ -171,12 +175,12 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
 
     @Override
     public InstrumentationContext<Object> beginFieldFetch(InstrumentationFieldFetchParameters parameters, InstrumentationState state) {
-        return fields.beginFieldFetch(parameters, field(state));
+        return fields.beginFieldFetch(RegistrarDataLoaders.inEvent(parameters), field(state));
     }
 
     @Override
     public FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters, InstrumentationState state) {
-        return fields.beginFieldFetching(parameters, field(state));
+        return fields.beginFieldFetching(RegistrarDataLoaders.inEvent(parameters), field(state));
     }
 
     @Override
@@ -211,7 +215,9 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
 
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters, InstrumentationState state) {
-        return fields.instrumentDataFetcher(dataFetcher, parameters, field(state));
+        InstrumentationFieldFetchParameters inEvent = RegistrarDataLoaders.inEvent(parameters);
+        DataFetcher<?> fetcher = fields.instrumentDataFetcher(dataFetcher, inEvent, field(state));
+        return inEvent == parameters ? fetcher : RegistrarDataLoaders.inEvent(fetcher, parameters.getExecutionContext());
     }
 
     @Override

@@ -114,7 +114,7 @@ final class OperationDataLoaderSupport {
     }
 
     void configure(ExecutionInput.Builder builder, GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry) {
-        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry == null ? null : target(beanRegistry));
+        DataLoaderRegistry registry = dataLoaderRegistry(builder, request, beanRegistry == null ? null : target(beanRegistry));
         if (registry != null) {
             builder.dataLoaderRegistry(registry);
         }
@@ -125,17 +125,16 @@ final class OperationDataLoaderSupport {
      * the registrars added to a registry of their own, so that a registry bean that is not
      * request scoped is never changed.
      */
-    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request, @Nullable DataLoaderRegistry registry) {
+    private @Nullable DataLoaderRegistry dataLoaderRegistry(ExecutionInput.Builder builder, GraphQLRequest request,
+                                                            @Nullable DataLoaderRegistry registry) {
         if (dataLoaderRegistrars.isEmpty()) {
             // Avoid allocating a registry when no loaders or registrars exist, and preserve any
             // user-supplied registry bean (e.g. ScheduledDataLoaderRegistry) as configured.
             return registry;
         }
         DataLoaderInstrumentation instrumentation = dataLoaderInstrumentation();
-        DataLoaderRegistry registered = instrumentation == null
-                ? new DataLoaderRegistry()
-                // The loaders of the request, including those registered on first use, are instrumented.
-                : DataLoaderRegistry.newRegistry().instrumentation(instrumentation).build();
+        // The loaders of the request, including those registered on first use, are instrumented.
+        RegistrarDataLoaders registered = new RegistrarDataLoaders(instrumentation);
         for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
             registrar.registerDataLoaders(registered, request);
         }
@@ -148,6 +147,8 @@ final class OperationDataLoaderSupport {
                 }
             });
         }
+        registered.adopt();
+        builder.graphQLContext(context -> context.put(RegistrarDataLoaders.KEY, registered));
         if (registry != null) {
             // As DataLoaderRegistry.combine does, the loaders of the registry bean win. A registry
             // bean built with the instrumentations, as the guide shows, does not call them twice.

@@ -27,9 +27,11 @@ import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
+import graphql.execution.instrumentation.SimpleInstrumentationContext;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationFieldCompleteParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -57,7 +59,9 @@ import java.util.concurrent.Flow;
  * <p>It also records the environments of the fields whose data fetchers fail, for the
  * {@link GraphQLError} methods that take them, when the execution's context holds
  * {@link FetchEnvironments}, and registers the pending values of the data fetchers with the
- * execution's {@link InFlightFetches}, which cancelling the execution cancels.</p>
+ * execution's {@link InFlightFetches}, which cancelling the execution cancels. Each event of a
+ * subscription has data loaders of its own, copied from those of the {@link DataLoaderRegistrar}
+ * beans, whose batch functions run in the propagated context of the operation.</p>
  *
  * <p>The events of a subscription keep the order of its source, unless the execution's context
  * already says otherwise.</p>
@@ -131,11 +135,32 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     }
 
     @Override
+    public @Nullable InstrumentationContext<Object> beginFieldCompletion(
+            InstrumentationFieldCompleteParameters parameters,
+            @Nullable InstrumentationState state) {
+        ExecutionContext event = parameters.getExecutionContext();
+        // Each event of a subscription completes its root field once. beginSubscribedFieldEvent is
+        // given the execution context of the operation, not that of the event, which its fields have
+        if (event.isSubscriptionOperation() && parameters.getExecutionStrategyParameters().getPath().getLevel() == 1) {
+            RegistrarDataLoaders loaders = event.getGraphQLContext().get(RegistrarDataLoaders.KEY);
+            if (loaders != null) {
+                loaders.beginEvent(event);
+                return SimpleInstrumentationContext.whenCompleted((result, failure) -> loaders.endEvent(event));
+            }
+        }
+        return super.beginFieldCompletion(parameters, state);
+    }
+
+    @Override
     public @Nullable InstrumentationState createState(InstrumentationCreateStateParameters parameters) {
         // looked up once for the execution, not for each field
         GraphQLContext context = parameters.getExecutionInput().getGraphQLContext();
         FetchEnvironments environments = context.get(FetchEnvironments.KEY);
         InFlightFetches fetches = context.get(InFlightFetches.KEY);
+        RegistrarDataLoaders loaders = context.get(RegistrarDataLoaders.KEY);
+        if (loaders != null) {
+            loaders.start(context.get(PropagatedContext.class));
+        }
         return environments == null && fetches == null ? null : new FetchState(environments, fetches);
     }
 
