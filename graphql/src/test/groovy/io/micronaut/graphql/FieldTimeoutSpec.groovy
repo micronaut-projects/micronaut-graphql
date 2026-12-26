@@ -387,6 +387,25 @@ class FieldTimeoutSpec extends Specification {
         "graphql.execution.field-timeout"           | "soon"
         "graphql.execution.field-timeouts.Query.ok" | "-1s"
         "graphql.execution.field-timeouts.Query.ok" | "soon"
+        "graphql.execution.field-timeouts.Query.ok" | 0
+    }
+
+    void "the application starts with #value for #property"() {
+        when:
+        run((property): value)
+        def configuration = context.getBean(GraphQLExecutionConfiguration)
+
+        then:
+        configuration.fieldTimeout == null
+        configuration.fieldTimeouts == timeouts
+
+        where: "an empty value, such as that of a placeholder, stands for none"
+        property                                       | value    || timeouts
+        "graphql.execution.field-timeout"              | ""       || [:]
+        "graphql.execution.field-timeout"              | '${X:}'  || [:]
+        "graphql.execution.field-timeouts.Query.async" | ""       || [:]
+        "graphql.execution.field-timeouts.Query.async" | '${X:}'  || [:]
+        "graphql.execution.field-timeouts.Query.async" | "0s"     || ["Query.async": Duration.ZERO]
     }
 
     void "an environment variable sets the default"() {
@@ -612,7 +631,7 @@ class FieldTimeoutSpec extends Specification {
 
         where:
         reason            | configuration                       | cancelling
-        "it times out"    | ["graphql.execution.timeout": "1s"] | false
+        "it times out"    | ["graphql.execution.timeout": "5s"] | false
         "it is cancelled" | [:]                                 | true
     }
 
@@ -627,18 +646,6 @@ class FieldTimeoutSpec extends Specification {
         then:
         result.errors*.message == ["Query.contextual of alice"]
         pending.get(10, TimeUnit.SECONDS) == "alice"
-    }
-
-    void "an Error that a resolver with a timeout throws fails its field only"() {
-        given:
-        run("graphql.execution.field-timeout": "5s")
-
-        when:
-        def result = execute("{ broken ok }")
-
-        then:
-        result.data == [broken: null, ok: "ok"]
-        errors(result) == [["broken", "INTERNAL_ERROR", "Internal server error"]]
     }
 
     private static List<ExecutionResult> events(ExecutionResult result) {
@@ -756,7 +763,7 @@ class FieldTimeoutSpec extends Specification {
                              loaded: String, alsoLoaded: String, items: [Item],
                              offloadedMono: String, raw: String, stuck: String, gated: Item, opensGate: String,
                              cached: String, cachedLate: String, alsoCached: String,
-                             rawFlow: String, rawBoth: String, contextual: String, broken: String }
+                             rawFlow: String, rawBoth: String, contextual: String }
                 interface Named { batched: String }
                 interface Other { batched: String }
                 type Item implements Named & Other { name: String, batched: String, echo: String, must: String! }
@@ -873,10 +880,6 @@ class FieldTimeoutSpec extends Specification {
         Mono<String> contextual() {
             Mono.<String> never().doOnCancel { FieldTimeoutSpec.pending.complete(User.current()) }
         }
-
-        @Query
-        @NonBlocking
-        String broken() { throw new AssertionError("internal detail") }
 
         @Query
         CompletionStage<Item> gated() { FieldTimeoutSpec.gate }

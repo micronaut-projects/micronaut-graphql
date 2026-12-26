@@ -52,11 +52,12 @@ final class FieldTimeoutCheck implements ApplicationEventListener<StartupEvent> 
 
     @Override
     public void onApplicationEvent(StartupEvent event) {
-        for (String coordinate : properties.getProperties(KEY, StringConvention.RAW).keySet()) {
-            if (!configuration.getFieldTimeouts().containsKey(coordinate)) {
+        properties.getProperties(KEY, StringConvention.RAW).forEach((coordinate, value) -> {
+            // an empty value stands for none
+            if (!configuration.getFieldTimeouts().containsKey(coordinate) && !value.toString().isEmpty()) {
                 throw new ConfigurationException(KEY + "." + coordinate + " is not a duration, such as 500ms, or 0s for no timeout");
             }
-        }
+        });
         if (!configuration.getFieldTimeouts().isEmpty()) {
             // asking for the schema builds a bean that is behind a proxy, such as a refreshable one
             List<GraphQLSchema> schemas = beanContext.getBeansOfType(GraphQL.class).stream().map(GraphQL::getGraphQLSchema).toList();
