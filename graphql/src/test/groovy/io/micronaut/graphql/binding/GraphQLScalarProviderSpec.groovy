@@ -37,6 +37,7 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.exceptions.BeanInstantiationException
 import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
@@ -152,6 +153,24 @@ class GraphQLScalarProviderSpec extends Specification {
         cleanup:
         context.close()
         log.detachAppender(logged)
+    }
+
+    void "a built-in scalar that is disabled as well as renamed is not reported as renamed"() {
+        when:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC + "Disabled",
+            "graphql.schema.scalars.disabled": ["Date"],
+            "graphql.schema.scalars.aliases.Date": "LocalDate"
+        ])
+        context.getBean(GraphQL)
+
+        then: "the alias has no scalar either, so to declare it would not help"
+        def e = thrown(BeanInstantiationException)
+        e.message.contains("'Date'")
+        !e.message.contains("renames")
+
+        cleanup:
+        context?.close()
     }
 
     void "RuntimeWiringConfigurer overrides GraphQLScalarProvider"() {
@@ -388,6 +407,24 @@ class GraphQLScalarProviderSpec extends Specification {
     @GraphQLApi
     @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecOnce")
     static class OnceApi {
+        @Query
+        String day() {
+            return "monday"
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecDisabled")
+    static class DisabledSchema implements TypeDefinitionRegistryConfigurer {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("scalar Date type Query { day: Date! }"))
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecDisabled")
+    static class DisabledApi {
         @Query
         String day() {
             return "monday"

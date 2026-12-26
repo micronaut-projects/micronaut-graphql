@@ -172,7 +172,7 @@ final class GraphQLApiFactory {
         wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), wiring);
         RuntimeWiring runtimeWiring = buildWiring(wiring, defaultDataFetcher);
         if (schemaFactory == null) {
-            checkRenamedScalars(registry, runtimeWiring, configuration.getScalars().getAliases());
+            checkRenamedScalars(registry, runtimeWiring, configuration.getScalars());
         }
         if (configuration.isCheckUnwiredDirectives() && schemaFactory == null) {
             SchemaDirectiveCheck.check(registry, runtimeWiring, configuration.getInertDirectives());
@@ -258,14 +258,16 @@ final class GraphQLApiFactory {
      * implementation: an alias renames the built-in when the application runs, after the schema,
      * written by hand or generated at compile time, has named it.
      */
-    private static void checkRenamedScalars(TypeDefinitionRegistry registry, RuntimeWiring wiring, Map<String, String> aliases) {
+    private static void checkRenamedScalars(TypeDefinitionRegistry registry, RuntimeWiring wiring,
+                                            GraphQLSchemaConfiguration.ScalarsConfiguration configuration) {
         // a subclass of NoopWiringFactory provides what it overrides
         if (wiring.getWiringFactory().getClass() != NoopWiringFactory.class) {
             // the factory may provide the scalar
             return;
         }
-        aliases.forEach((name, alias) -> {
-            if (registry.scalars().containsKey(name) && !wiring.getScalars().containsKey(name)) {
+        configuration.getAliases().forEach((name, alias) -> {
+            // a disabled scalar has no implementation under its alias either
+            if (!configuration.getDisabled().contains(name) && registry.scalars().containsKey(name) && !wiring.getScalars().containsKey(name)) {
                 throw new ConfigurationException(("The GraphQL schema declares the scalar '%1$s', but %3$s.%1$s renames the built-in"
                         + " scalar to '%2$s'. A schema generated from classes needs the name at compile time too: set the annotation"
                         + " processor option micronaut.graphql.schema.scalars, such as java.time.LocalDate=LocalDate. An SDL file"
