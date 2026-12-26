@@ -10,7 +10,7 @@ pluginManagement {
 }
 
 plugins {
-    id("io.micronaut.build.shared.settings") version "8.2.10"
+    id("io.micronaut.build.shared.settings") version "8.4.0"
 }
 
 enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
@@ -29,6 +29,8 @@ micronautBuild {
     importMicronautCatalog("micronaut-micrometer")
     importMicronautCatalog("micronaut-tracing")
     importMicronautCatalog("micronaut-sourcegen")
+    // until Micronaut Core 5.4.0 is released
+    requiresDevelopmentVersion("micronaut-core", "claude/typescript-spike-tsc-api")
 }
 
 rootProject.name = 'graphql-parent'
@@ -68,6 +70,12 @@ include 'docs-examples:client-java'
 include 'docs-examples:client-kotlin'
 include 'docs-examples:client-groovy'
 include 'docs-examples:client-python'
+include 'docs-examples:hello-world-typescript'
+include 'docs-examples:guide-typescript'
+include 'docs-examples:code-first-typescript'
+include 'docs-examples:security-typescript'
+include 'docs-examples:microprofile-typescript'
+include 'docs-examples:client-typescript'
 
 [
         "chat",

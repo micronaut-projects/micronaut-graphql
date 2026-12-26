@@ -8,7 +8,10 @@ snippet::io.micronaut.graphql.docs.BookTest[project-base="docs-examples/guide", 
 <1> Navigate nested response fields (`books[0].author.name`) and deserialize values using your application's `JsonMapper`.
 <2> Load test documents from `src/test/resources/graphql-test/<name>.graphql` (or `.gql`).
 
-Assertion failures throw `AssertionError`, working identically with JUnit 5, Spock, Kotlin, and Python tests.
+Assertion failures throw `AssertionError`, working identically with JUnit 5, Spock, Kotlin, Python, and TypeScript tests.
+
+[.lang-typescript]
+NOTE: `GraphQLTester` waits for the response, and a TypeScript test runs on an event loop, which must not wait. Annotate the test class with `@ExecuteOn(TaskExecutors.BLOCKING)`, so that its methods run on a thread that may.
 
 == Errors
 

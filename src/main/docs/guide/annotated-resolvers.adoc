@@ -4,6 +4,9 @@ Add the annotation processor:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
+[.lang-typescript]
+NOTE: For TypeScript, put `micronaut-graphql-processor` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application]. Pass the options of the processor, such as `-Amicronaut.graphql.schema.dir`, to the tool too.
+
 In Kotlin, add it to the `ksp` configuration with KSP, or to the `kapt` configuration with kapt. With KSP, pass the processor options with `ksp { arg(...) }`, and declare the schema directory as an input of `kspKotlin`, as <<recompiling-sdl, below>>.
 
 The processor supports incremental compilation: with Gradle, pass `-Amicronaut.processing.incremental=true` to `javac`, or `kapt { arguments { arg("micronaut.processing.incremental", "true") } }` to kapt, as the Micronaut Gradle plugin does; KSP compiles incrementally with `ksp.incremental=true`, its default. An incremental compilation reads the resolvers of all the `@GraphQLApi` classes, the unchanged ones included, and compiles a module again when the GraphQL module of a dependency changes. When a dependency that had no `@GraphQLApi` classes gets some, compile the modules that depend on it again from clean: Gradle does not tell the processor about a class that is new on the classpath.
@@ -55,6 +58,9 @@ snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide"
 <2> `@Query`, `@Mutation`, and `@Subscription` bind a method to a field of the matching root type (`Query`, `Mutation`, `Subscription`, or the types declared in `schema` / `extend schema`). The field name is the method name, or the annotation's value. Use `@GraphQLQuery` as an alias when sharing a class with Micronaut Data's `@Query`.
 <3> Method parameters bind to field arguments by name. Input objects are instantiated from arguments via bean introspection.
 <4> `@Field` binds a method to a field on an object type. The `@Source` parameter receives the parent object and determines the target GraphQL type (its `@GraphQLName` or simple class name). Specify `@Field(type = "...")` to target a different GraphQL object type explicitly, such as when `@Source` is a shared supertype. The type must be an object type: the processor rejects an interface, so resolve a field that an interface declares with a method for each object type that implements it.
+
+[.lang-typescript]
+NOTE: In TypeScript, `@OneObject` gives the class one instance for all event loops, which its state needs: without it, every event loop has an instance with books of its own.
 
 Any schema field without a `@Field` method is read directly from the matching property on the returned type (such as `Book#title()`). Annotate returned types with `@Introspected` or `@Serdeable` so property lookup avoids reflection:
 
@@ -172,6 +178,9 @@ ksp {
 
 where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
 
+[.lang-typescript]
+NOTE: For TypeScript, declare the directory as an input of the task that runs the TypeScript compile tool, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+
 The runtime builds the schema that the module was compiled with, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the schema is not built when an SDL file on the classpath changed, was added or was deleted since its module compiled, and the error names the file (see <<schema-errors, When the schema is built>>). A deletion is found only while the classpath still has another of the files that the module compiled with: when every file is deleted, as when the module had a single SDL file, the check does not fail, and the application runs with the schema the module was compiled with. The check compares a hash of each file with the hash that the compilation recorded, and parses nothing. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
 
 An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed file still fails the check, but an added one does not, nor a deleted one whose path another entry still has a copy at. Declare the schema directory as an input of the compilation, as above, so that adding or deleting a file recompiles the module.
@@ -287,7 +296,13 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 
 The value of an `InputValue` is validated by the annotations of its type argument. `@Valid InputValue<BookInput>` would not validate the `BookInput`, so it fails the build: write `InputValue<@Valid BookInput>`. kapt does not keep the annotations of type arguments, so a Kotlin module needs KSP for them.
 
+[.lang-typescript]
+NOTE: TypeScript cannot annotate a type argument. Check the value of an `InputValue` in the resolver method instead.
+
 Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. The publisher that a `@Subscription` method returns is subscribed to, asked for events and cancelled in that context too. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
+
+[.lang-typescript]
+NOTE: The code of a resolver method written in TypeScript runs on an event loop, whichever thread calls it. `await` what blocks, or annotate the method with `@ExecuteOn`, see https://docs.micronaut.io/latest/guide/#tsAsync[Promises and Blocking Calls].
 
 == Configuration
 
@@ -308,6 +323,9 @@ include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQ
 == Batched fields and DataLoaders
 
 Annotating a `@Field` method with api:graphql.annotation.Batched[] resolves the field once per selection level for all parent objects instead of once per object. The `@Source` parameter must be a `List` or `Set`, and the method returns a `Map` keyed by source object, directly or in a `CompletionStage` or `Mono`. A method that takes a `List` can instead return an aligned `List`, or a stream, such as a `Flux`, of the value of each object in order. A method that takes a `Set` must return a `Map`, as a `Set` does not say which value belongs to which object. `BatchLoaderEnvironment` is only available on `@Batched` methods. Set `@Batched(maxBatchSize = 50)` to chunk large batches into smaller calls (`0` means no limit). When the objects of a level are ready at different times, the level can also take more than one call, and many with <<late-loads, exhausted dispatching>>. In a subscription, which executes each event with the same data loader, an object is cached only until its value is loaded, so that the cache does not grow while the subscription lasts and each event loads the values of its own objects.
+
+[.lang-typescript]
+NOTE: In TypeScript, take an array and return the values in its order, or a `Promise` of them. The objects of data classes are copied between TypeScript and Java, so they cannot be the keys of the returned `Map`.
 
 To register named `DataLoader` instances explicitly per request instead of using `@Batched`, implement a api:graphql.DataLoaderRegistrar[] bean:
 

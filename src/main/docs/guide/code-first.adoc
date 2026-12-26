@@ -10,6 +10,8 @@ Here is the input type for `addBook`:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
+[.lang-java.lang-kotlin.lang-groovy.lang-python]
+--
 A value is nullable unless its type is primitive, it is annotated non-null, as with `@NonNull` above, or it is in a class or package annotated with JSpecify `@NullMarked`. To annotate only what can be `null`, mark the package:
 
 .src/main/java/example/package-info.java
@@ -21,7 +23,13 @@ package example;
 import org.jspecify.annotations.NullMarked;
 ----
 
-There, `List<Book> books(@Nullable Genre genre)` gives the same field as the `books` method above. See <<code-first-nullability, Nullability>> for the details.
+There, `List<Book> books(@Nullable Genre genre)` gives the same field as the `books` method above.
+--
+
+[.lang-typescript]
+A value is nullable unless its type is primitive, it is annotated non-null, or its class is annotated with JSpecify `@NullMarked`, as those above are. In such a class, only what is typed with `| null` is nullable. TypeScript has no annotations of packages, so annotate each class.
+
+See <<code-first-nullability, Nullability>> for the details.
 
 The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with an underscore for each other character, followed by an underscore and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
 
@@ -173,6 +181,7 @@ Language notes:
 
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
+* *TypeScript*: `| null` makes a value nullable, as `@Nullable` does. Annotate the class with `@NullMarked` to make the others non-null, the elements of lists included. The `int` and `long` types of `"micronaut"` map to `Int` and `Long`, and `number` maps to `Float`.
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables, wildcards without an upper bound such as `?` or `? super Book`), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
 
@@ -259,6 +268,7 @@ Which comments the processor sees depends on the compiler:
 | kapt | KDoc, which kapt keeps in the Java stubs that javac compiles.
 | Groovy | Groovydoc, only when the compiler keeps it, with the `groovydoc` optimization option: with Gradle, `groovyOptions.optimizationOptions.groovydoc = true` in the `GroovyCompile` task. Without it, only `@GraphQLDescription` describes the schema.
 | Python | Docstrings: that of the class, of the method, or the string that follows a field.
+| TypeScript | Documentation comments: that of the class, of the method, of a field, or of the constructor parameter that declares a property.
 |===
 
 A comment written for the developers of a module is not always meant for the clients of its API. The `micronaut.graphql.schema.descriptions` annotation processor option sets where the descriptions come from: `javadoc`, the default, or `none`, which leaves the documentation comments out of the schema, so that only `@GraphQLDescription` describes it:

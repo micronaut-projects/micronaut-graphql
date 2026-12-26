@@ -20,6 +20,9 @@ dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
 
 dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
 
+[.lang-typescript]
+NOTE: For TypeScript, put `micronaut-graphql-processor` and `micronaut-serde-processor` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+
 Subscriptions over `graphql-transport-ws` need the Netty HTTP client, `micronaut-http-client`, which brings `micronaut-websocket`.
 
 The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above. It also works in an application that has the server module but no `GraphQL` bean, or that sets `graphql.enabled` to `false`.
@@ -30,6 +33,9 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 <1> The service URL or service ID configured under `micronaut.http.services`, just like a declarative HTTP client. `path` configures the GraphQL HTTP endpoint path (`/graphql` by default).
 <2> api:graphql.client.annotation.GraphQLOperation[] supplies the query, mutation, or subscription document.
 <3> Method parameters bind operation variables by matching name.
+
+[.lang-typescript]
+NOTE: In TypeScript, a client is an abstract class rather than an interface. Its methods return `provided()`, imported from `"micronaut"`, which Micronaut replaces with the operation, and are declared to return a `Promise`, or an `AsyncIterable` for a subscription.
 
 Inject and invoke the client like any Micronaut bean:
 
@@ -84,6 +90,9 @@ tasks.named("compileJava") {
 ----
 
 Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
+
+[.lang-typescript]
+NOTE: For TypeScript, declare the directory as an input of the task that runs the TypeScript compile tool, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
 
 Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
 
