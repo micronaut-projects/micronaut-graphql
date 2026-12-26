@@ -273,7 +273,7 @@ final class SchemaFilesCheck {
         }
     }
 
-    private static String sha256(Path path) {
+    static String sha256(Path path) {
         try {
             return sha256(path.toUri().toURL());
         } catch (MalformedURLException e) {

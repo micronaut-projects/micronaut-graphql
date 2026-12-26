@@ -18,6 +18,8 @@ package io.micronaut.dev.graphql.compile;
 import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.dev.DevRuntime;
+import io.micronaut.dev.compile.SourceKind;
+import io.micronaut.dev.manifest.DevManifest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -97,6 +99,30 @@ public final class ChangedFilesCompiler {
                 LOG.warn("Could not compile the changed {}: {}", description, e.getMessage(), e);
                 return null;
             });
+    }
+
+    /**
+     * @param option A processor option that names a directory, absolute or relative to the project directory
+     * @return The directories that the option names for the sources of the application, of which each language has its own
+     */
+    public Set<Path> directories(String option) {
+        String argument = "-A" + option + "=";
+        DevManifest manifest = runtime.manifest();
+        Set<Path> directories = new LinkedHashSet<>();
+        for (SourceKind kind : SourceKind.values()) {
+            for (String compileOption : manifest.compileOptions(kind)) {
+                if (compileOption.startsWith(argument)) {
+                    directories.add(manifest.projectDir().resolve(compileOption.substring(argument.length())).normalize());
+                }
+            }
+        }
+        // groovyc has no processor options: the processor reads a system property of the JVM that compiles, which is this
+        // one. The other compilers ignore the property
+        String property = System.getProperty(option);
+        if (property != null && !manifest.sourceRoots(SourceKind.GROOVY).isEmpty()) {
+            directories.add(manifest.projectDir().resolve(property).normalize());
+        }
+        return directories;
     }
 
     private void compileChanged() {

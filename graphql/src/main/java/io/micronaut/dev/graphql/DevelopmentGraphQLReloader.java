@@ -62,6 +62,7 @@ import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -122,6 +123,12 @@ final class DevelopmentGraphQLReloader {
      * The extensions of GraphQL schema files.
      */
     private static final String[] SCHEMA_FILES = {"**/*.graphqls", "**/*.graphql", "**/*.gqls"};
+
+    /**
+     * The processor option that names the directory of the schema files of a module, {@code src/main/resources/graphql}
+     * by default.
+     */
+    private static final String SCHEMA_DIRECTORY_OPTION = "micronaut.graphql.schema.dir";
 
     /**
      * The resource kinds a schema file may be found under.
@@ -211,7 +218,7 @@ final class DevelopmentGraphQLReloader {
      */
     DevelopmentGraphQLReloader(BeanContext beanContext, @Nullable SchemaCompiler schemaCompiler) {
         this.beanContext = beanContext;
-        this.schemaCompiler = schemaCompiler == null ? null : schemaCompiler.forFiles(DevelopmentGraphQLReloader::warnIfStale);
+        this.schemaCompiler = schemaCompiler == null ? null : schemaCompiler.forFiles((context, files) -> warnIfStale(context, files, schemaDirectories()));
         if (beanContext instanceof WatchableBeanContext watchable) {
             // the first batch is what the GraphQL bean was, or will be, built from: only what changes after it matters
             Stream.concat(WIRING_TYPES.stream(), SCHEMA_TYPES.stream()).forEach(type ->
@@ -237,7 +244,8 @@ final class DevelopmentGraphQLReloader {
         }
         List<Path> files = Stream.concat(change.changed().stream(), change.removed().stream()).toList();
         CompiledSchema schema = CompiledSchema.of(beanContext).orElse(null);
-        List<Path> compiled = schema == null ? List.of() : files.stream().filter(file -> isCompiled(schema, change.roots(), file)).toList();
+        Set<Path> directories = schemaDirectories();
+        List<Path> compiled = schema == null ? List.of() : files.stream().filter(file -> isCompiled(schema, change.roots(), directories, file)).toList();
         if (compiled.isEmpty()) {
             recreateOrWarn(false, "the schema files " + files + CHANGED);
             return;
@@ -247,7 +255,7 @@ final class DevelopmentGraphQLReloader {
             recreateOrWarn(false, "the schema files " + files + CHANGED);
         }
         if (schemaCompiler == null) {
-            warnIfStale(beanContext, compiled);
+            warnIfStale(beanContext, compiled, directories);
         } else {
             // even for a file with the content it was compiled with: undoing an edit that did not compile clears the failure
             LOG.info("Compiling the application again for the GraphQL schema files {}, which are compiled into its classes", compiled);
@@ -255,14 +263,26 @@ final class DevelopmentGraphQLReloader {
         }
     }
 
-    private static boolean isCompiled(CompiledSchema schema, List<Path> roots, Path file) {
-        return roots.stream()
+    /**
+     * @return The directories that the processor option names, if the development runtime runs the application. The
+     * annotation processor may record a file of such a directory at another path than that in the resource root
+     */
+    private Set<Path> schemaDirectories() {
+        return schemaCompiler == null ? Set.of() : schemaCompiler.directories(SCHEMA_DIRECTORY_OPTION);
+    }
+
+    private static boolean isCompiled(CompiledSchema schema, List<Path> roots, Set<Path> directories, Path file) {
+        return directories.stream().anyMatch(file::startsWith) || roots.stream()
             .filter(file::startsWith)
             .anyMatch(root -> schema.contains(root.relativize(file).toString().replace(File.separatorChar, '/')));
     }
 
-    private static void warnIfStale(BeanContext context, List<Path> compiled) {
-        if (CompiledSchema.of(context).filter(schema -> schema.isStale() || compiled.stream().anyMatch(schema::isDeleted)).isPresent()) {
+    private static boolean isStale(CompiledSchema schema, Path file, Set<Path> directories) {
+        return schema.isDeleted(file) || directories.stream().filter(file::startsWith).anyMatch(directory -> schema.isStale(directory, file));
+    }
+
+    private static void warnIfStale(BeanContext context, List<Path> compiled, Set<Path> directories) {
+        if (CompiledSchema.of(context).filter(schema -> schema.isStale() || compiled.stream().anyMatch(file -> isStale(schema, file, directories))).isPresent()) {
             LOG.warn("The GraphQL schema files {} are compiled into the application by the annotation processor, and the development"
                 + " runtime did not compile their module: the application keeps serving the schema it was compiled with. Compile the"
                 + " module with the build tool, with its schema directory declared as an input of the compilation", compiled);

@@ -770,6 +770,71 @@ class GraphQLReloadTest {
     }
 
     @Test
+    void aSchemaDirectoryThatIsAResourceRootIsCompiledAgain() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            // the processor records the file as graphql/book.graphqls, which is book.graphqls in the resource root
+            Path schema = Files.createDirectories(project.resolve("src/main/sdl")).resolve("book.graphqls");
+            Files.writeString(schema, BOOK_SCHEMA);
+            startBooksOf(harness, "src/main/sdl");
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            int generation = harness.generation();
+            Files.writeString(schema, BOOK_SCHEMA_WITH_PAGES);
+            harness.runtime().changed(Set.of(schema), Set.of());
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+
+            // a file is added, whose field no method resolves, and deleted again
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            generation = harness.generation();
+            Path more = Files.writeString(schema.resolveSibling("more.graphqls"), "extend type Query { again: Book }");
+            harness.runtime().changed(Set.of(more), Set.of());
+            await("The added file is compiled", () -> harness.runtime().lastFailure().isPresent());
+            Files.delete(more);
+            harness.runtime().changed(Set.of(), Set.of(more));
+            await("The sources compile without the file", () -> harness.runtime().lastFailure().isEmpty());
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertEquals(generation, harness.generation());
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
+    void theDeveloperIsToldToCompileASchemaDirectoryThatIsAResourceRoot() throws Exception {
+        Path schema = Files.createDirectories(project.resolve("src/main/sdl")).resolve("book.graphqls");
+        Files.writeString(schema, BOOK_SCHEMA);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            startBooksOf(harness, "src/main/sdl");
+        }
+        // the classes are those that the build tool compiled: the harness deletes its own when it starts
+        Files.move(project.resolve("build/classes"), project.resolve("compiled"));
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.manifest("compile.mode", "build-tool");
+            harness.manifest("compile.java.output", "compiled");
+            harness.manifest("reloadable", "compiled");
+            startBooksOf(harness, "src/main/sdl");
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            int generation = harness.generation();
+            Files.writeString(schema, BOOK_SCHEMA_WITH_PAGES);
+            harness.runtime().changed(Set.of(schema), Set.of());
+            await("The reloader warns of the changed file", () -> warned(appender, "Compile the module with the build tool"));
+            appender.list.clear();
+            Files.delete(schema);
+            harness.runtime().changed(Set.of(), Set.of(schema));
+            await("The reloader warns of the deleted file", () -> warned(appender, "Compile the module with the build tool"));
+            assertEquals(generation, harness.generation());
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
     void theReloaderExistsInDevelopmentModeOnly() throws Exception {
         try (ApplicationContext context = ApplicationContext.run()) {
             assertFalse(context.containsBean(Class.forName(RELOADER)));
@@ -783,6 +848,18 @@ class GraphQLReloadTest {
     private static void startBooks(ReloadHarness harness) {
         harness.property("micronaut.server.port", "-1");
         harness.resource(SCHEMA_FILE, BOOK_SCHEMA);
+        harness.source("example.Book", BOOK);
+        harness.source("example.BookApi", BOOK_API.formatted("one"));
+        harness.start();
+    }
+
+    /**
+     * Starts the application with the schema files of a directory that is a resource root too.
+     */
+    private static void startBooksOf(ReloadHarness harness, String directory) {
+        harness.manifest("resources.other", directory);
+        harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=" + directory);
+        harness.property("micronaut.server.port", "-1");
         harness.source("example.Book", BOOK);
         harness.source("example.BookApi", BOOK_API.formatted("one"));
         harness.start();

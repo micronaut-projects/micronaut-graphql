@@ -20,10 +20,14 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.BeanDefinition;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The SDL files whose definitions the annotation processor compiled into the classes that the
@@ -114,6 +118,31 @@ public final class CompiledSchema {
         return modules.stream()
                 .flatMap(module -> module.files().stream())
                 .anyMatch(compiled -> file.endsWith(compiled.path()) && classLoader.getResource(compiled.path()) == null);
+    }
+
+    /**
+     * @param directory a directory that the annotation processor reads the SDL files of a module from
+     * @param file      an SDL file in it that changed while the application runs
+     * @return whether no module was compiled with the file as it is now. {@link #isStale()} does not
+     * find that of a directory such as {@code src/main/sdl}, whose files are on the classpath, if at
+     * all, at another path than the one the module lists
+     */
+    public boolean isStale(Path directory, Path file) {
+        String relative = directory.relativize(file).toString().replace('\\', '/');
+        Set<String> paths = modules.stream()
+                .map(GraphQLModules::root)
+                .filter(Objects::nonNull)
+                .map(root -> root.isEmpty() ? relative : root + "/" + relative)
+                .collect(Collectors.toSet());
+        List<GraphQLModules.SchemaFile> compiled = modules.stream()
+                .flatMap(module -> module.files().stream())
+                .filter(candidate -> paths.contains(candidate.path()))
+                .toList();
+        if (Files.isRegularFile(file)) {
+            String sha256 = SchemaFilesCheck.sha256(file);
+            return !paths.isEmpty() && compiled.stream().noneMatch(candidate -> candidate.sha256().equals(sha256));
+        }
+        return compiled.stream().anyMatch(candidate -> classLoader.getResource(candidate.path()) == null);
     }
 
     /**

@@ -25,8 +25,6 @@ import io.micronaut.context.watch.ResourceChange;
 import io.micronaut.context.reload.ResourceKind;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.dev.DevRuntime;
-import io.micronaut.dev.manifest.DevManifest;
-import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.graphql.compile.ChangedFilesCompiler;
 import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
@@ -46,7 +44,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Collection;
 import java.util.HexFormat;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -98,13 +95,7 @@ final class DevelopmentGraphQLClientReloader {
      */
     private static final String DIRECTORY_OPTION = "micronaut.graphql.client.dir";
 
-    /**
-     * The argument that passes the option to the compiler.
-     */
-    private static final String DIRECTORY_ARGUMENT = "-A" + DIRECTORY_OPTION + "=";
-
     private final BeanContext beanContext;
-    private final DevRuntime runtime;
     private final ChangedFilesCompiler compiler;
     /**
      * The resource roots of every kind, as the watches tell them.
@@ -117,7 +108,6 @@ final class DevelopmentGraphQLClientReloader {
      */
     DevelopmentGraphQLClientReloader(BeanContext beanContext, DevRuntime runtime) {
         this.beanContext = beanContext;
-        this.runtime = runtime;
         this.compiler = new ChangedFilesCompiler(runtime, "GraphQL client files",
             (context, files) -> warnIfStale(files, directories(), clients(context)));
         if (beanContext instanceof WatchableBeanContext watchable) {
@@ -159,21 +149,7 @@ final class DevelopmentGraphQLClientReloader {
      * @return The directories that the annotation processor may have read the files of the clients from
      */
     private Set<Path> directories() {
-        Set<Path> directories = new LinkedHashSet<>();
-        DevManifest manifest = runtime.manifest();
-        for (SourceKind kind : SourceKind.values()) {
-            for (String option : manifest.compileOptions(kind)) {
-                if (option.startsWith(DIRECTORY_ARGUMENT)) {
-                    directories.add(manifest.projectDir().resolve(option.substring(DIRECTORY_ARGUMENT.length())).normalize());
-                }
-            }
-        }
-        // groovyc has no processor options: the processor reads a system property of the JVM that compiles, which is this
-        // one. The other compilers ignore the property
-        String property = System.getProperty(DIRECTORY_OPTION);
-        if (property != null && !manifest.sourceRoots(SourceKind.GROOVY).isEmpty()) {
-            directories.add(manifest.projectDir().resolve(property).normalize());
-        }
+        Set<Path> directories = compiler.directories(DIRECTORY_OPTION);
         // of every root, not only those of the file that changed: a client may name a file of another root
         roots.forEach(root -> directories.add(root.resolve(DEFAULT_DIRECTORY).normalize()));
         return directories;
