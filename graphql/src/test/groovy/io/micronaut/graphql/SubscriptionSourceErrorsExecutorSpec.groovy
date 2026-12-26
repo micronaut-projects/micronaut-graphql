@@ -77,6 +77,40 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
         "assertion" | "Internal server error"
     }
 
+    void "the events whose fields are in progress as the source fails are delivered before its error"() {
+        given:
+        SchemaFactory.later = (1..3).collect { new CompletableFuture<Object>() }
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("subscription { slow { n later } }").build()).toCompletableFuture().join()
+
+        when: "the source has given its events and failed, before any event is complete"
+        CompletableFuture<List<Signal<ExecutionResult>>> signals = Flux.from(result.<Publisher<ExecutionResult>> getData())
+                .materialize().collectList().toFuture()
+
+        then:
+        !signals.done
+
+        when:
+        SchemaFactory.later.eachWithIndex { future, i -> future.complete(i + 1) }
+
+        then:
+        def received = signals.get(10, TimeUnit.SECONDS)
+        received*.onNext == [true, true, true, true, false]
+        received.last().onComplete
+        received[0..2]*.get()*.getData() == (1..3).collect { [slow: [n: it, later: it]] }
+        !received[3].get().dataPresent
+        received[3].get().errors*.message == ["Handled"]
+    }
+
+    void "a source fails the stream of an execution that the executor does not run"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQL).execute("subscription { handled }")
+        Signal<ExecutionResult> signal = Flux.from(result.<Publisher<ExecutionResult>> getData()).materialize().blockFirst()
+
+        then: "nothing else would tell of its failure"
+        StreamErrors.unwrap(signal.throwable) instanceof IllegalStateException
+    }
+
     void "a fatal error of a source that #how it fails the stream"() {
         when:
         List<Signal<ExecutionResult>> signals = signals(field)
@@ -186,6 +220,7 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
     static class SchemaFactory {
 
         static CompletableFuture<Object> pending
+        static List<CompletableFuture<Object>> later
 
         @Bean
         @Singleton
@@ -194,15 +229,21 @@ class SubscriptionSourceErrorsExecutorSpec extends Specification {
                 type Query { hello: String }
                 interface Named { name: String }
                 type Thing implements Named { name: String }
+                type Slow { n: Int, later: Int }
                 type Subscription {
                     handled: Int, thrown: Int, deferred: Int, assertion: Int, fatal: Int, fatalThrow: Int, unresolved: Named,
-                    flow: Int, both: Int, failed: Int, whose: String
+                    flow: Int, both: Int, failed: Int, whose: String, slow: Slow
                 }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Named")
                             .typeResolver({ throw new IllegalStateException("No type") } as TypeResolver))
+                    .type(TypeRuntimeWiring.newTypeWiring("Slow")
+                            .dataFetcher("later", { SchemaFactory.later[it.source.n - 1] } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
+                            .dataFetcher("slow", {
+                                Flux.range(1, 3).map { [n: it] }.concatWith(Flux.error(new IllegalStateException()))
+                            } as DataFetcher)
                             .dataFetcher("handled", { Flux.error(new IllegalStateException()) } as DataFetcher)
                             .dataFetcher("thrown", { throwing(new IllegalStateException()) } as DataFetcher)
                             .dataFetcher("deferred", {
