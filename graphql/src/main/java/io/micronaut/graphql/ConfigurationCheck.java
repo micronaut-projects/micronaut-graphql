@@ -61,7 +61,7 @@ final class ConfigurationCheck {
             // an empty value stands for none
             String value = environment.getProperty(setting.key, String.class).orElse("");
             if (!value.isEmpty() && environment.getProperty(setting.key, setting.type)
-                    .filter(converted -> isExact(value, converted)).isEmpty()) {
+                    .filter(converted -> isExact(environment, setting, value, converted)).isEmpty()) {
                 throw new ConfigurationException(setting.key + ": \"" + value + "\" is no " + setting.type.getSimpleName());
             }
         }
@@ -71,12 +71,17 @@ final class ConfigurationCheck {
      * @return whether an integer is the number that is configured. Micronaut makes one of any number,
      * as YAML gives it: a larger one may become negative, or a fraction zero, which turns a limit off
      */
-    private static boolean isExact(String value, Object converted) {
+    private static boolean isExact(Environment environment, Setting setting, String value, Object converted) {
         if (!(converted instanceof Integer integer)) {
             return true;
         }
+        // the text of a Float or a Double may have fewer digits than its value
+        Object number = environment.getProperty(setting.key, Object.class).orElse(value);
         try {
-            return new BigDecimal(value).compareTo(BigDecimal.valueOf(integer)) == 0;
+            BigDecimal configured = number instanceof Float || number instanceof Double
+                    ? new BigDecimal(((Number) number).doubleValue())
+                    : new BigDecimal(value);
+            return configured.compareTo(BigDecimal.valueOf(integer)) == 0;
         } catch (NumberFormatException e) {
             // such as an infinite one
             return false;
