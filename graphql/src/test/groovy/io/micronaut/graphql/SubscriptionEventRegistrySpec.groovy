@@ -104,37 +104,34 @@ class SubscriptionEventRegistrySpec extends Specification {
     void "the registry of the operation counts what the events load, with #collector"() {
         given:
         Seen seen = context.getBean(Seen)
-        context.getBean(Loaders).collectors = collectors
+        context.getBean(Loaders).collectors = collectors as Supplier<StatisticsCollector>
 
         when:
-        List<ExecutionResult> events = execute("subscription { tick { loaded added counted { batches } } }")
+        List<ExecutionResult> events = execute("subscription { tick { loaded again: loaded } }")
 
         then:
         events.every { it.errors.isEmpty() }
 
-        and: "a batch of the operation itself, and two of each of the two events, in which the fields share the loads"
+        and: "a batch of the operation itself, and one of each of the two events, whose fields share the load"
         seen.operation.statistics.loadCount == loads
         seen.operation.statistics.batchLoadCount == batches
         seen.operation.statistics.cacheHitCount == loads - batches
-
-        and: "an event sees the same totals"
-        events*.data*.tick*.counted*.batches == during
 
         and: "no loader of an event is left"
         seen.operation.dataLoaders == [seen.operation.getDataLoader("names")]
 
         where:
-        collector                   | collectors                                    | loads | batches | during
-        "a collector for each call" | { new SimpleStatisticsCollector() }           | 9     | 5       | [3, 5]
-        "one collector"             | sharing(new ConcurrentHashMap<>())            | 9     | 5       | [3, 5]
-        "no collector"              | null                                          | 0     | 0       | [0, 0]
+        collector                   | collectors                               | loads | batches
+        "a collector for each call" | { new SimpleStatisticsCollector() }      | 5     | 3
+        "one collector"             | sharing(new SimpleStatisticsCollector()) | 5     | 3
+        "no collector"              | null                                     | 0     | 0
     }
 
     /**
-     * @return a function that gives the same collector for each name
+     * @return a supplier that gives the same collector each time
      */
-    private static Closure<StatisticsCollector> sharing(Map<String, StatisticsCollector> collectors) {
-        return { String name -> collectors.computeIfAbsent(name) { new SimpleStatisticsCollector() } }
+    private static Supplier<StatisticsCollector> sharing(StatisticsCollector collector) {
+        return { collector }
     }
 
     private List<ExecutionResult> execute(String document) {
@@ -162,7 +159,7 @@ class SubscriptionEventRegistrySpec extends Specification {
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Loaders implements DataLoaderRegistrar {
-        volatile Closure<StatisticsCollector> collectors
+        volatile Supplier<StatisticsCollector> collectors
 
         @Override
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
@@ -172,9 +169,9 @@ class SubscriptionEventRegistrySpec extends Specification {
         DataLoader<String, String> loader(String name) {
             BatchLoader<String, String> values = { List<String> keys -> CompletableFuture.completedFuture(keys) }
             def options = DataLoaderOptions.newOptions()
-            Closure<StatisticsCollector> collectors = this.collectors
+            Supplier<StatisticsCollector> collectors = this.collectors
             if (collectors != null) {
-                options.setStatisticsCollector({ collectors.call(name) } as Supplier<StatisticsCollector>)
+                options.setStatisticsCollector(collectors)
             }
             return DataLoaderFactory.newDataLoader(name, values, options.build())
         }
@@ -223,8 +220,7 @@ class SubscriptionEventRegistrySpec extends Specification {
             def types = new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { tick: Tick }
-                type Tick { failing: String, failingLater: String, loaded: String, added: String, counted: Counted }
-                type Counted { batches: Int }
+                type Tick { failing: String, failingLater: String, loaded: String }
             """)
             Closure<DataLoader<String, String>> own = { DataFetchingEnvironment environment ->
                 environment.dataLoaderRegistry.computeIfAbsent("own") { loaders.loader("own") }
@@ -248,17 +244,7 @@ class SubscriptionEventRegistrySpec extends Specification {
                             } as DataFetcher)
                             .dataFetcher("loaded", { DataFetchingEnvironment environment ->
                                 environment.getDataLoader("names").load("event")
-                            } as DataFetcher)
-                            .dataFetcher("added", { DataFetchingEnvironment environment ->
-                                own(environment).load("event")
-                            } as DataFetcher)
-                            // completes once both loads of its level are dispatched
-                            .dataFetcher("counted", { DataFetchingEnvironment environment ->
-                                environment.getDataLoader("names").load("event").thenCombine(own(environment).load("event")) { a, b -> [:] }
                             } as DataFetcher))
-                    .type(TypeRuntimeWiring.newTypeWiring("Counted").dataFetcher("batches", { DataFetchingEnvironment environment ->
-                        environment.dataLoaderRegistry.statistics.batchLoadCount as int
-                    } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(types, wiring))
                     .instrumentation(new SeeingInstrumentation("own", seen))

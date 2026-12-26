@@ -58,14 +58,6 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      * The registries of the events of a subscription that are being executed.
      */
     private final Map<ExecutionContext, EventDataLoaders> events = new ConcurrentHashMap<>();
-    /**
-     * What the loaders counted that data fetchers added to the registries of events that ended.
-     */
-    private Statistics ended = new Statistics();
-    /**
-     * The collectors of such loaders that count for all events, by the name of the loader.
-     */
-    private final Map<String, StatisticsCollector> addedShared = new ConcurrentHashMap<>();
 
     RegistrarDataLoaders(@Nullable DataLoaderInstrumentation instrumentation) {
         super(new HashMap<>(), instrumentation);
@@ -114,9 +106,6 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
         EventDataLoaders loaders = events.remove(event);
         if (loaders != null) {
             loaders.dispatchAll();
-            synchronized (this) {
-                ended = ended.combine(loaders.added());
-            }
         }
     }
 
@@ -155,22 +144,6 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     private static @Nullable DataLoaderRegistry registryOf(ExecutionContext event) {
         RegistrarDataLoaders loaders = event.isSubscriptionOperation() ? event.getGraphQLContext().get(KEY) : null;
         return loaders == null ? null : loaders.events.get(event);
-    }
-
-    /**
-     * @return what the loaders of the operation counted, and those of its events, also of the ones
-     * that are complete, whose loaders are gone
-     */
-    @Override
-    public synchronized Statistics getStatistics() {
-        Statistics statistics = super.getStatistics().combine(ended);
-        for (EventDataLoaders event : events.values()) {
-            statistics = statistics.combine(event.added());
-        }
-        for (StatisticsCollector shared : addedShared.values()) {
-            statistics = statistics.combine(shared.getStatistics());
-        }
-        return statistics;
     }
 
     /**
@@ -214,8 +187,6 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      */
     private final class EventDataLoaders extends DataLoaderRegistry {
 
-        private final Set<DataLoader<?, ?>> given;
-
         EventDataLoaders() {
             super(new HashMap<>(), RegistrarDataLoaders.this.instrumentation);
             // not registered, which would add the instrumentation to them again
@@ -223,35 +194,6 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
                     loader instanceof ContextDataLoader<?, ?> registrarLoader && loader.getOptions().cacheMap().isEmpty()
                             ? registrarLoader.forEvent()
                             : loader));
-            given = Set.copyOf(dataLoaders.values());
-        }
-
-        /**
-         * @return the statistics of the operation, which the loaders of this event are part of
-         */
-        @Override
-        public Statistics getStatistics() {
-            return RegistrarDataLoaders.this.getStatistics();
-        }
-
-        /**
-         * @return what the loaders counted that data fetchers added, but for those that count with
-         * a collector of all events, which is kept instead
-         */
-        private Statistics added() {
-            Statistics statistics = new Statistics();
-            for (Map.Entry<String, DataLoader<?, ?>> entry : dataLoaders.entrySet()) {
-                DataLoader<?, ?> loader = entry.getValue();
-                if (!given.contains(loader)) {
-                    StatisticsCollector shared = sharedCollector(loader);
-                    if (shared == null) {
-                        statistics = statistics.combine(loader.getStatistics());
-                    } else {
-                        addedShared.put(entry.getKey(), shared);
-                    }
-                }
-            }
-            return statistics;
         }
     }
 
