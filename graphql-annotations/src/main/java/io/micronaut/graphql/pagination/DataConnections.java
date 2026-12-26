@@ -64,7 +64,7 @@ public final class DataConnections {
         for (int i = 0; i < content.size(); i++) {
             edges.add(new Edge<>(content.get(i), offsetCursor(offset + i)));
         }
-        return Connection.of(edges, page.hasNext(), !content.isEmpty() && offset > 0);
+        return Connection.of(edges, hasNext(page), !content.isEmpty() && offset > 0);
     }
 
     /**
@@ -84,7 +84,15 @@ public final class DataConnections {
                     .orElseThrow(() -> new IllegalArgumentException("The page has no cursor for item " + index));
             edges.add(new Edge<>(content.get(i), cursor.apply(itemCursor)));
         }
-        return Connection.of(edges, page.hasNext(), page.hasPrevious());
+        return Connection.of(edges, hasNext(page), page.hasPrevious());
+    }
+
+    /**
+     * @return whether another page follows, which none does if the page has every item: its size is
+     * then -1, which {@link Page#hasNext()} takes for the number of its items
+     */
+    private static boolean hasNext(Page<?> page) {
+        return !page.getPageable().isUnpaged() && page.hasNext();
     }
 
     /**
