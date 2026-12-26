@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding
 
 import graphql.ExecutionResult
+import graphql.schema.DataFetchingEnvironment
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
@@ -81,8 +82,9 @@ class BatchedSubscriptionSpec extends Specification {
 
         then:
         values.toSet().size() == 3
-        // nothing stays cached once an event is complete
-        shared.dataLoaders*.cacheMap*.size() == cached
+        // neither a loader nor a cached value of an event stays once it is complete
+        api.registry.dataLoaders*.cacheMap*.size() == cached
+        api.registry.is(shared) == (registry == "the application")
 
         where:
         registry          | cached
@@ -135,9 +137,12 @@ class BatchedSubscriptionSpec extends Specification {
         }
 
         volatile Sinks.Many<Item> events
+        volatile DataLoaderRegistry registry
 
         @Subscription
-        Publisher<Item> items() {
+        Publisher<Item> items(DataFetchingEnvironment environment) {
+            // the root field is fetched once, before any event, with the registry of the operation
+            registry = environment.dataLoaderRegistry
             events = Sinks.many().unicast().onBackpressureBuffer()
             return events.asFlux()
         }
