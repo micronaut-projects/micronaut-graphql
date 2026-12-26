@@ -19,8 +19,7 @@ export class ProductApiTest {
 
     @Test
     theDirectivesAreDefinedAndApplied(): void {
-        const schema = this.resourceLoader.getResourceAsStream("classpath:META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").get();
-        const sdl = new TextDecoder().decode(Uint8Array.from(schema.readAllBytes()));
+        const sdl = this.schema();
         Assertions.assertTrue(sdl.includes("directive @key(fields: String!) repeatable on OBJECT | INTERFACE"), sdl);
         Assertions.assertTrue(sdl.includes('type Product @key(fields: "id") {\n  id: ID!\n  name: String!\n}'), sdl);
     }
@@ -30,5 +29,14 @@ export class ProductApiTest {
         this.tester.document('{ product(id: "1") { name } }')
             .execute()
             .path("product.name").entity(JavaString).isEqualTo("Kettle");
+    }
+
+    private schema(): string {
+        const schema = this.resourceLoader.getResourceAsStream("classpath:META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").get();
+        try {
+            return new TextDecoder().decode(Uint8Array.from(schema.readAllBytes()));
+        } finally {
+            schema.close();
+        }
     }
 }

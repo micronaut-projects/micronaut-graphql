@@ -65,6 +65,10 @@ export class CatalogApiTest {
 
     private schema(): string {
         const schema = this.resourceLoader.getResourceAsStream("classpath:META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").get();
-        return new TextDecoder().decode(Uint8Array.from(schema.readAllBytes()));
+        try {
+            return new TextDecoder().decode(Uint8Array.from(schema.readAllBytes()));
+        } finally {
+            schema.close();
+        }
     }
 }

@@ -91,6 +91,9 @@ tasks.named("compileJava") {
 
 Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
 
+[.lang-typescript]
+NOTE: For TypeScript, declare the directory as an input of the task that runs the TypeScript compile tool, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+
 Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
 
 == Documents and variables

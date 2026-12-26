@@ -178,6 +178,9 @@ ksp {
 
 where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
 
+[.lang-typescript]
+NOTE: For TypeScript, declare the directory as an input of the task that runs the TypeScript compile tool, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+
 The runtime builds the schema that the module was compiled with, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the schema is not built when an SDL file on the classpath changed, was added or was deleted since its module compiled, and the error names the file (see <<schema-errors, When the schema is built>>). A deletion is found only while the classpath still has another of the files that the module compiled with: when every file is deleted, as when the module had a single SDL file, the check does not fail, and the application runs with the schema the module was compiled with. The check compares a hash of each file with the hash that the compilation recorded, and parses nothing. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
 
 An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed file still fails the check, but an added one does not, nor a deleted one whose path another entry still has a copy at. Declare the schema directory as an input of the compilation, as above, so that adding or deleting a file recompiles the module.
