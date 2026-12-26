@@ -1,0 +1,74 @@
+scalar YearMonth
+scalar Year
+scalar Duration
+scalar Period
+scalar Url
+scalar UUID
+scalar Locale
+scalar Currency
+scalar PositiveInt
+scalar NegativeInt
+scalar NonPositiveInt
+scalar NonNegativeInt
+scalar PositiveFloat
+scalar NegativeFloat
+scalar NonPositiveFloat
+scalar NonNegativeFloat
+scalar JSON
+
+type Query {
+    yearMonth(value: YearMonth!): YearMonth!
+    year(value: Year!): Year!
+    duration(value: Duration!): Duration!
+    period(value: Period!): Period!
+    url(value: Url!): Url!
+    uuid(value: UUID!): UUID!
+    currency(value: Currency!): Currency!
+    positiveInt(value: PositiveInt!): PositiveInt!
+    negativeInt(value: NegativeInt!): NegativeInt!
+    nonPositiveInt(value: NonPositiveInt!): NonPositiveInt!
+    nonNegativeInt(value: NonNegativeInt!): NonNegativeInt!
+    positiveFloat(value: PositiveFloat!): PositiveFloat!
+    negativeFloat(value: NegativeFloat!): NegativeFloat!
+    nonPositiveFloat(value: NonPositiveFloat!): NonPositiveFloat!
+    nonNegativeFloat(value: NonNegativeFloat!): NonNegativeFloat!
+    locale(value: Locale!): Locale!
+    "a JSON value of any shape, as a resolver receives it in an Object parameter"
+    json(value: JSON): JSON
+    "the class of what a resolver receives in an Object parameter"
+    jsonClass(value: JSON!): String!
+    "a JSON object, as a resolver receives it in a Map parameter"
+    jsonObject(value: JSON): JSON
+    jsonFields(value: JsonFieldsInput!): JsonFields!
+    "values that the scalars of their fields cannot write"
+    unwritable(kind: String!): Unwritable!
+}
+
+input JsonFieldsInput {
+    any: JSON
+    object: JSON
+}
+
+type JsonFields {
+    any: JSON
+    object: JSON
+}
+
+type Unwritable {
+    yearMonth: YearMonth
+    year: Year
+    duration: Duration
+    period: Period
+    url: Url
+    uuid: UUID
+    locale: Locale
+    currency: Currency
+    positiveInt: PositiveInt
+    negativeInt: NegativeInt
+    nonPositiveInt: NonPositiveInt
+    nonNegativeInt: NonNegativeInt
+    positiveFloat: PositiveFloat
+    negativeFloat: NegativeFloat
+    nonPositiveFloat: NonPositiveFloat
+    nonNegativeFloat: NonNegativeFloat
+}

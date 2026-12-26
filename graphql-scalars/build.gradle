@@ -1,0 +1,25 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Extended scalars for Micronaut GraphQL: durations, periods, years, JSON, URL, UUID, locale, currency and signed numbers"
+
+dependencies {
+    api(projects.micronautGraphql)
+    implementation(libs.managed.graphql.java.extended.scalars)
+
+    testAnnotationProcessor(mn.micronaut.inject.java)
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(libs.managed.graphql.java.extended.scalars)
+    testImplementation(mn.micronaut.inject.java.test)
+    testImplementation(projects.micronautGraphqlProcessor)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testRuntimeOnly(mn.snakeyaml)
+}
+
+tasks.named("compileTestJava") {
+    // the schema of the test application, which declares the scalars
+    inputs.dir("src/test/resources/graphql")
+    options.compilerArgs += "-Amicronaut.graphql.schema.dir=${file("src/test/resources/graphql")}".toString()
+}
