@@ -377,6 +377,11 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
         'List<@GraphQLScalar("Link") URI>'                     | '[Link]'
         '@GraphQLId URI'                                       | 'ID'
         '@GraphQLId List<URI>'                                 | '[ID]'
+        '@GraphQLId Area'                                      | 'ID'
+        'Optional<@GraphQLId Area>'                            | 'ID'
+        '@GraphQLId List<Area>'                                | '[ID]'
+        '@GraphQLId Coordinates'                               | 'Point'
+        '@GraphQLId @GraphQLScalar("Shape") Area'              | 'Shape'
     }
 
     void "@GraphQLScalar takes precedence over the option: #use"() {
@@ -398,6 +403,7 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
         '@GraphQLScalar("Shape") Coordinates' | 'Shape'
         'Area'                                | 'Region'
         '@GraphQLScalar("Shape") Area'        | 'Shape'
+        '@GraphQLId Area'                     | 'ID'
         '@GraphQLScalar("Link") List<URI>'    | '[Link]'
         'List<URI>'                           | '[Url]'
     }

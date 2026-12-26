@@ -568,7 +568,7 @@ final class SchemaGenerator {
         ClassElement type = JavaTypes.withoutWildcard(use.type());
         ScalarTypes.Mapping whole = scalars.collectionScalar(type);
         if (whole != null) {
-            return named(customScalar(use.scalar() != null ? use.scalar() : whole, type, at, what));
+            return wholeType(use, whole, type, at, what);
         }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement declaredElement = JavaTypes.elementType(type);
@@ -595,6 +595,15 @@ final class SchemaGenerator {
         }
         String scalar = ScalarTypes.scalarName(type);
         return named(scalar != null ? scalar(scalar, at, what) : definedType(type, at, what));
+    }
+
+    /**
+     * @return the type of a collection class that is mapped to a scalar as a whole: as for any other
+     * class, {@code @GraphQLId} takes precedence over the build options, but not over {@code @GraphQLScalar}
+     */
+    private @Nullable Type<?> wholeType(TypeUse use, ScalarTypes.Mapping whole, ClassElement type, Element at, String what) {
+        ScalarTypes.Mapping scalar = use.scalar() != null ? use.scalar() : whole;
+        return use.id() && !scalar.annotated() ? new TypeName(ScalarTypes.ID) : named(customScalar(scalar, type, at, what));
     }
 
     /**
@@ -1011,7 +1020,7 @@ final class SchemaGenerator {
         ClassElement type = JavaTypes.withoutWildcard(use.type());
         ScalarTypes.Mapping whole = scalars.collectionScalar(type);
         if (whole != null) {
-            return named(customScalar(use.scalar() != null ? use.scalar() : whole, type, at, what));
+            return wholeType(use, whole, type, at, what);
         }
         if (JavaTypes.isCollection(type)) {
             ClassElement declaredElement = JavaTypes.elementType(type);
