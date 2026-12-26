@@ -17,6 +17,7 @@ package io.micronaut.graphql
 
 import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.GraphQL
 import graphql.analysis.FieldComplexityCalculator
 import graphql.analysis.FieldComplexityEnvironment
 import graphql.schema.idl.SchemaParser
@@ -395,6 +396,25 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         then:
         result.errors.isEmpty()
         recorder.inputs.Named.graphQLContext.get(GraphQLRequest).is(request)
+
+        cleanup:
+        context.close()
+    }
+
+    void "a listener is also called for an execution of the GraphQL bean itself, whose input holds no request"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+
+        when:
+        context.getBean(GraphQL).execute(ExecutionInput.newExecutionInput("query Direct { node { id } }").build())
+
+        then:
+        ExecutionInput measured = context.getBean(RequestRecorder).inputs.Direct
+        !measured.graphQLContext.hasKey(GraphQLRequest)
+        !measured.graphQLContext.hasKey(HttpRequest)
 
         cleanup:
         context.close()

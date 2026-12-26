@@ -29,8 +29,10 @@ public interface GraphQLProtectionListener {
     /**
      * Called once per operation after depth and complexity are measured and before enforcing
      * configured limits. The {@code GraphQLContext} of the input tells which request was measured:
-     * it holds the {@link GraphQLRequest} and, for a request over HTTP or WebSocket, the
-     * {@code HttpRequest}.
+     * the default {@link GraphQLExecutor}, which also serves HTTP and WebSocket, puts the
+     * {@link GraphQLRequest} into it and, for a request over HTTP or WebSocket, the
+     * {@code HttpRequest}. Both can be missing if the application calls the {@code GraphQL} bean
+     * itself, with an input of its own.
      *
      * @param measurement    the operation's depth and complexity measurement
      * @param executionInput the input of the measured execution
