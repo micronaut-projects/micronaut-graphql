@@ -36,7 +36,10 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
 import java.util.Locale;
 import java.util.function.Function;
 
@@ -74,11 +77,11 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
             @Override
             public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
                 return switch (dataFetcherResult) {
-                    case OffsetDateTime dateTime -> dateTime.toString();
-                    case ZonedDateTime dateTime -> dateTime.toOffsetDateTime().toString();
-                    case Instant instant -> instant.atOffset(ZoneOffset.UTC).toString();
-                    case LocalDateTime dateTime -> dateTime.toString();
-                    case String text -> parse(text, CoercingSerializeException::new).toString();
+                    case OffsetDateTime dateTime -> write(dateTime);
+                    case ZonedDateTime dateTime -> write(dateTime.toOffsetDateTime());
+                    case Instant instant -> write(instant.atOffset(ZoneOffset.UTC));
+                    case LocalDateTime dateTime -> write(dateTime);
+                    case String text -> write(parse(text, CoercingSerializeException::new));
                     default -> throw new CoercingSerializeException("Expected a DateTime but was " + describe(dataFetcherResult));
                 };
             }
@@ -124,10 +127,20 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
     }
 
     /**
+     * As the built-in scalars write it: {@code toString}, but with the seconds also when they and
+     * the fraction are zero, which {@code toString} leaves out.
+     */
+    private static String write(TemporalAccessor value) {
+        return value.get(ChronoField.SECOND_OF_MINUTE) == 0 && value.get(ChronoField.NANO_OF_SECOND) == 0
+                ? DateTimeFormatter.ISO_DATE_TIME.format(value)
+                : value.toString();
+    }
+
+    /**
      * @return the date and time with an offset, or else without one, as MicroProfile GraphQL maps
      * both to {@code DateTime}
      */
-    private static Object parse(String value, Function<String, RuntimeException> error) {
+    private static TemporalAccessor parse(String value, Function<String, RuntimeException> error) {
         try {
             return OffsetDateTime.parse(value);
         } catch (DateTimeParseException withoutOffset) {

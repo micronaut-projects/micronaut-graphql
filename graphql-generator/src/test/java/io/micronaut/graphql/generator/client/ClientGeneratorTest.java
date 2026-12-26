@@ -604,6 +604,40 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void fieldMappingOfAnObjectAppliesToFragmentsOnItsInterfaces() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { item: Item, priced: Priced }
+            interface Priced { price: Money, tax: Money }
+            type Item implements Priced { price: Money, tax: Money }
+            scalar Money
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query FragmentFirst { item { ...Prices price } }
+            query FieldFirst { item { price ...Prices } }
+            query FragmentOnly { item { ...Prices } }
+            query Interface { priced { price ... on Item { tax } } }
+            fragment Prices on Priced { price tax }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Item.price", "java.math.BigDecimal", "Item.tax", "java.lang.Long",
+            "Priced.price", "java.lang.String", "Priced.tax", "java.lang.String")));
+
+        Path pkg = dir.resolve("out/example/client");
+        for (String operation : List.of("FragmentFirst", "FieldFirst", "FragmentOnly")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+            assertTrue(source.contains("@Nullable Long tax"), source);
+        }
+        String source = Fixtures.read(pkg.resolve("InterfaceQuery.java"));
+        assertTrue(source.contains("@Nullable String price"), source);
+        assertTrue(source.contains("@Nullable Long tax"), source);
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", " ")));
+        source = Fixtures.read(pkg.resolve("FragmentOnlyQuery.java"));
+        assertTrue(source.contains("@Nullable BigDecimal price"), source);
+    }
+
+    @Test
     void packageNamesMustBeValidJavaPackageNames() {
         for (String packageName : List.of("example.class", "example.true", "null.client", "example._", "example.1st", "example..client")) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new ClientGeneratorConfig(List.of(),
