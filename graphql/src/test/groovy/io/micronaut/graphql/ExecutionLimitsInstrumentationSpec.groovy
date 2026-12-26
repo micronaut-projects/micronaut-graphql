@@ -348,12 +348,12 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         "within(limit: { n: \$n })"  | "within"
     }
 
-    void "the fields below one whose arguments are invalid, and which its data fetcher does not read, are limited"() {
+    void "the fields below one whose arguments are invalid, and which its data fetcher does not read, are limited: #selection, #limit"() {
         given:
         ApplicationContext context = ApplicationContext.run([
             "spec.name": SPEC,
             "spec.weighted": "true",
-            "graphql.execution.limits.max-complexity": 3
+            "graphql.execution.limits.max-complexity": limit
         ])
         GraphQLExecutor executor = context.getBean(GraphQLExecutor)
 
@@ -363,15 +363,46 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
 
         then:
         result.errors*.message == errors
-        !errors.isEmpty() || result.getData() == [unread: [id: "1", child: [id: "2"]]]
+        result.getData() == data
 
         cleanup:
         context.close()
 
         where:
-        selection                      | errors
-        "id child { id }"              | ["maximum query complexity exceeded 4 > 3"]
-        "child { child { id child { id } } }" | ["maximum query complexity exceeded 6 > 3"]
+        selection                | limit | errors                                        | data
+        "id child { id }"        | 4     | []                                            | [unread: [id: "1", child: [id: "2"]]]
+        "id child { id }"        | 3     | ["maximum query complexity exceeded 4 > 3"]   | null
+        "sized(first: 20) { id }" | 22    | []                                            | [unread: [sized: [id: "2"]]]
+        "sized(first: 20) { id }" | 21    | ["maximum query complexity exceeded 22 > 21"] | null
+    }
+
+    void "a FieldComplexityCalculator is not given a field whose arguments are invalid as the parent of another: observe-only #observeOnly"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.unboxing": "true",
+            "graphql.execution.limits.max-complexity": 50,
+            "graphql.execution.limits.observe-only": observeOnly
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when: "the fields of a fragment are below a field with invalid arguments, and below one with valid ones"
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("""
+            query(\$n: Int = 5) { limited(first: \$n) { ...Fields } page(first: 10) { ...Fields } node { id } }
+            fragment Fields on Node { id child { id } }
+            """).variables([n: null]).build()).toCompletableFuture().join()
+
+        then: "a field below the page counts ten"
+        result.getData() == [limited: null, page: [[id: "1", child: null]], node: [id: "1"]]
+        result.errors*.path == [["limited"]]
+        recorder.measurements*.complexity() == [(1 + 1 + 2) + (1 + 10 + 11) + 2]
+
+        cleanup:
+        context.close()
+
+        where:
+        observeOnly << [true, false]
     }
 
     void "a FieldComplexityCalculator can weight the fields of a fragment by the fields around each spread"() {
@@ -467,6 +498,20 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         }
     }
 
+    /**
+     * Weights a field by the size of the page it is on, which has a size if its schema declares it.
+     */
+    @Singleton
+    @Requires(property = "spec.unboxing", value = "true")
+    static class UnboxingCalculator implements FieldComplexityCalculator {
+        @Override
+        int calculate(FieldComplexityEnvironment env, int childComplexity) {
+            FieldComplexityEnvironment parent = env.parentEnvironment
+            int size = parent?.fieldDefinition?.getArgument("first") == null ? 1 : ((Integer) parent.arguments.get("first")).intValue()
+            return size + childComplexity
+        }
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Schema implements TypeDefinitionRegistryConfigurer {
@@ -485,6 +530,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
                 type Node {
                     id: ID!
                     child: Node
+                    sized(first: Int!): Node
                 }
             """))
         }
@@ -495,7 +541,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
     static class Api {
         @Query
         Map<String, Object> node() {
-            return [id: "1", child: [id: "2", child: [id: "3"]]]
+            return [id: "1", child: [id: "2", child: [id: "3"]], sized: [id: "2"]]
         }
 
         @Query

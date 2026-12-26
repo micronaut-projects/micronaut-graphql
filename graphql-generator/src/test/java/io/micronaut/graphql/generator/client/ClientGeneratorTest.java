@@ -633,8 +633,43 @@ class ClientGeneratorTest {
         assertTrue(source.contains("@Nullable Long tax"), source);
 
         ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", " ")));
-        source = Fixtures.read(pkg.resolve("FragmentOnlyQuery.java"));
-        assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        for (String operation : List.of("FragmentFirst", "FieldFirst", "FragmentOnly")) {
+            source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
+    }
+
+    @Test
+    void fieldMappingDoesNotDependOnTheOrderOfTheSelections() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { item: Item, priced: Priced }
+            interface Priced { price: Money }
+            interface Costed { price: Money }
+            type Item implements Priced & Costed { price: Money }
+            scalar Money
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query PricedFirst { item { ... on Priced { price } ... on Costed { price } price } }
+            query CostedFirst { item { price ... on Costed { price } ... on Priced { price } } }
+            query InterfaceFirst { priced { price ... on Item { price } } }
+            query ObjectFirst { priced { ... on Item { price } price } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
+
+        Path pkg = dir.resolve("out/example/client");
+        // of two interfaces, the first by its name
+        for (String operation : List.of("PricedFirst", "CostedFirst")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable Long price"), source);
+        }
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", "java.lang.Long")));
+        // the type of the field that the record is for, which other objects may be of too
+        for (String operation : List.of("InterfaceFirst", "ObjectFirst")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
     }
 
     @Test
