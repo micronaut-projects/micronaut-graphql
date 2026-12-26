@@ -104,8 +104,7 @@ snippet::io.micronaut.graphql.docs.ItemClientTest[project-base="docs-examples/cl
 The field is inserted into the text of the document, so comments and layout stay. It is inserted only where a class reads it:
 
 * A fragment that the document spreads more than once stays as it is. The field is selected beside the spread, as in `+{ shelf { ... on Shelf { item { __typename } } ...ShelfItem } }+`, and GraphQL merges the two selections of `item`.
-* A selection that several object types share gets the field for all of them. If the class for one of them refuses unknown properties, the field is selected only for the types that need it: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`. That is a class with `@JsonIgnoreProperties`, unless it sets `ignoreUnknown = true`. The build does not see that the JSON mapper is configured to refuse them, so add the annotation to such a class.
-* A selection under `@defer` or `@stream` cannot be repeated that way. If one needs the field and is in a fragment that is spread more than once, or is shared with a class that refuses it, the build fails and names the place, even if a default class would take the value. Select `+__typename+` there, or in a fragment for this use alone.
+* A selection that several object types share gets the field for all of them. If the class for one of them has `@JsonIgnoreProperties` without `ignoreUnknown = true`, only the types that need the field get it: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`.
 
 Nothing is added in these cases:
 
@@ -113,7 +112,6 @@ Nothing is added in these cases:
 * `@JsonTypeInfo` names another property, which the operation must select itself, or has `include = JsonTypeInfo.As.WRAPPER_OBJECT`.
 * A property has `include = JsonTypeInfo.As.EXTERNAL_PROPERTY`. The name is then taken from beside the property, where `+__typename+` is the type of the enclosing object: leave `include` out, and the name is read from the value itself.
 * The client has no schema (`schema = ""`).
-* A concrete class only inherits `@JsonTypeInfo`, or is final, as a record is. Micronaut Serialization reads it without the field. If Jackson Databind is on the compile class path, `+__typename+` is added for such a class too.
 
 Adding the field changes the hash of the document, which Automatic Persisted Queries take from the text that is sent. The compiler reports each changed document in a note with the text sent. For <<persisted-documents, trusted documents>>, the manifest needs that text, so write `+__typename+` yourself to keep it the same as the text of your file.
 
@@ -121,8 +119,8 @@ The build does not check how the subtypes are read:
 
 * *Names*: give each subtype the name of its object type, with `@JsonSubTypes` or `@JsonTypeName`. Without one, the name is the class name without the package, which for a nested class is `Outer$Book`.
 * *Properties*: one that the operation does not select is `0` or `null`, even if it is declared non-null. With a default class, which takes every value while `+__typename+` is missing, this shows once the field is added.
-* *Nested values*: `+__typename+` is added to what a subtype holds if `@JsonSubTypes` lists the subtype, a sealed type permits it, or it is in the package of its supertype. For any other subtype, select it yourself, as for what a property holds whose naming strategy the build does not know.
-* *Classes that refuse unknown properties*: with Micronaut Serialization, a class without subtypes that is neither abstract nor final cannot read the added field if `@JsonTypeInfo` is on it, or on the property or map that holds it. Leave `@JsonTypeInfo` out there. And no class that refuses unknown properties can read an object that another class may read by the field, as when `+__typename+` is the alias of another field.
+* *Nested values*: a subtype that is not in `@JsonSubTypes`, not permitted by a sealed type and not in the package of its supertype is not found. Select `+__typename+` yourself in what it holds.
+* *Classes that refuse unknown properties*: with Micronaut Serialization, such a class cannot read the added field if `@JsonTypeInfo` is on it, or on the property or map that holds it, unless it is abstract, final or has subtypes. Leave `@JsonTypeInfo` out there.
 
 == Documents and variables
 
