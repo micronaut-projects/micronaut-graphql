@@ -61,16 +61,25 @@ import java.util.concurrent.Executors;
  *
  * <p>The name is the {@code operationName} of the request, or else the name of the only operation of
  * its document. An anonymous operation cannot be stubbed. A request that matches no stub is
- * answered with a GraphQL error that names the stubbed operations. A request whose document has no
- * operation of the name it gives gets status {@code 422}. So does a request with neither a
- * document nor the hash of a persisted query.</p>
+ * answered with a GraphQL error that names the stubbed operations. A request that picks no
+ * operation of its document, by a name that the document does not define, or without a name for a
+ * document that has not exactly one operation, gets status {@code 422}. So does a request with
+ * neither a document nor the hash of a persisted query.</p>
  *
  * <p>The stub serves every path and takes {@code POST} requests of {@code application/json} and
- * {@code GET} requests, which run a query only and otherwise get status {@code 405}. It answers
- * queries and mutations only: it refuses subscriptions, and has no WebSocket. It answers a request
- * that sends only the hash of a persisted query with {@code PersistedQueryNotFound} each time, so
- * that the client sends the document. It does not validate documents, variables or data against a
+ * {@code GET} requests. Another method, {@code HEAD} included, gets status {@code 405}, and so
+ * does an operation other than a query over {@code GET}, each with an {@code Allow} header. It
+ * answers queries and mutations only: a subscription gets status {@code 422}, and a WebSocket
+ * handshake {@code 501}. It answers a request that sends only the hash of a persisted query as a
+ * server with automatic persisted queries does, with {@code PersistedQueryNotFound} and status
+ * {@code 422}, but each time, so that the client sends the document; it checks neither the hash
+ * nor the version of the extension. It does not validate documents, variables or data against a
  * schema.</p>
+ *
+ * <p>The messages of its refusals are its own, not those of the server of Micronaut GraphQL. Unlike
+ * that server, it ignores the {@code Accept} header and answers with
+ * {@code application/graphql-response+json}, takes the last value of a {@code GET} parameter that
+ * is given twice, and sets no limit on the size of a request.</p>
  *
  * @since 6.0.0
  */
@@ -78,6 +87,7 @@ import java.util.concurrent.Executors;
 public final class GraphQLStubServer implements AutoCloseable {
 
     private static final String GRAPHQL_RESPONSE = "application/graphql-response+json";
+    private static final String PERSISTED_QUERY = "persistedQuery";
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
     private static final Argument<Object> ANY = Argument.OBJECT_ARGUMENT;
     private static final Argument<JsonNode> TREE = Argument.of(JsonNode.class);
@@ -175,6 +185,7 @@ public final class GraphQLStubServer implements AutoCloseable {
                 } else if ("GET".equals(method)) {
                     request = read(exchange, parameters(exchange.getRequestURI().getRawQuery()));
                 } else {
+                    exchange.getResponseHeaders().set("Allow", "GET, POST");
                     refuse(exchange, 405, "The GraphQL stub server takes GET and POST requests, not " + method);
                     return;
                 }
@@ -198,16 +209,23 @@ public final class GraphQLStubServer implements AutoCloseable {
         if (body == null) {
             throw new IllegalArgumentException("it has no body");
         }
-        String query = body.get("query") instanceof String text ? text : null;
-        String operationName = string("operationName", body.get("operationName"));
+        // in the order of the server, which refuses a request for the first member that is wrong
+        Map<String, @Nullable Object> extensions = object("extensions", body.get("extensions"));
         String documentId = string("documentId", body.get("documentId"));
-        if (query != null && documentId != null) {
+        Object document = body.get("query");
+        if (document != null && documentId != null) {
             throw new IllegalArgumentException("it has both a query and a documentId");
         }
         // beside the hash of a persisted query, an empty document is none, as the server takes it
-        if ("".equals(query) && object(body.get("extensions")).get("persistedQuery") != null) {
-            query = null;
+        if ("".equals(document) && extensions.get(PERSISTED_QUERY) != null) {
+            document = null;
         }
+        if (document != null && !(document instanceof String)) {
+            throw new WrongTypeException("The query parameter must be a string");
+        }
+        String query = (String) document;
+        String operationName = string("operationName", body.get("operationName"));
+        Map<String, @Nullable Object> variables = object("variables", body.get("variables"));
         OperationDefinition operation = query == null ? null : operation(Parser.parse(query), operationName);
         if (operationName == null && operation != null) {
             operationName = operation.getName();
@@ -215,8 +233,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         exchange.getRequestHeaders().forEach((name, values) -> headers.put(name, List.copyOf(values)));
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-            Collections.unmodifiableMap(headers), query, operationName,
-            object(body.get("variables")), object(body.get("extensions")));
+            Collections.unmodifiableMap(headers), query, operationName, variables, extensions);
         return new Request(recorded, operation);
     }
 
@@ -244,15 +261,15 @@ public final class GraphQLStubServer implements AutoCloseable {
         throw new WrongTypeException("The " + name + " parameter must be a string");
     }
 
-    private static Map<String, @Nullable Object> object(@Nullable Object value) {
+    private static Map<String, @Nullable Object> object(String name, @Nullable Object value) {
         if (value == null) {
             return Map.of();
         }
         if (!(value instanceof Map<?, ?> map)) {
-            throw new WrongTypeException("The variables and extensions parameters must be JSON objects");
+            throw new WrongTypeException("The " + name + " parameter must be a JSON object");
         }
         Map<String, @Nullable Object> object = new LinkedHashMap<>();
-        map.forEach((name, member) -> object.put(String.valueOf(name), member));
+        map.forEach((key, member) -> object.put(String.valueOf(key), member));
         return Collections.unmodifiableMap(object);
     }
 
@@ -266,20 +283,18 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
         for (String pair : rawQuery.split("&")) {
             int equals = pair.indexOf('=');
-            if (equals < 0) {
-                continue;
-            }
-            String name = URLDecoder.decode(pair.substring(0, equals), StandardCharsets.UTF_8);
-            String value = URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
+            // a parameter without "=" has the empty value
+            String name = URLDecoder.decode(equals < 0 ? pair : pair.substring(0, equals), StandardCharsets.UTF_8);
+            String value = equals < 0 ? "" : URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
             // GraphQL over HTTP treats an empty optional parameter as omitted
             if (value.isEmpty() && !"query".equals(name)) {
                 continue;
             }
             boolean json = "variables".equals(name) || "extensions".equals(name);
             Object decoded = json ? jsonMapper.readValue(value, ANY) : value;
-            // the text null is not an omitted parameter
+            // the text null is not an omitted parameter: the server cannot read it
             if (decoded == null) {
-                throw new WrongTypeException("The " + name + " parameter must be a JSON object");
+                throw new IllegalArgumentException("The " + name + " parameter is null");
             }
             parameters.put(name, decoded);
         }
@@ -289,8 +304,12 @@ public final class GraphQLStubServer implements AutoCloseable {
     private void answer(HttpExchange exchange, Request request) throws IOException {
         StubRequest received = request.recorded();
         if (received.query() == null) {
-            if (received.extensions().get("persistedQuery") != null) {
-                respond(exchange, 200,
+            if (received.extensions().get(PERSISTED_QUERY) != null) {
+                // the answer of a server with automatic persisted queries, which no cache keeps
+                if ("GET".equals(received.method())) {
+                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                }
+                respond(exchange, 422,
                     "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
                 return;
             }
@@ -298,19 +317,22 @@ public final class GraphQLStubServer implements AutoCloseable {
             return;
         }
         String name = received.operationName();
-        // a name that the request gives must be that of an operation of its document
-        if (name != null && request.operation() == null) {
-            refuse(exchange, 422, "The document has no operation " + name);
+        OperationDefinition operation = request.operation();
+        // the server runs the operation that the name picks, or else the only one of the document
+        if (operation == null) {
+            refuse(exchange, 422, name == null
+                ? "The request has no operationName, and its document has not exactly one operation"
+                : "The document has no operation " + name);
             return;
         }
         // a GET must be safe, so it runs a query only
-        if ("GET".equals(received.method()) && request.operation() != null
-            && request.operation().getOperation() != OperationDefinition.Operation.QUERY) {
+        if ("GET".equals(received.method()) && operation.getOperation() != OperationDefinition.Operation.QUERY) {
+            exchange.getResponseHeaders().set("Allow", "POST");
             refuse(exchange, 405, "The GraphQL stub server runs only a query over GET: send this operation by POST");
             return;
         }
-        if (request.subscription()) {
-            refuse(exchange, 200, "The GraphQL stub server answers queries and mutations only, not subscriptions");
+        if (operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION) {
+            refuse(exchange, 422, "The GraphQL stub server answers queries and mutations only, not subscriptions");
             return;
         }
         Answer answer = name == null ? null : answers.get(name);
@@ -539,10 +561,6 @@ public final class GraphQLStubServer implements AutoCloseable {
     }
 
     private record Request(StubRequest recorded, @Nullable OperationDefinition operation) {
-
-        boolean subscription() {
-            return operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
-        }
     }
 
     /**

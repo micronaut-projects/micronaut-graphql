@@ -40,6 +40,9 @@ class GraphQLStubServerSpec extends Specification {
     private static final Duration WAIT = Duration.ofSeconds(10)
     private static final String BOOK = '{"book":{"id":"1","title":"Excession"}}'
     private static final String QUERY = '{"query":"query Book { book }"}'
+    private static final String HASH = '"extensions":{"persistedQuery":{"sha256Hash":"abc"}}'
+    private static final String JSON = "application/json"
+    private static final String FORM = "application/x-www-form-urlencoded"
 
     @AutoCleanup
     GraphQLStubServer stub = GraphQLStubServer.start()
@@ -270,23 +273,67 @@ class GraphQLStubServerSpec extends Specification {
         stub.requests().empty
     }
 
-    void "a PUT is refused"() {
-        expect:
-        send(HttpRequest.newBuilder(stub.uri()).PUT(HttpRequest.BodyPublishers.ofString("{}")).build())
-            .statusCode() == 405
-    }
+    void "#method #type #request is refused with #status"() {
+        given:
+        stub.on("Book").thenData(BOOK)
+        def builder = method == "GET"
+            ? HttpRequest.newBuilder(URI.create("${stub.uri()}/graphql?${request}"))
+            : HttpRequest.newBuilder(stub.uri()).method(method, HttpRequest.BodyPublishers.ofString(request))
+        if (type != null) {
+            builder.header("Content-Type", type)
+        }
 
-    void "a body that is not a GraphQL request is refused: #body"() {
         when:
-        def response = send(post(body))
+        def response = send(builder.build())
 
         then:
-        response.statusCode() == 400
-        response.body().contains("cannot read the request")
-        stub.requests().empty
+        response.statusCode() == status
+        response.headers().firstValue("allow").orElse(null) == allow
+        response.body().startsWith('{"errors":[')
+        response.body().contains(message)
+        stub.requests().size() == recorded
 
         where:
-        body << ["", "not json", "[]", '{"query":"{"}']
+        method   | type         | request                                                         || status | allow       | recorded | message
+        "PUT"    | JSON         | "{}"                                                            || 405    | "GET, POST" | 0        | "not PUT"
+        "DELETE" | null         | ""                                                              || 405    | "GET, POST" | 0        | "not DELETE"
+        "POST"   | null         | QUERY                                                           || 415    | null        | 0        | "application/json only"
+        "POST"   | "text/plain" | QUERY                                                           || 415    | null        | 0        | "application/json only"
+        "POST"   | FORM         | QUERY                                                           || 415    | null        | 0        | "application/json only"
+        "POST"   | JSON         | ""                                                              || 400    | null        | 0        | "cannot read"
+        "POST"   | JSON         | "not json"                                                      || 400    | null        | 0        | "cannot read"
+        "POST"   | JSON         | "null"                                                          || 400    | null        | 0        | "cannot read"
+        "POST"   | JSON         | "[]"                                                            || 400    | null        | 0        | "cannot read"
+        "POST"   | JSON         | '{"query":"{"}'                                                 || 400    | null        | 0        | "cannot read"
+        "POST"   | JSON         | '{"query":""}'                                                  || 400    | null        | 0        | "cannot read"
+        "POST"   | JSON         | '{"query":"query Book { book }","documentId":"abc"}'            || 400    | null        | 0        | "both a query and a documentId"
+        "POST"   | JSON         | '{"query":1,"documentId":"abc"}'                                || 400    | null        | 0        | "both a query and a documentId"
+        "POST"   | JSON         | '{"query":"query Book { book }","documentId":"a","extensions":1}' || 422  | null        | 0        | "extensions parameter must be a JSON object"
+        "POST"   | JSON         | '{"query":"query Book { book }","documentId":1}'                || 422    | null        | 0        | "documentId parameter must be a string"
+        "POST"   | JSON         | '{"query":"query Book { book }","operationName":1}'             || 422    | null        | 0        | "operationName parameter must be a string"
+        "POST"   | JSON         | '{"query":"query Book { book }","variables":1}'                 || 422    | null        | 0        | "variables parameter must be a JSON object"
+        "POST"   | JSON         | '{"query":"query Book { book }","extensions":[]}'               || 422    | null        | 0        | "extensions parameter must be a JSON object"
+        "POST"   | JSON         | '{"query":"{","variables":1}'                                   || 422    | null        | 0        | "variables parameter must be a JSON object"
+        "POST"   | JSON         | '{"query":1,"operationName":"Book"}'                            || 422    | null        | 0        | "query parameter must be a string"
+        "POST"   | JSON         | '{"query":1,' + HASH + '}'                                      || 422    | null        | 0        | "query parameter must be a string"
+        "POST"   | JSON         | '{"query":{},' + HASH + '}'                                     || 422    | null        | 0        | "query parameter must be a string"
+        "POST"   | JSON         | '{"operationName":"Book"}'                                      || 422    | null        | 1        | "query parameter is required"
+        "POST"   | JSON         | '{"query":null}'                                                || 422    | null        | 1        | "query parameter is required"
+        "POST"   | JSON         | '{"documentId":"abc","operationName":"Book"}'                   || 422    | null        | 1        | "query parameter is required"
+        "POST"   | JSON         | '{"query":"query One { one }","operationName":"Book"}'          || 422    | null        | 1        | "no operation Book"
+        "POST"   | JSON         | '{"query":"query Book { book } query B { b }"}'                 || 422    | null        | 1        | "not exactly one operation"
+        "POST"   | JSON         | '{"query":"fragment F on Query { book }"}'                      || 422    | null        | 1        | "not exactly one operation"
+        "POST"   | JSON         | '{"query":"subscription Book { book }"}'                        || 422    | null        | 1        | "not subscriptions"
+        "GET"    | null         | ""                                                              || 422    | null        | 1        | "query parameter is required"
+        "GET"    | null         | "operationName=Book"                                            || 422    | null        | 1        | "query parameter is required"
+        "GET"    | null         | "query"                                                         || 400    | null        | 0        | "cannot read"
+        "GET"    | null         | "query=%7Bbook%7D&variables=%7B"                                || 400    | null        | 0        | "cannot read"
+        "GET"    | null         | "query=%7Bbook%7D&variables=null"                               || 400    | null        | 0        | "cannot read"
+        "GET"    | null         | "query=%7Bbook%7D&extensions=null"                              || 400    | null        | 0        | "cannot read"
+        "GET"    | null         | "query=%7Bbook%7D&extensions=%5B1%5D"                           || 422    | null        | 0        | "extensions parameter must be a JSON object"
+        "GET"    | null         | "query=query%20A%7Ba%7Dquery%20B%7Bb%7D"                        || 422    | null        | 1        | "not exactly one operation"
+        "GET"    | null         | "query=mutation%20Book%7Bbook%7D"                               || 405    | "POST"      | 1        | "by POST"
+        "GET"    | null         | "query=subscription%20Book%7Bbook%7D"                           || 405    | "POST"      | 1        | "by POST"
     }
 
     void "data is sent as it is written, with its numbers"() {
@@ -346,37 +393,6 @@ class GraphQLStubServerSpec extends Specification {
         status << [204, 205, 304]
     }
 
-    void "an operation name that the document does not define is refused"() {
-        given:
-        stub.on("Two").thenData('{"two":"2"}')
-
-        when:
-        def response = send(post('{"query":"query One { one }","operationName":"Two"}'))
-
-        then:
-        response.statusCode() == 422
-        response.body() == '{"errors":[{"message":"The document has no operation Two"}]}'
-    }
-
-    void "a POST request that is not application/json is refused: #contentType"() {
-        given:
-        stub.on("Book").thenData(BOOK)
-        def request = HttpRequest.newBuilder(stub.uri()).POST(HttpRequest.BodyPublishers.ofString(QUERY))
-        if (contentType != null) {
-            request.header("Content-Type", contentType)
-        }
-
-        when:
-        def response = send(request.build())
-
-        then:
-        response.statusCode() == 415
-        stub.requests().empty
-
-        where:
-        contentType << [null, "text/plain", "application/x-www-form-urlencoded"]
-    }
-
     void "a content type may have parameters"() {
         given:
         stub.on("Book").thenData('{"book":null}')
@@ -388,84 +404,23 @@ class GraphQLStubServerSpec extends Specification {
             .build()).statusCode() == 200
     }
 
-    void "a request without a document is refused: #method #request"() {
-        given:
-        stub.on("Book").thenData(BOOK)
-
+    void "the hash of a persisted query without a document is not found: #method #request"() {
         when:
         def response = send(method == "GET" ? get(request) : post(request))
 
         then:
         response.statusCode() == 422
-        response.body().contains("The query parameter is required")
-
-        where:
-        method | request
-        "GET"  | "operationName=Book"
-        "POST" | '{"operationName":"Book"}'
-        "POST" | '{"query":1,"operationName":"Book"}'
-        "POST" | '{"documentId":"abc","operationName":"Book"}'
-    }
-
-    void "a request with both a document and a documentId is refused"() {
-        given:
-        stub.on("Book").thenData(BOOK)
-
-        expect:
-        send(post('{"query":"query Book { book }","documentId":"abc"}')).statusCode() == 400
-        stub.requests().empty
-    }
-
-    void "an empty document beside the hash of a persisted query is none: #method"() {
-        when:
-        def response = send(method == "GET" ? get(request) : post(request))
-
-        then:
+        response.headers().firstValue("cache-control").orElse(null) == cache
         response.body().contains("PersistedQueryNotFound")
         stub.requests()[0].query() == null
 
         where:
-        method | request
-        "GET"  | "query=&extensions=%7B%22persistedQuery%22%3A%7B%22sha256Hash%22%3A%22abc%22%7D%7D"
-        "POST" | '{"query":"","extensions":{"persistedQuery":{"sha256Hash":"abc"}}}'
-    }
-
-    void "parameters of a wrong type are refused: #method #request"() {
-        given:
-        stub.on("Book").thenData(BOOK)
-
-        expect:
-        send(method == "GET" ? get(request) : post(request)).statusCode() == 422
-        stub.requests().empty
-
-        where:
-        method | request
-        "POST" | '{"query":"query Book { book }","operationName":1}'
-        "POST" | '{"query":"query Book { book }","variables":1}'
-        "POST" | '{"query":"query Book { book }","extensions":[]}'
-        "POST" | '{"query":"query Book { book }","documentId":1}'
-        "GET"  | "query=query%20Book%20%7B%20book%20%7D&variables=null"
-        "GET"  | "query=query%20Book%20%7B%20book%20%7D&extensions=%5B1%5D"
-    }
-
-    void "a parameter that is not JSON cannot be read"() {
-        expect:
-        send(get("query=query%20Book%20%7B%20book%20%7D&variables=%7B")).statusCode() == 400
-    }
-
-    void "a GET request runs a query only: #kind"() {
-        given:
-        stub.on("Add").thenData('{"add":1}')
-
-        when:
-        def byGet = send(get("query=${kind}%20Add%20%7B%20add%20%7D"))
-
-        then:
-        byGet.statusCode() == 405
-        byGet.body().contains("GET")
-
-        where:
-        kind << ["mutation", "subscription"]
+        method | request                                                                  || cache
+        "GET"  | "extensions=%7B%22persistedQuery%22%3A%7B%7D%7D"                         || "no-store"
+        "GET"  | "query=&extensions=%7B%22persistedQuery%22%3A%7B%7D%7D"                  || "no-store"
+        "POST" | '{' + HASH + '}'                                                         || null
+        "POST" | '{"query":null,' + HASH + '}'                                            || null
+        "POST" | '{"query":"",' + HASH + '}'                                              || null
     }
 
     void "a mutation is answered over POST"() {
