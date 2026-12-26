@@ -138,6 +138,125 @@ class ClientModelTest {
     }
 
     @Test
+    void aNestedSelectionTellsOnlyTheTypesThatTheObjectsAroundItReturn() throws Exception {
+        RecordModel query = lower(LIBRARY, """
+            query Owners {
+              book { owner { ... on Named { owner { __typename } } } }
+              named { ... on Author { ...Owned } ... on Item { ... on Named { again: owner { __typename } } } }
+              search { ... on Shop { ...Owned } ... on Named { ... on Author { any: owner { __typename } } } }
+              alias: named { ...Owned }
+            }
+            fragment Owned on Named { owner { ...Deeper } }
+            fragment Deeper on Named { __typename owner { name } }
+            """).operations().getFirst();
+
+        List<String> author = List.of("String __typename");
+        assertEquals(Map.of("Author", author), possibleTypes(nested(nested(nested(query, "Book"), "Owner"), "Owner2")));
+        RecordModel named = nested(query, "Named");
+        assertEquals(Map.of("Author", List.of("String __typename", "Owner2? owner")), possibleTypes(nested(named, "Owner")));
+        assertEquals(Map.of("Author", List.of("String name")), possibleTypes(nested(nested(named, "Owner"), "Owner2")));
+        assertEquals(Map.of("Author", author, "Shop", author), possibleTypes(nested(named, "Again")));
+        RecordModel search = nested(query, "Search");
+        assertEquals(Map.of("Shop", List.of("String __typename", "Owner2 owner")), possibleTypes(nested(search, "Owner")));
+        assertEquals(List.of(), nested(search, "Any").possibleTypes());
+        assertEquals(Map.of("Author", List.of("String name"), "Shop", List.of("String? name")),
+            possibleTypes(nested(nested(nested(query, "Alias"), "Owner"), "Owner2")));
+    }
+
+    @Test
+    void aSelectionThatNoObjectGetsToHasNoPossibleTypes() throws Exception {
+        RecordModel query = lower(LIBRARY + "interface Empty { next: Empty }\nextend type Query { empty: Empty }", """
+            query Nothing { empty { next { __typename } } named { ... on Author { ... on Named { ... on Shop { ... on Named { owner { name } } } } } } }
+            """).operations().getFirst();
+
+        assertEquals(List.of(), nested(query, "Empty").possibleTypes());
+        assertEquals(List.of(), nested(nested(query, "Empty"), "Next").possibleTypes());
+        RecordModel named = nested(query, "Named");
+        assertEquals(Map.of("Author", List.of(), "Shop", List.of()), possibleTypes(named));
+        assertEquals(List.of(), nested(named, "Owner").possibleTypes());
+    }
+
+    private static final String DATES = """
+        type Query { any: [Any!]!, dated: Dated }
+        type Mutation { any: Any }
+        type Subscription { any: Any }
+        scalar Date
+        union Any = Book | Shop
+        interface Dated { created: Date }
+        type Book implements Dated { created: Date, published: Date!, sold: [Date!]!, first: Person }
+        type Shop implements Dated { created: Date, opened: Date!, visited: [Date!]!, second: Person }
+        type Person implements Life { born: Date!, died: Date!, start: Date!, end: Date }
+        interface Life { start: Date, end: Date }
+        """;
+    private static final Map<String, String> DATE_TYPES = Map.of("Date", "java.lang.String", "Book.published", "java.time.Instant",
+        "Shop.opened", "java.time.LocalDate", "Book.sold", "long", "Shop.visited", "int", "Book.created", "java.time.Instant",
+        "Person.born", "java.time.LocalDate");
+
+    @Test
+    void differentFieldsWithOneKeyHaveTheirOwnJavaTypesInAnyOrder() throws Exception {
+        String book = " ... on Book { date: published dates: sold created } ";
+        String shop = " ...ShopDates ";
+        for (String operation : List.of("query", "mutation", "subscription")) {
+            for (String selection : List.of(book + shop, shop + book)) {
+                RecordModel any = nested(lower(DATES, operation + " Dates { any {" + selection + "} }"
+                    + " fragment ShopDates on Shop { date: opened dates: visited created }", DATE_TYPES).operations().getFirst(), "Any");
+
+                assertEquals(List.of("Object? date", "[Object]? dates", "Object? created"), describe(any.components()));
+                assertEquals(Map.of("Book", List.of("Instant date", "[Long] dates", "Instant? created"),
+                    "Shop", List.of("LocalDate date", "[Integer] dates", "String? created")), possibleTypes(any));
+            }
+        }
+    }
+
+    @Test
+    void theFieldOfAnObjectHasItsOwnJavaTypeAlsoInAFragmentOnAnInterface() throws Exception {
+        for (String selection : List.of("created ... on Shop { opened }", "... on Shop { opened } ... on Dated { created }")) {
+            RecordModel dated = nested(lower(DATES, "query Dates { dated { " + selection + " } }", DATE_TYPES).operations().getFirst(), "Dated");
+
+            assertTrue(describe(dated.components()).contains("String? created"));
+            assertTrue(possibleTypes(dated).get("Book").contains("Instant? created"));
+            assertTrue(possibleTypes(dated).get("Shop").contains("String? created"));
+        }
+        RecordModel book = nested(lower(DATES, "query Dates { dated { ... on Book { ... on Dated { created } } } }", DATE_TYPES)
+            .operations().getFirst(), "Dated");
+        assertEquals(List.of("Instant? created"), describe(book.components()));
+    }
+
+    @Test
+    void differentFieldsOfOneObjectTypeBelowOneKeyShareAType() throws Exception {
+        String book = " ... on Book { who: first { date: born ... on Life { at: start } } } ";
+        String shop = " ... on Shop { who: second { date: died ... on Life { at: end } } } ";
+        for (String selection : List.of(book + shop, shop + book)) {
+            RecordModel who = nested(nested(lower(DATES, "query Dates { any {" + selection + "} }", DATE_TYPES)
+                .operations().getFirst(), "Any"), "Who");
+
+            // both are a Person, of which nothing tells which of the two fields it has
+            assertEquals(List.of("Object date", "String? at"), describe(who.components()));
+            assertEquals(List.of(), who.possibleTypes());
+        }
+    }
+
+    @Test
+    void aFieldIsNonNullOnlyIfAllThatHaveItsKeyAre() throws Exception {
+        String schema = """
+            type Query { any: Any }
+            union Any = Book | Shop
+            type Book { first: Life }
+            type Shop { second: Life }
+            interface Life { start: [Int], end: [Int] }
+            type Person implements Life { start: [Int!]!, end: [Int] }
+            type Tree implements Life { start: [Int!]!, end: [Int]! }
+            """;
+        String book = " ... on Book { who: first { at: start } } ";
+        String shop = " ... on Shop { who: second { at: end } } ";
+        for (String selection : List.of(book + shop, shop + book)) {
+            RecordModel who = nested(nested(lower(schema, "query At { any {" + selection + "} }").operations().getFirst(), "Any"), "Who");
+
+            assertEquals(Map.of("Person", List.of("[Integer?]? at"), "Tree", List.of("[Integer?] at")), possibleTypes(who));
+        }
+    }
+
+    @Test
     void anEmitterWritesASealedInterfaceWithARecordPerObjectType() throws Exception {
         ClientModel model = lower(LIBRARY, """
             query Search {
@@ -190,6 +309,10 @@ class ClientModelTest {
     }
 
     private ClientModel lower(String schema, String operations) throws Exception {
+        return lower(schema, operations, Map.of());
+    }
+
+    private ClientModel lower(String schema, String operations, Map<String, String> scalars) throws Exception {
         Fixtures.write(dir, "schema.graphqls", schema);
         Fixtures.write(dir, "ops/ops.graphql", operations);
         Fixtures.write(dir, "spi/META-INF/services/" + ClientEmitter.class.getName(), ModelEmitter.class.getName() + "\n");
@@ -197,7 +320,7 @@ class ClientModelTest {
         try (URLClassLoader loader = new URLClassLoader(new URL[] {dir.resolve("spi").toUri().toURL()}, previous)) {
             Thread.currentThread().setContextClassLoader(loader);
             ClientGenerator.generate(new ClientGeneratorConfig(List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
-                dir.resolve("out"), "example.client", false, Map.of(), dir, NullabilityMode.JSPECIFY, false, "model"));
+                dir.resolve("out"), "example.client", false, scalars, dir, NullabilityMode.JSPECIFY, false, "model"));
             return ModelEmitter.model;
         } finally {
             Thread.currentThread().setContextClassLoader(previous);

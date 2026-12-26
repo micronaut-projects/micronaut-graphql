@@ -63,8 +63,8 @@ public record ClientModel(
      * @param nested     the nested record models declared inside this record
      * @param oneOf      whether this is a {@code @oneOf} input, which takes exactly one of its fields: for an emitter
      *                   that writes a factory per field rather than a constructor that takes them all
-     * @param possibleTypes the object types that a selection on an interface or union can return, and an empty list for
-     *                   any other record: for an emitter that writes a sealed interface with a record per object type
+     * @param possibleTypes the object types that a selection on an interface or union can return, given the object types
+     *                   around it, and an empty list if there is none and for any other record: for an emitter that writes a sealed interface with a record per object type
      *                   in place of this record, whose components are those of all of them
      */
     public record RecordModel(
@@ -96,8 +96,9 @@ public record ClientModel(
      * @param components  the components of the merged record that an object of this type has, those of fragments on
      *                    its interfaces included. They are nullable only if the field of this object type is or a
      *                    directive can leave it out. The object types share the nested records of the
-     *                    merged record, where a field that only some of them select is nullable, and the
-     *                    Java types that scalars have in it
+     *                    merged record, where a field that only some of them select is nullable. A scalar has the
+     *                    Java type of the field of this object type, also where it is {@code Object} in the merged
+     *                    record because the fields of the object types are mapped to different ones
      */
     public record PossibleTypeModel(
         String javaName,

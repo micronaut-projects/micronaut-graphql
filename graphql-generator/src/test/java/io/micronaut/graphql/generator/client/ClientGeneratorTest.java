@@ -638,6 +638,53 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void fieldsOfDifferentJavaTypesWithOneKeyAreObjectsInAnyOrder() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { search: Result }
+            union Result = Book | Shop
+            type Book { published: Date! }
+            type Shop { opened: Date! }
+            scalar Date
+            """);
+        String book = "... on Book { date: published }";
+        String shop = "... on Shop { date: opened }";
+        Map<String, String> scalars = Map.of("Book.published", "java.time.Instant", "Shop.opened", "java.time.LocalDate");
+        for (String selection : List.of(book + shop, shop + book)) {
+            Fixtures.write(dir, "ops/ops.graphql", "query Search { search { " + selection + " } }");
+
+            ClientGenerator.Result result = ClientGenerator.generate(config(false, scalars));
+
+            String source = Fixtures.read(dir.resolve("out/example/client/SearchQuery.java"));
+            assertTrue(source.contains("@Nullable Object date"), source);
+            assertEquals(List.of("The fields Book.published, Shop.opened are selected as date but have different Java types"
+                + " (java.time.Instant, java.time.LocalDate): it is generated as Object, unless they get different aliases"), result.warnings());
+            assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+        }
+        ClientGenerator.Result same = ClientGenerator.generate(config(false, Map.of("Date", "java.time.LocalDate",
+            "Shop.opened", "java.time.LocalDate")));
+        assertEquals(List.of(), same.warnings());
+        assertTrue(Fixtures.read(dir.resolve("out/example/client/SearchQuery.java")).contains("@Nullable LocalDate date"));
+    }
+
+    @Test
+    void theMappingOfAnInterfaceAppliesToItsFragmentInAnyOrder() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { item: Item }
+            interface Priced { price: Money }
+            type Item implements Priced { price: Money }
+            scalar Money
+            """);
+        for (String selection : List.of("price ... on Priced { price }", "... on Priced { price } price")) {
+            Fixtures.write(dir, "ops/ops.graphql", "query Get { item { " + selection + " } }");
+
+            ClientGenerator.generate(config(false, Map.of("Money", "java.lang.String", "Priced.price", "java.math.BigDecimal")));
+
+            String source = Fixtures.read(dir.resolve("out/example/client/GetQuery.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
+    }
+
+    @Test
     void packageNamesMustBeValidJavaPackageNames() {
         for (String packageName : List.of("example.class", "example.true", "null.client", "example._", "example.1st", "example..client")) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new ClientGeneratorConfig(List.of(),
