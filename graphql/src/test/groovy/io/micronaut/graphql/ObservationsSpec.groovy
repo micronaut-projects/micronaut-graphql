@@ -26,9 +26,6 @@ import io.micronaut.core.propagation.PropagatedContext
 import reactor.core.publisher.Flux
 import reactor.core.publisher.FluxSink
 import spock.lang.Specification
-import spock.util.concurrent.PollingConditions
-
-import java.lang.ref.WeakReference
 
 class ObservationsSpec extends Specification {
 
@@ -48,14 +45,11 @@ class ObservationsSpec extends Specification {
         Flux.from(observed.incrementalItemPublisher).subscribe { delivered++ }
 
         when: "a payload is delivered, and the next is pending"
-        WeakReference<DelayedIncrementalPartialResult> first = deliver(sink, "first", true)
+        sink.next(payload("first", true))
 
         then:
         delivered == 1
-        new PollingConditions(timeout: 10).eventually {
-            System.gc()
-            assert first.get() == null
-        }
+        observations.@added == null
 
         when: "the final payload is delivered, and the payloads end from outside too"
         DelayedIncrementalPartialResult last = payload("last", false)
@@ -65,14 +59,9 @@ class ObservationsSpec extends Specification {
 
         then:
         delivered == 2
+        observations.@added.is(last)
         results.size() == 1
         results[0].errors*.message == ["first", "last"]
-    }
-
-    private static WeakReference<DelayedIncrementalPartialResult> deliver(FluxSink<DelayedIncrementalPartialResult> sink, String message, boolean hasNext) {
-        DelayedIncrementalPartialResult payload = payload(message, hasNext)
-        sink.next(payload)
-        return new WeakReference<>(payload)
     }
 
     private static DelayedIncrementalPartialResult payload(String message, boolean hasNext) {
