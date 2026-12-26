@@ -115,7 +115,8 @@ public final class CompiledSchema {
      * SDL files
      */
     public boolean isDeleted(Path file) {
-        return modules.stream()
+        // a file that exists may be at another path of the classpath than the module lists, as one of src/main/graphql
+        return !Files.exists(file) && modules.stream()
                 .flatMap(module -> module.files().stream())
                 .anyMatch(compiled -> file.endsWith(compiled.path()) && classLoader.getResource(compiled.path()) == null);
     }

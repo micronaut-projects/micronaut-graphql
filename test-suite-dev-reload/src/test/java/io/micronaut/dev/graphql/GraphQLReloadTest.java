@@ -771,12 +771,22 @@ class GraphQLReloadTest {
 
     @Test
     void aSchemaDirectoryThatIsAResourceRootIsCompiledAgain() throws Exception {
+        assertSchemaDirectoryIsCompiledAgain("src/main/sdl");
+    }
+
+    @Test
+    void aSchemaDirectoryThatIsAResourceRootNamedAsTheRecordedPathIsCompiledAgain() throws Exception {
+        // the path of the file ends with the one that the processor records, graphql/book.graphqls
+        assertSchemaDirectoryIsCompiledAgain("src/main/graphql");
+    }
+
+    private void assertSchemaDirectoryIsCompiledAgain(String directory) throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             // the processor records the file as graphql/book.graphqls, which is book.graphqls in the resource root
-            Path schema = Files.createDirectories(project.resolve("src/main/sdl")).resolve("book.graphqls");
+            Path schema = Files.createDirectories(project.resolve(directory)).resolve("book.graphqls");
             Files.writeString(schema, BOOK_SCHEMA);
-            startBooksOf(harness, "src/main/sdl");
+            startBooksOf(harness, directory);
             assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
 
             int generation = harness.generation();
@@ -799,6 +809,37 @@ class GraphQLReloadTest {
             assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
         } finally {
             detachAppender(appender);
+        }
+    }
+
+    @Test
+    void aSchemaFileOutsideTheResourceRootsIsCompiledWithAChangedResolver() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            Path schema = Files.createDirectories(project.resolve("sdl")).resolve("book.graphqls");
+            Files.writeString(schema, BOOK_SCHEMA);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=sdl");
+            harness.property("micronaut.server.port", "-1");
+            harness.source("example.Book", BOOK);
+            harness.source("example.BookApi", BOOK_API.formatted("one"));
+            harness.source("example.Other", "package example; public class Other { }");
+            harness.start();
+
+            // no watch tells of the file, and a class that is no resolver is compiled without it
+            Files.writeString(schema, BOOK_SCHEMA_WITH_PAGES);
+            harness.source("example.Other", "package example; public class Other { public int value; }");
+            harness.reload();
+            assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+
+            harness.source("example.BookApi", BOOK_API.formatted("two"));
+            harness.reload();
+            assertEquals("{\"data\":{\"book\":{\"title\":\"two\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+
+            // a full reload compiles every source
+            int generation = harness.generation();
+            Files.writeString(schema, BOOK_SCHEMA);
+            harness.runtime().reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
         }
     }
 
