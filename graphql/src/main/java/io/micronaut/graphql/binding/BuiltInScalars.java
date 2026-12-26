@@ -180,7 +180,8 @@ final class BuiltInScalars {
                 case String string -> new BigDecimal(string.trim());
                 default -> null;
             };
-        } catch (NumberFormatException e) {
+        } catch (RuntimeException e) {
+            // not the text of a number, or a Number whose toString fails
             return null;
         }
     }
@@ -192,6 +193,21 @@ final class BuiltInScalars {
     private static String describe(Object value) {
         String text = String.valueOf(value);
         return value.getClass().getSimpleName() + " " + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+    }
+
+    /**
+     * @param expected what the scalar writes
+     * @param value    the value of the server that it cannot write
+     * @return the error, which the client receives: it has the type of the value, but not the value
+     */
+    private static CoercingSerializeException unwritable(String expected, Object value) {
+        String type = value.getClass().getSimpleName();
+        if (type.isEmpty()) {
+            // an anonymous class
+            type = value.getClass().getName();
+        }
+        return new CoercingSerializeException("Expected " + expected + " but was "
+                + (value instanceof String ? "a String that is not one" : type));
     }
 
     /**
@@ -213,7 +229,7 @@ final class BuiltInScalars {
         public Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             Object value = convert.apply(dataFetcherResult);
             if (value == null) {
-                throw new CoercingSerializeException(expected(name, dataFetcherResult));
+                throw unwritable("a " + name, dataFetcherResult);
             }
             return value;
         }
@@ -271,9 +287,9 @@ final class BuiltInScalars {
                 return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
-                return write(parse(string, CoercingSerializeException::new));
+                return write(parse(string, message -> unwritable("an ISO-8601 " + name, string)));
             }
-            throw new CoercingSerializeException(expected(name, dataFetcherResult));
+            throw unwritable("an ISO-8601 " + name, dataFetcherResult);
         }
 
         @Override
