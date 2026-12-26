@@ -112,6 +112,54 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
         result.output.contains("The component title of app.Book has an access annotation that the accessor does not have")
     }
 
+    void "an incremental compilation lists the resolver methods of the classes that it does not compile again as the first one did"() {
+        given:
+        file("src/main/java/app/BookApi.java", """
+            package app;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            @io.micronaut.security.annotation.Secured("ADMIN")
+            public class BookApi {
+                @Query
+                @io.micronaut.scheduling.annotation.ExecuteOn("io")
+                public java.util.List<Book> books() { return java.util.List.of(); }
+            }
+            """)
+        build("compileJava")
+
+        expect:
+        resolvers() == 'Query.books = app.BookApi#books() @Secured["ADMIN"] @ExecuteOn("io")\nQuery.count = app.CountApi#count()\n'
+
+        when:
+        file("src/main/java/app/CountApi.java", """
+            package app;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class CountApi {
+                @Query
+                @jakarta.annotation.security.RolesAllowed("USER")
+                public int count() { return 1; }
+            }
+            """)
+        def result = build("compileJava", "--info")
+
+        then:
+        isIncremental(result)
+        resolvers() == 'Query.books = app.BookApi#books() @Secured["ADMIN"] @ExecuteOn("io")\nQuery.count = app.CountApi#count() @RolesAllowed["USER"]\n'
+
+        when: "the last resolvers are removed"
+        delete("src/main/java/app/BookApi.java")
+        delete("src/main/java/app/CountApi.java")
+        build("compileJava")
+
+        then:
+        !generatedOutputs().any { it.endsWith("/resolvers.txt") }
+    }
+
     void "a new SDL field and its resolver are bound"() {
         given:
         build("compileJava")

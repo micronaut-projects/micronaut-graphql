@@ -978,6 +978,127 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         !result.output.contains("The field Query.plain")
     }
 
+    void "with #tool, the resolver methods are listed as those of Java, and an incremental compilation lists the same"() {
+        given:
+        sample(tool)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { later(id: ID!): Book matrix(pages: [Int!]!): Int count: Int! }
+            type Book { title: String author: String part(of: Int): Part }
+            type Part { label: String size: Int }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.scheduling.annotation.ExecuteOn
+            import io.micronaut.security.annotation.Secured
+
+            @GraphQLApi
+            @Secured("isAuthenticated()")
+            @ExecuteOn("io")
+            open class BookApi {
+                @io.micronaut.core.annotation.Introspected
+                class Part(val label: String)
+
+                @Query
+                open suspend fun later(id: String): Book? = null
+
+                @Query
+                @Secured("ADMIN", "\\\${app.editor-role}", "A, \\"B\\"", "É\\n\\u2028")
+                open fun matrix(pages: IntArray): Int? = null
+
+                @Field
+                @Batched(maxBatchSize = 50)
+                open fun author(@Source books: List<Book>): List<String?> = listOf()
+
+                @Field
+                open fun part(@Source book: Book, of: Int?): Part? = null
+
+                @Field(type = "Part")
+                open fun size(@Source part: Part): Int? = null
+            }
+            """)
+        String expected = '''\
+            Book.author = app.BookApi#author(java.util.List) @Batched(50) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Book.part = app.BookApi#part(app.Book, java.lang.Integer) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Part.size = app.BookApi#size(app.BookApi$Part) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Query.count = app.CountApi#count()
+            Query.later = app.BookApi#later(java.lang.String) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Query.matrix = app.BookApi#matrix(int[]) @Secured["ADMIN", "${app.editor-role}", "A, \\"B\\"", "É\\n\\u2028"] @ExecuteOn("io")
+            '''.stripIndent()
+
+        when:
+        report(build("compileKotlin", "--info"))
+
+        then:
+        resolvers() == expected
+
+        when:
+        unrelated("hi")
+        def result = build("compileKotlin", "--info")
+
+        then:
+        !result.output.contains("Non-incremental compilation will be performed")
+        resolvers() == expected
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with KSP, the name of a function that is none of Java is quoted in the list of resolver methods"() {
+        given: "kapt leaves such a function out of its stubs"
+        sample("ksp")
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { spaced: Int! count: Int! }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                @Query("spaced")
+                open fun `a = b, c`(): Int = 1
+            }
+            """)
+
+        when:
+        report(build("compileKotlin"))
+
+        then:
+        resolvers() == 'Query.count = app.CountApi#count()\nQuery.spaced = app.BookApi#"a = b, c"()\n'
+    }
+
+    void "with #tool, an expression that a bean inherits fails the build"() {
+        given:
+        sample(tool)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.security.annotation.Secured
+
+            @Secured("#{ 1 == 1 }")
+            open class Base
+
+            @GraphQLApi
+            open class BookApi : Base() {
+                @Query
+                open fun books(): List<Book> = listOf()
+            }
+            """)
+
+        when:
+        def result = fail("compileKotlin")
+
+        then:
+        result.output.contains("The @Secured rule of a resolver method is an expression, which resolver methods do not support.")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     /**
      * A resolver class whose own annotation is one that marks a result as nullable.
      */

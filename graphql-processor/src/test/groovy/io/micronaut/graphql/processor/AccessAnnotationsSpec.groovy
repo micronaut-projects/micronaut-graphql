@@ -69,6 +69,8 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
     static final String RESOLVER = 'public @Query @Nullable String audit() { return null; }'
 
     static final String EXPRESSION = " has a @Secured rule that is an expression, which the rules of a property do not support. Use roles, isAuthenticated(), isAnonymous() or denyAll()"
+    static final String RESOLVER_EXPRESSION = "The @Secured rule of a resolver method is an expression, which resolver methods do not support. Use roles, isAuthenticated(), isAnonymous() or denyAll()"
+    static final String RESOLVER_MIXED = "The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own, which cannot be combined. Use one of them"
     static final String MIXED = " has both @RolesAllowed and @Secured with rules of its own, which cannot be combined. Use one of them"
 
     void "an access annotation of a method that a resolver method overrides, and does not inherit, fails the build: #description"() {
@@ -110,6 +112,26 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "with another one that is inherited"     | "test.Audited" | '@RolesAllowed("ADMIN") interface Audited { } @Secured("USER") class Base { } @GraphQLApi class Api extends Base implements Audited { ' + RESOLVER + ' }'
     }
 
+    void "an unsupported rule that a bean inherits fails the build, as one of its own does: #description"() {
+        when:
+        build(source)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                     | message             | source
+        "an expression of its own"      | RESOLVER_EXPRESSION | '@GraphQLApi @Secured("#{ 1 == 1 }") class Api { ' + RESOLVER + ' }'
+        "one of a superclass"           | RESOLVER_EXPRESSION | '@Secured("#{ 1 == 1 }") class Base { } @GraphQLApi class Api extends Base { ' + RESOLVER + ' }'
+        "one of an interface"           | RESOLVER_EXPRESSION | '@Secured("#{ 1 == 1 }") interface Audited { } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "one among roles"               | RESOLVER_EXPRESSION | '@Secured({"ADMIN", "#{ 1 == 1 }"}) class Base { } @GraphQLApi class Api extends Base { ' + RESOLVER + ' }'
+        "one of an overridden method"   | RESOLVER_EXPRESSION | 'interface Audited { @Secured("#{ 1 == 1 }") @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "one, for an inherited method"  | RESOLVER_EXPRESSION | '@Secured("#{ 1 == 1 }") class Base { ' + RESOLVER + ' } @GraphQLApi class Api extends Base { }'
+        "one, with @RolesAllowed"       | RESOLVER_EXPRESSION | '@Secured("#{ 1 == 1 }") class Base { } @GraphQLApi @RolesAllowed("ADMIN") class Api extends Base { ' + RESOLVER + ' }'
+        "@Secured, with @RolesAllowed"  | RESOLVER_MIXED      | '@Secured("USER") class Base { } @GraphQLApi @RolesAllowed("ADMIN") class Api extends Base { ' + RESOLVER + ' }'
+    }
+
     void "an access annotation that restricts nothing, is inherited, or has another in its place compiles: #description"() {
         when:
         BeanDefinition<?> definition = build(source)
@@ -129,6 +151,10 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "one that the resolver method inherits, for one of an interface" | '@RolesAllowed("ADMIN") interface Audited { @Secured("USER") @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
         "@PermitAll on the method of a restricted interface" | '@RolesAllowed("ADMIN") interface Audited { @PermitAll @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
         "one on a resolver method that the bean inherits" | 'class Base { @RolesAllowed("ADMIN") ' + RESOLVER + ' } @GraphQLApi class Api extends Base { }'
+        "one on the resolver method, for an expression on a superclass" | '@Secured("#{ 1 == 1 }") class Base { } @GraphQLApi class Api extends Base { @Secured("ADMIN") ' + RESOLVER + ' }'
+        "one on the bean, for an expression on a superclass" | '@Secured("#{ 1 == 1 }") class Base { } @GraphQLApi @Secured("ADMIN") class Api extends Base { ' + RESOLVER + ' }'
+        "@DenyAll on the bean, for an expression on a superclass" | '@Secured("#{ 1 == 1 }") class Base { } @GraphQLApi @DenyAll class Api extends Base { ' + RESOLVER + ' }'
+        "one on the resolver method, for two rules of its bean" | '@Secured("USER") class Base { } @GraphQLApi @RolesAllowed("ADMIN") class Api extends Base { @Secured("ADMIN") ' + RESOLVER + ' }'
         "one on another method with the same name"      | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(int year); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' public @Nullable String audit(int year) { return null; } }'
     }
 

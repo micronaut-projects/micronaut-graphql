@@ -83,17 +83,21 @@ final class JavaTypes {
      */
     static final String PERMIT_ALL = "jakarta.annotation.security.PermitAll";
 
-    private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
+    /**
+     * The Jakarta annotation that denies everyone.
+     */
+    static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
 
     /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
-     * that the default property fetcher reads through bean introspection.
+     * that the default property fetcher reads through bean introspection, in the order in which the
+     * runtime takes the rule of an element from the first that it has.
      */
     static final List<String> ACCESS_ANNOTATIONS = List.of(
-            SECURED,
+            DENY_ALL,
             ROLES_ALLOWED,
-            PERMIT_ALL,
-            DENY_ALL);
+            SECURED,
+            PERMIT_ALL);
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 

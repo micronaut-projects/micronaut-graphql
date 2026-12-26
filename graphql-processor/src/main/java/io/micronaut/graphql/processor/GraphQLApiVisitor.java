@@ -16,8 +16,12 @@
 package io.micronaut.graphql.processor;
 
 import graphql.schema.idl.TypeDefinitionRegistry;
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -41,6 +45,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Binds the resolver methods of {@link GraphQLApi} classes to the schema when the application
@@ -113,6 +118,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * {@code META-INF}, followed by the module's id and {@code /reflect-config.json}.
      */
     static final String INPUTS_REFLECT_CONFIG = "native-image/io.micronaut.graphql/inputs-";
+
+    private static final String EXECUTE_ON = "io.micronaut.scheduling.annotation.ExecuteOn";
 
     /**
      * How the messages about a value of an option that is not valid start, followed by its name.
@@ -372,6 +379,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             // the generated schema, at a path of the module's own, to read, diff or publish
             ModuleWriter.writeResource(context, ModuleWriter.generatedSchema(id), generated.sdl(), originating);
         }
+        if (validator != null && !module.resolvers().isEmpty()) {
+            // sorted, one line for each field, so that a change of a resolver shows as a change of its line
+            Set<String> lines = new TreeSet<>();
+            module.resolvers().forEach(resolver -> lines.add(validator.coordinate(resolver.binding()) + " = " + resolver.line() + "\n"));
+            ModuleWriter.writeResource(context, ModuleWriter.resolvers(id), String.join("", lines), originating);
+        }
         if (module.scalarNames() == ScalarNames.MICROPROFILE) {
             // the runtime of Micronaut GraphQL for MicroProfile then wires a DateTime that takes a LocalDateTime too
             ModuleWriter.writeResource(context, MICROPROFILE_SCALARS_RESOURCE, id + "\n", originating);
@@ -552,6 +565,38 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     GeneratedModuleWriter.parameterTypes(binding.method()), field ? null : binding.typeName(),
                     field ? binding.typeName() : null, binding.fieldName(), binding.batched(),
                     !field && binding.method().hasStereotype(Field.class));
+        }
+
+        /**
+         * @return the resolver method and what decides who may call it, and how it runs, as
+         * {@code example.BookApi#author(java.util.List) @Batched(50) @Secured["ADMIN"] @ExecuteOn("io")}
+         */
+        String line() {
+            MethodElement method = binding.method();
+            List<String> types = GeneratedModuleWriter.parameterTypes(method);
+            if (method.isSuspend()) {
+                // without the Continuation
+                types = types.subList(0, types.size() - 1);
+            }
+            StringBuilder line = new StringBuilder(LineText.name(beanType)).append('#').append(LineText.name(method.getName()))
+                    .append(types.stream().map(LineText::name).collect(Collectors.joining(", ", "(", ")")));
+            if (binding.batched()) {
+                int size = method.intValue(Batched.class, "maxBatchSize").orElse(0);
+                line.append(size > 0 ? " @Batched(" + size + ")" : " @Batched");
+            }
+            String rule = AccessAnnotations.rule(method);
+            if (rule != null) {
+                line.append(' ').append(rule);
+            }
+            AnnotationValue<?> executeOn = method.getAnnotation(EXECUTE_ON);
+            if (executeOn != null) {
+                Object executor = executeOn.getValues().get(AnnotationMetadata.VALUE_MEMBER);
+                // an expression has the text of the source
+                line.append(" @ExecuteOn(")
+                        .append(LineText.quote(String.valueOf(executor instanceof EvaluatedExpressionReference expression ? expression.annotationValue() : executor)))
+                        .append(')');
+            }
+            return line.toString();
         }
     }
 

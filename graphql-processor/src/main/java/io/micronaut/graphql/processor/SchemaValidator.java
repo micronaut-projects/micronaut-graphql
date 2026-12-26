@@ -191,6 +191,14 @@ final class SchemaValidator {
     }
 
     /**
+     * @param binding a resolver method of the module
+     * @return the field that it resolves, as {@code Type.field}
+     */
+    String coordinate(ResolverBinding binding) {
+        return binding.schemaTypeName(rootTypes) + "." + binding.fieldName();
+    }
+
+    /**
      * @return whether the class is compiled from Kotlin: by KSP, or by kapt, whose stubs javac
      * compiles
      */

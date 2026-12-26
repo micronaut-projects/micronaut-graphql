@@ -65,6 +65,16 @@ abstract class AbstractSampleSpec extends Specification {
     }
 
     /**
+     * @return the list of the resolver methods that the processor wrote for the module
+     */
+    String resolvers() {
+        // the processor's output, and its copies in the compiler's output
+        Set<String> lists = generatedOutputs().findAll { it.endsWith("/resolvers.txt") }.collect { read("build/" + it) } as Set
+        assert lists.size() == 1: generatedOutputs()
+        return lists.first()
+    }
+
+    /**
      * @return the id of the module, which names the classes that the processor generated for it
      */
     String moduleId() {

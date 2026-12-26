@@ -175,13 +175,16 @@ final class ResolverMethodBinder {
     private boolean checkAccess() {
         AnnotationMetadata declared = method.getDeclaredMetadata();
         AnnotationMetadata bean = method.getOwningType().getDeclaredMetadata();
-        if (AccessAnnotations.hasExpression(declared) || AccessAnnotations.hasExpression(bean)) {
+        // with what the bean inherits, if that decides. @DenyAll does before any other annotation is read
+        AnnotationMetadata deciding = AccessAnnotations.deciding(method);
+        List<AnnotationMetadata> read = deciding.hasStereotype(JavaTypes.DENY_ALL) ? List.of(declared, bean) : List.of(declared, bean, deciding);
+        if (read.stream().anyMatch(AccessAnnotations::hasExpression)) {
             // the rules of a resolver are checked for each field, against the roles of the user
             reporter.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
                     + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
             return false;
         }
-        if (AccessAnnotations.isMixed(declared) || AccessAnnotations.isMixed(bean)) {
+        if (read.stream().anyMatch(AccessAnnotations::isMixed)) {
             // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
             // A @Secured with other values, even only some of the roles, is declared of its own
             reporter.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
