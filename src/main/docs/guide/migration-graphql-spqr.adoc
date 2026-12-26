@@ -16,9 +16,11 @@ Delete the factory that calls `GraphQLSchemaGenerator`. A `GraphQL` bean that yo
 
 == Move the resolvers
 
-Annotate each class that you gave to `withOperationsFromSingleton` with `@GraphQLApi`, which also makes it a singleton, and replace the annotations of its methods and parameters as the <<spqr-annotations, table below>> says. A parameter takes the argument of its own name, so most need no annotation:
+Annotate each class that you gave to `withOperationsFromSingleton` with `@GraphQLApi`, which also makes it a singleton, and replace the annotations of its methods and parameters as the <<spqr-annotations, table below>> says. A parameter takes the argument of its own name, so most need no `@Argument`:
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="clazz"]
+
+The `DataConnections` and `Pageable` of this example need the dependency `io.micronaut.data:micronaut-data-model`.
 
 In the model classes, replace `@GraphQLQuery` and `@GraphQLNonNull` on the getters with JSpecify's `@NonNull`, and annotate the class with `@Introspected` or `@Serdeable`:
 
@@ -45,7 +47,7 @@ The new annotations are in `io.micronaut.graphql.annotation`. In Kotlin, the nul
 |`@GraphQLType(name = ...)` |`@GraphQLName`. Nothing for `fieldOrder`
 |`@GraphQLInterface` |A `sealed` interface with properties. It is in the schema only when a field returns it
 |`@GraphQLUnion` on an interface |A `sealed` interface without properties. Nothing for an inline union
-|SPQR directive annotations |`@GraphQLDirective` with `@GraphQLDirectiveDefinition`
+|SPQR directive annotations |`@GraphQLDirective` with `@GraphQLDirectiveDefinition`. The schema is built only if each directive has a `SchemaDirectiveWiring`: list one that only adds metadata under `graphql.schema.inert-directives`, see <<annotated-resolvers, Annotated Resolvers>>
 |`@GraphQLScalar` |Nothing for "any value". `@GraphQLScalar("Name")` names a scalar that you register
 |`@GraphQLRootContext("key")` |`@ContextValue("key")`, filled by an <<interceptors, interceptor>>
 |`@GraphQLEnvironment` |A `DataFetchingEnvironment` or `DataFetchingFieldSelectionSet` parameter, without an annotation, in place of a `ResolutionEnvironment` or a `Set<String>` of subfields. Nothing for `ValueMapper`
