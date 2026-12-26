@@ -16,10 +16,13 @@
 package io.micronaut.graphql;
 
 import graphql.execution.ExecutionContext;
+import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
 import graphql.schema.DataFetcher;
+import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingEnvironmentImpl;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.util.SupplierUtil;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.dataloader.DelegatingDataLoader;
@@ -105,16 +108,40 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     }
 
     /**
-     * @param dataFetcher the data fetcher of a field
+     * @param parameters the parameters of a field
+     * @return parameters whose environment has the registry of the event that the field is part
+     * of, or the given ones if it is not part of an event with a registry of its own
+     */
+    static InstrumentationFieldFetchParameters inEvent(InstrumentationFieldFetchParameters parameters) {
+        ExecutionContext event = parameters.getExecutionContext();
+        DataLoaderRegistry loaders = registryOf(event);
+        return loaders == null ? parameters : new InstrumentationFieldFetchParameters(event,
+                SupplierUtil.memoized(() -> inEvent(parameters.getEnvironment(), loaders)),
+                // GraphQL Java neither uses these nor has a getter for them
+                null, parameters.isTrivialDataFetcher());
+    }
+
+    /**
+     * @param dataFetcher the data fetcher of a field, also a trivial one, since a getter can take
+     *                    the environment and load with it
      * @param event       the execution context of the event that the field is part of
      * @return a data fetcher that sees the registry of the event
      */
-    DataFetcher<?> inEvent(DataFetcher<?> dataFetcher, ExecutionContext event) {
-        DataLoaderRegistry loaders = events.get(event);
-        // an environment of an instrumentation's own cannot be copied, and keeps the loaders of the operation
-        return loaders == null ? dataFetcher : environment -> dataFetcher.get(environment instanceof DataFetchingEnvironmentImpl
+    static DataFetcher<?> inEvent(DataFetcher<?> dataFetcher, ExecutionContext event) {
+        DataLoaderRegistry loaders = registryOf(event);
+        return loaders == null ? dataFetcher : environment -> dataFetcher.get(inEvent(environment, loaders));
+    }
+
+    private static DataFetchingEnvironment inEvent(DataFetchingEnvironment environment, DataLoaderRegistry loaders) {
+        // one of another type, of an instrumentation around that of the GraphQL bean, cannot be copied
+        return environment instanceof DataFetchingEnvironmentImpl
                 ? DataFetchingEnvironmentImpl.newDataFetchingEnvironment(environment).dataLoaderRegistry(loaders).build()
-                : environment);
+                : environment;
+    }
+
+    private static @Nullable DataLoaderRegistry registryOf(ExecutionContext event) {
+        RegistrarDataLoaders loaders = event.isSubscriptionOperation() ? event.getGraphQLContext().get(KEY) : null;
+        return loaders == null ? null : loaders.events.get(event);
     }
 
     /**

@@ -162,15 +162,11 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
         // is: a light one then still spares GraphQL Java making its environment
         InFlightFetches fetches = state instanceof FetchState fetchState ? fetchState.fetches() : null;
-        ExecutionContext executionContext = parameters.getExecutionContext();
-        boolean subscription = executionContext.isSubscriptionOperation();
-        RegistrarDataLoaders loaders = subscription ? executionContext.getGraphQLContext().get(RegistrarDataLoaders.KEY) : null;
-        // also a trivial one here, since a getter can take the environment and load with it
-        DataFetcher<?> fetcher = loaders == null ? dataFetcher : loaders.inEvent(dataFetcher, executionContext);
         if (fetches != null && !parameters.isTrivialDataFetcher()) {
-            return environment -> fetches.track(fetcher.get(environment), !subscription);
+            boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
+            return environment -> fetches.track(dataFetcher.get(environment), convertPublishers);
         }
-        return fetcher;
+        return dataFetcher;
     }
 
     /**

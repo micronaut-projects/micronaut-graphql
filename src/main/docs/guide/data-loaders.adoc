@@ -23,7 +23,9 @@ Each event of a subscription gets its own copies of those loaders, with the same
 * A `ValueCache` or a `CacheMap` that a loader is given, and the loaders of a `DataLoaderRegistry` bean. They are left as they are.
 * A `DelegatingDataLoader` of a registrar. Its cache is emptied when an event begins, but events that overlap can get values of each other.
 * A loader that you keep a reference to. It is never that of an event, so what you prime through it does not reach the events. Look the loader up in the environment, or take it as a parameter.
-* All loaders, if an instrumentation gives data fetchers an environment type of its own, or if a `GraphQLExecutionInputCustomizer` replaces the registry of the operation.
+* All loaders, if a `GraphQLExecutionInputCustomizer` replaces the registry of the operation, or if a bean listener adds an instrumentation to the finished `GraphQL` bean that gives data fetchers an environment type of its own.
+
+Whatever gets the environment of a field in an event sees the registry of that event: a resolver, a `@Batched` field, an instrumentation, or a api:graphql.annotation.GraphQLError[] method. A `DataFetcherExceptionHandler`, and code that takes the registry from the `ExecutionContext` or the `ExecutionInput`, get that of the operation.
 
 If there is a `DataLoaderRegistrar` or a `@Batched` field, a loader that a resolver adds to the registry while an event is executed belongs to that event. Otherwise the events share it, and the resolver must clear it if an event is to load afresh. A load that starts after its event is complete, and that nobody waits for, is not dispatched.
 
