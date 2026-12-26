@@ -85,7 +85,7 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
     static String expectedSchema(String module) {
         def (name, tool) = module.split("-")
         Path documented = CORPUS.resolve("$name/schema-${tool}.graphqls")
-        return withoutComments(Files.exists(documented) ? documented : CORPUS.resolve("$name/schema.graphqls"))
+        return withoutComments(Files.readString(Files.exists(documented) ? documented : CORPUS.resolve("$name/schema.graphqls")))
     }
 
     boolean compiled(String module) {
@@ -101,14 +101,11 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
     }
 
     String generatedSchema(String module) {
-        Path schema = Files.walk(projectDir.resolve("$module/build")).withCloseable {
-            it.filter { it.fileName.toString() == "schema.graphqls" }.findFirst().get()
-        }
-        return withoutComments(schema)
+        return withoutComments(outputSchema(module))
     }
 
-    static String withoutComments(Path sdl) {
-        return Files.readAllLines(sdl).findAll { !it.startsWith("#") }.join("\n").trim()
+    static String withoutComments(String sdl) {
+        return sdl.readLines().findAll { !it.startsWith("#") }.join("\n").trim()
     }
 
     BuildResult buildCorpus() {
