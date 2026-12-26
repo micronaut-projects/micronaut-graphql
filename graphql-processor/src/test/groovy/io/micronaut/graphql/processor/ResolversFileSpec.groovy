@@ -270,6 +270,18 @@ class ResolversFileSpec extends Specification {
         lists.every { it == 'Query.a = app.Api#a() @RolesAllowed["Éditeur 日本"]\n'.getBytes(StandardCharsets.UTF_8) }
     }
 
+    void "an expression that a bean inherits from a class of a library fails the build"() {
+        given:
+        Path library = compile(IMPORTS.replace("package app;", "package library;") + '@Secured("#{ 1 == 1 }") public class Sources { }', null, "library")
+
+        when:
+        compile(IMPORTS + '@GraphQLApi class Api extends library.Sources { @Query String a() { return null; } }', null, "application", library)
+
+        then:
+        def e = thrown(AssertionError)
+        e.message.contains("The @Secured rule of a resolver method is an expression, which resolver methods do not support.")
+    }
+
     void "a line has the root type that the schema names"() {
         expect:
         lines(compile(IMPORTS + '@GraphQLApi class Api { @Query String a() { return null; } }', "schema { query: Root } type Root { a: String }")) ==

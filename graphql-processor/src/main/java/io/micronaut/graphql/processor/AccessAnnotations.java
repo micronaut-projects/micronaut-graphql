@@ -155,12 +155,22 @@ final class AccessAnnotations {
 
     /**
      * @param method a resolver method
+     * @return the annotations that decide who may read its field, as the runtime takes them: those of
+     * the method, if one of them is an access annotation, and otherwise those of its bean, both with
+     * the ones that they inherit
+     */
+    static AnnotationMetadata deciding(MethodElement method) {
+        AnnotationMetadata own = method.getMethodAnnotationMetadata();
+        return JavaTypes.hasAccessAnnotation(own) ? own : method.getOwningType();
+    }
+
+    /**
+     * @param method a resolver method, whose access annotations were checked
      * @return the access annotation that decides who may read its field, its own or else that of its
      * bean, as {@code @Secured["ADMIN"]}, or {@code null} if it has none
      */
     static @Nullable String rule(MethodElement method) {
-        AnnotationMetadata own = method.getMethodAnnotationMetadata();
-        AnnotationMetadata access = JavaTypes.hasAccessAnnotation(own) ? own : method.getOwningType();
+        AnnotationMetadata access = deciding(method);
         for (String annotation : JavaTypes.ACCESS_ANNOTATIONS) {
             if (access.hasStereotype(annotation)) {
                 boolean hasValues = annotation.equals(JavaTypes.SECURED) || annotation.equals(JavaTypes.ROLES_ALLOWED);

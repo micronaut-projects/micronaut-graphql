@@ -83,7 +83,10 @@ final class JavaTypes {
      */
     static final String PERMIT_ALL = "jakarta.annotation.security.PermitAll";
 
-    private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
+    /**
+     * The Jakarta annotation that denies everyone.
+     */
+    static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
 
     /**
      * The annotations whose access rules are checked for resolver methods, and for the properties

@@ -1070,6 +1070,35 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         resolvers() == 'Query.count = app.CountApi#count()\nQuery.spaced = app.BookApi#"a = b, c"()\n'
     }
 
+    void "with #tool, an expression that a bean inherits fails the build"() {
+        given:
+        sample(tool)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.security.annotation.Secured
+
+            @Secured("#{ 1 == 1 }")
+            open class Base
+
+            @GraphQLApi
+            open class BookApi : Base() {
+                @Query
+                open fun books(): List<Book> = listOf()
+            }
+            """)
+
+        when:
+        def result = fail("compileKotlin")
+
+        then:
+        result.output.contains("The @Secured rule of a resolver method is an expression, which resolver methods do not support.")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     /**
      * A resolver class whose own annotation is one that marks a result as nullable.
      */
