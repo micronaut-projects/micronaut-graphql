@@ -53,7 +53,10 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |Unsupported `Content-Type`
 |`415 Unsupported Media Type`
 
-|`Accept` header rejects both JSON GraphQL media types
+|`Accept` header rejects both JSON GraphQL media types (and incremental delivery if needed)
+|`406 Not Acceptable`
+
+|Operation uses `@defer` while `Accept` rejects both `multipart/mixed` and <<http-sse, server-sent events>> (when <<http-incremental-delivery, incremental delivery>> is enabled)
 |`406 Not Acceptable`
 
 |Body larger than `micronaut.server.max-request-size`
@@ -140,7 +143,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpCon
 
 A `POST` request with `Content-Type: application/json` and an `Accept` header preferring `text/event-stream` over JSON media types streams results via the distinct-connections mode of https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over SSE]. Subscriptions run over HTTP this way, and queries or mutations emit a single `next` event before `complete`.
 
-A request that accepts `text/event-stream` exactly as much as the better JSON media type, such as `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. The request is executed once, and the operation that executes decides, the one that an api:graphql.GraphQLInterceptor[] selects included; a body without a document gets a JSON response. A request for a stream must include the document of its operation in `query`, or name a persisted document, by its `documentId` or by the hash of an automatic persisted query in `extensions` (see <<persisted-documents, Persisted documents>>): one that prefers `text/event-stream` and has neither is refused with `422 Unprocessable Entity`. So a client that sends only an identifier or a hash gets a stream for a persisted subscription when it accepts `text/event-stream` as much as the JSON media types, but must prefer `text/event-stream` to them to get one for a persisted query or mutation.
+A request that accepts `text/event-stream` exactly as much as the better JSON media type, such as `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription, which a JSON response cannot carry, and a JSON response for a query or a mutation, unless the operation defers fragments while <<http-incremental-delivery, incremental delivery>> is enabled: a query or a mutation that defers fragments gets a stream of its initial result and incremental payloads, unless the client accepts `multipart/mixed` at least as much as `text/event-stream`, in which case it gets a `multipart/mixed` response. A request that accepts `text/event-stream` less than JSON, but with a positive quality, such as `Accept: application/json, text/event-stream;q=0.5`, gets a stream in that case only, and is otherwise answered as a request for JSON. The request is executed once, and the operation that executes decides, the one that an api:graphql.GraphQLInterceptor[] selects included; a body without a document gets a JSON response. A request for a stream must include the document of its operation in `query`, or name a persisted document, by its `documentId` or by the hash of an automatic persisted query in `extensions` (see <<persisted-documents, Persisted documents>>): one that prefers `text/event-stream` and has neither is refused with `422 Unprocessable Entity`. So a client that sends only an identifier or a hash gets a stream for a persisted subscription, or a persisted operation that defers fragments, when it accepts `text/event-stream` as much as the JSON media types, but must prefer `text/event-stream` to them to get one for another persisted query or mutation.
 
 [source]
 ----
@@ -170,12 +173,79 @@ The events of a subscription arrive in the order in which its source emits them,
 graphql:
   http:
     sse:
-      enabled: true
-      keep-alive: 30s
+      enabled: true # <1>
+      keep-alive: 30s # <2>
 ----
+<1> Enables or disables server-sent event streams. When disabled, a request that accepts only `text/event-stream` receives `406 Not Acceptable`. Default `true`.
+<2> The time after which a comment is sent on an idle stream, as described below. Default `30s`.
 
 Every `keep-alive`, 30 seconds by default, a comment is sent on an open stream that sends no event, so that proxies, and the server itself, keep it open: the server closes a connection on which nothing was read or written for `micronaut.server.idle-timeout`, five minutes by default. Keep the interval well below that timeout. `0s` sends none.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$SseConfiguration.adoc[]
 
-include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$MultipartConfiguration.adoc[]
+[[http-incremental-delivery]]
+=== Incremental delivery with @defer
+
+Operations can mark inline or named fragments with `@defer` (defined by the https://github.com/graphql/graphql-spec/pull/742[incremental delivery RFC]) so the initial payload returns quickly and deferred fragments stream as soon as their data resolves. Incremental delivery builds on GraphQL Java's experimental `@defer` support and is disabled by default:
+
+NOTE: The `@stream` directive of the same RFC, which delivers the items of a list incrementally, is not supported: GraphQL Java implements only `@defer`. An operation that uses `@stream` fails validation, as the directive is unknown. Support is planned once GraphQL Java provides it.
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  execution:
+    incremental:
+      enabled: true # <1>
+----
+<1> Streams deferred fragments after the initial result. Default `false`. GraphQL Java declares `@defer` in every schema; when `enabled` is `false`, deferred fragments resolve eagerly with the initial response.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$IncrementalConfiguration.adoc[]
+
+[source,graphql]
+----
+{
+  book(id: "1") {
+    title
+    ... @defer(label: "author") {
+      author { name }
+    }
+  }
+}
+----
+
+HTTP clients request incremental responses by including `multipart/mixed` in the `Accept` header (for example `multipart/mixed;deferSpec=20220824, application/json`, or an unversioned `multipart/mixed` media range). Responses follow the https://github.com/graphql/graphql-over-http/blob/main/rfcs/IncrementalDelivery.md[GraphQL over HTTP incremental delivery RFC] using boundary `-`:
+
+[source]
+----
+HTTP/1.1 200 OK
+Content-Type: multipart/mixed; boundary="-"; deferSpec=20220824
+
+---
+Content-Type: application/json; charset=utf-8
+
+{"data":{"book":{"title":"Excession"}},"hasNext":true}
+---
+Content-Type: application/json; charset=utf-8
+
+{"hasNext":false,"incremental":[{"path":["book"],"label":"author","data":{"author":{"name":"Iain M. Banks"}}}]}
+-----
+----
+
+Each part includes its trailing delimiter (`---`) or closing delimiter (`-----`) so streaming and line-oriented clients can process each payload as soon as it arrives. The HTTP response uses status `200` (or the configured <<http-status-codes, partial success status>> when the initial result contains field errors). Queries without deferred fragments return a standard JSON response unless the client accepts only `multipart/mixed`. Operations rejected before execution (such as validation failures) return the normal JSON error envelope and HTTP status code. <<multipart, Multipart upload requests>> also support incremental delivery.
+
+If an operation defers fragments while incremental delivery is enabled, and the client accepts neither `multipart/mixed` nor `text/event-stream`, Micronaut GraphQL rejects the request before execution with `406 Not Acceptable` and error classification `INCREMENTAL_DELIVERY_NOT_ACCEPTED` (following https://github.com/graphql/graphql-over-http/issues/167[graphql-over-http#167]). Fragments skipped via `@defer(if: false)`, `@skip`, or `@include` do not trigger incremental delivery.
+
+Over <<http-sse, server-sent events>> and <<graphql-ws, graphql-ws>>, the initial result and each incremental payload are delivered as `next` events or messages. Batched HTTP requests always disable incremental delivery because a batch returns a JSON array; a batch whose client accepts only `multipart/mixed` receives `406 Not Acceptable`.
+
+Deferred fields run through the operation's `DataLoaderRegistry`, obey configured <<errors, error masking>>, and emit spans and metrics for their data fetchers. The operation span, request timer, and `DataLoaderRegistry` remain active until the final incremental payload finishes (or is cancelled when the client disconnects or sends a WebSocket `complete` message). Their outcome counts the errors of every payload: a deferred fragment that fails gives the request timer and the operation span the outcome of its error, such as `INTERNAL_ERROR` for a masked exception or `TIMEOUT`, and the span an error status, even when the initial result has no errors. If an interceptor replaces an incremental result with one of its own, the payloads it dropped are discarded: their execution is cancelled and their `DataLoaderRegistry` released. `graphql.execution.timeout` is one deadline for the whole request, from when it is received: it covers the initial execution and every incremental payload, however soon each follows the one before, and emits a masked `TIMEOUT` payload once it passes. It also ends the execution of an initial result whose payloads the caller has not subscribed to. When the application shuts down, payloads still being delivered end with an `UNAVAILABLE` error.
+
+In tests, call `executeIncremental()` on a api:graphql.test.GraphQLTester[] request to receive the initial result followed by each incremental payload:
+
+snippet::io.micronaut.graphql.docs.DeferTest[project-base="docs-examples/guide", tags="defer"]
+
+<1> Executes the operation with incremental delivery enabled.
+<2> Reads the initial payload (without the deferred `author` field).
+<3> Reads the subsequent incremental payload containing `author`.
+
+When invoking api:graphql.GraphQLExecutor[] directly, enable incremental delivery per request via `GraphQLRequest.builder(...).incrementalDelivery(true).build()` and subscribe to `IncrementalExecutionResult.getIncrementalItemPublisher()`. Requests without `incrementalDelivery(true)` fail with `INCREMENTAL_DELIVERY_NOT_ACCEPTED` when `@defer` is active.

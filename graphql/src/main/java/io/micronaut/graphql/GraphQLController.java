@@ -16,7 +16,9 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
+import graphql.incremental.IncrementalExecutionResult;
 import graphql.language.OperationDefinition;
+import io.micronaut.core.value.OptionalValues;
 import graphql.parser.Parser;
 import graphql.parser.ParserEnvironment;
 import graphql.parser.ParserOptions;
@@ -44,10 +46,16 @@ import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
+import java.math.BigDecimal;
 import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -105,6 +113,36 @@ public class GraphQLController {
     private static final String EXTENSIONS = "extensions";
     private static final String DOCUMENT_ID = "documentId";
     private static final String PERSISTED_QUERY = "persistedQuery";
+    private static final String MULTIPART_MIXED = "multipart/mixed";
+    private static final String DEFER_SPEC = "deferSpec";
+    /**
+     * The version of the incremental delivery format that GraphQL Java writes, as Apollo clients name it.
+     */
+    private static final String DEFER_SPEC_VERSION = "20220824";
+    private static final MediaType MULTIPART_MIXED_TYPE = MediaType.of(MULTIPART_MIXED);
+    /**
+     * The {@code Content-Type} of a response with incremental results: the boundary of the
+     * incremental delivery RFC of the GraphQL over HTTP specification, and the version of the format.
+     */
+    private static final String MULTIPART_MIXED_RESPONSE = MULTIPART_MIXED + "; boundary=\"-\"; " + DEFER_SPEC + "=" + DEFER_SPEC_VERSION;
+    /**
+     * The delimiter that starts the first part, followed by its headers.
+     */
+    private static final byte[] FIRST_PART = "\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+    /**
+     * The headers of a later part, whose delimiter line ended the part before it.
+     */
+    private static final byte[] NEXT_PART = "Content-Type: application/json; charset=utf-8\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+    /**
+     * The delimiter line after a part that another follows.
+     */
+    private static final byte[] DELIMITER = "\r\n---\r\n".getBytes(StandardCharsets.US_ASCII);
+    /**
+     * The close delimiter line after the last part.
+     */
+    private static final byte[] CLOSE_DELIMITER = "\r\n-----\r\n".getBytes(StandardCharsets.US_ASCII);
+    private static final String HAS_NEXT = "hasNext";
+    private static final Logger LOG = LoggerFactory.getLogger(GraphQLController.class);
 
     private final GraphQLExecutor executor;
     private final GraphQLJsonSerializer graphQLJsonSerializer;
@@ -114,6 +152,7 @@ public class GraphQLController {
     private final ExecutorService blockingExecutor;
     private final ParserOptions parserOptions;
     private final @Nullable Integer maxDocumentLength;
+    private final boolean incremental;
 
     /**
      * Default constructor.
@@ -141,6 +180,7 @@ public class GraphQLController {
         ParserOptions parserOptions = DefaultGraphQLExecutor.parserOptions(executionConfiguration);
         this.parserOptions = parserOptions != null ? parserOptions : ParserOptions.getDefaultOperationParserOptions();
         this.maxDocumentLength = executionConfiguration.getLimits().getMaxDocumentLength();
+        this.incremental = executionConfiguration.getIncremental().isEnabled();
     }
 
     /**
@@ -157,7 +197,7 @@ public class GraphQLController {
      * @return the GraphQL response
      */
     @Get(produces = {APPLICATION_GRAPHQL_RESPONSE_JSON, APPLICATION_JSON, ALL})
-    public CompletionStage<MutableHttpResponse<byte[]>> get(
+    public CompletionStage<MutableHttpResponse<?>> get(
             @Nullable @QueryValue(QUERY) String query,
             @Nullable @QueryValue(OPERATION_NAME) String operationName,
             @Nullable @QueryValue(VARIABLES) String variables,
@@ -165,7 +205,7 @@ public class GraphQLController {
             @Nullable @QueryValue(DOCUMENT_ID) String documentId,
             HttpRequest<?> httpRequest) {
         try {
-            MediaType responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
+            MediaType responseType = negotiateWithIncremental(httpRequest);
             if (responseType == null) {
                 return CompletableFuture.completedFuture(statusMapper.notAcceptable());
             }
@@ -175,7 +215,7 @@ public class GraphQLController {
             GraphQLRequest request = graphQLRequest(document(query, id, extensionsMap), id, emptyToNull(operationName),
                     decodeParameter(VARIABLES, variables), extensionsMap,
                     GET_OPERATIONS, GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
-            return cancelWhenAbandoned(httpRequest, execute(request, httpResponse, responseType));
+            return incrementalResponse(httpRequest, executed -> execute(request, httpResponse, responseType, executed));
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
         }
@@ -188,7 +228,10 @@ public class GraphQLController {
      * with a stream of server-sent events, as {@link GraphQLHttpConfiguration.SseConfiguration}
      * describes. One that accepts it as much as the better of the JSON media types gets a stream
      * for a subscription only, and a JSON response for a query or a mutation: the operation that
-     * executes decides, the one an interceptor selects included.
+     * executes decides, the one an interceptor selects included. A request whose
+     * {@code Accept} header allows {@code multipart/mixed} receives the results of an operation
+     * that defers fragments with {@code @defer} as a {@code multipart/mixed} response, when
+     * incremental delivery is enabled.
      *
      * @param query         the GraphQL document, for an {@code application/graphql} request
      * @param operationName the name of the operation to execute, for an {@code application/graphql} request
@@ -198,7 +241,6 @@ public class GraphQLController {
      * @return the GraphQL response
      */
     @Post(consumes = ALL, produces = {APPLICATION_GRAPHQL_RESPONSE_JSON, APPLICATION_JSON, TEXT_EVENT_STREAM, ALL})
-    @SuppressWarnings({"unchecked", "rawtypes"})
     public CompletionStage<MutableHttpResponse<?>> post(
             @Nullable @QueryValue(QUERY) String query,
             @Nullable @QueryValue(OPERATION_NAME) String operationName,
@@ -214,25 +256,46 @@ public class GraphQLController {
             }
             boolean json = APPLICATION_JSON_TYPE.equals(httpRequest.getContentType().orElse(null));
             if (preference == EventStreamPreference.PREFERRED) {
-                if (!json) {
+                if (json) {
+                    return streamedResponse(httpRequest, executed -> postEventStream(httpRequest, readBody(httpRequest), executed));
+                }
+                if (!acceptsIncremental(httpRequest)) {
                     return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE,
                             "GraphQL SSE requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
                 }
-                return streamedResponse(httpRequest, executed -> postEventStream(httpRequest, readBody(httpRequest), executed));
+                // a body that no stream of events takes, such as an application/graphql one, is
+                // answered as a client that accepts multipart/mixed too is answered without the stream
             }
-            if (preference == EventStreamPreference.EQUAL && json) {
-                // a stream for a subscription only, which the operation that executes tells
-                return streamedResponse(httpRequest, executed -> postStreamOrResponse(httpRequest, executed));
+            if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED) && json) {
+                // a stream for a subscription, if the client accepts it as much as JSON, or for
+                // incremental results, which the operation that executes tells
+                return streamedResponse(httpRequest,
+                        executed -> postStreamOrResponse(httpRequest, preference == EventStreamPreference.EQUAL, executed));
             }
         }
-        return (CompletionStage) cancelWhenAbandoned(httpRequest,
-                postResponse(query, operationName, variables, extensions, httpRequest, () -> readBody(httpRequest)));
+        return incrementalResponse(httpRequest,
+                executed -> postResponse(query, operationName, variables, extensions, httpRequest, executed));
     }
 
     /**
-     * Answers a request whose response may stream the events of a subscription. When the response
-     * is not delivered, because the client abandoned the request or the response was cancelled, the
-     * events are released, even if the execution completed meanwhile.
+     * Answers a request whose response may carry the incremental results of an operation that defers
+     * fragments, if incremental delivery is enabled. When it is not delivered they are released, as
+     * {@link #streamedResponse} releases the events of a subscription.
+     *
+     * @param httpRequest the HTTP request
+     * @param respond     gives the response, and completes the stage it is given, if any, with the
+     *                    result of the execution
+     */
+    private CompletionStage<MutableHttpResponse<?>> incrementalResponse(
+            HttpRequest<?> httpRequest,
+            Function<@Nullable CompletableFuture<ExecutionResult>, CompletionStage<MutableHttpResponse<?>>> respond) {
+        return incremental ? streamedResponse(httpRequest, respond) : cancelWhenAbandoned(httpRequest, respond.apply(null));
+    }
+
+    /**
+     * Answers a request whose response may stream the events of a subscription, or incremental
+     * results. When the response is not delivered, because the client abandoned the request or the
+     * response was cancelled, they are released, even if the execution completed meanwhile.
      *
      * @param httpRequest the HTTP request
      * @param post        gives the response, and completes the stage it is given with the result of
@@ -251,13 +314,16 @@ public class GraphQLController {
     }
 
     /**
-     * Answers a JSON {@code POST} request that accepts {@code text/event-stream} as much as the
-     * JSON media types: with a stream of server-sent events if the operation that executes is a
-     * subscription, which an interceptor may select, and otherwise as a request for a JSON
-     * response. The request is executed once, and may execute any type of operation.
+     * Answers a JSON {@code POST} request that accepts {@code text/event-stream}: with a stream of
+     * server-sent events if the operation that executes is a subscription, which an interceptor
+     * may select, or defers fragments, which the client does not prefer {@code multipart/mixed}
+     * for, and otherwise as a request for a JSON response. The request is executed once.
+     *
+     * @param subscriptions whether the client accepts {@code text/event-stream} as much as the
+     *                      JSON media types, so that the request may execute a subscription
+     * @param executed      completes with the result of the execution
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest,
+    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest, boolean subscriptions,
                                                                          CompletableFuture<ExecutionResult> executed) {
         MediaType responseType;
         try {
@@ -269,37 +335,55 @@ public class GraphQLController {
             return CompletableFuture.completedFuture(statusMapper.notAcceptable());
         }
         // cancelling the response cancels the reading of the body, or the execution once it has started
-        return composeCancellable(readBody(httpRequest), body -> {
+        return GraphQLController.<byte[], MutableHttpResponse<?>>composeCancellable(readBody(httpRequest), body -> {
             try {
                 // the body is decoded once, here, for both the choice of the response and the execution
                 Object json = decodeBody(body);
-                if (!(json instanceof Map<?, ?> map)) {
-                    // a batch, or not a request at all: answered as a request for a JSON response
-                    return (CompletionStage) executeJson(json, httpRequest, responseType);
-                }
-                MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-                // the transport is a guess, from the document, that an interceptor may prove wrong
-                GraphQLRequest request = fromJson(map, SSE_OPERATIONS,
-                        isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
-                        httpRequest, httpResponse);
-                CompletionStage<ExecutionResult> execution = executeSafely(request);
-                execution.thenAccept(executed::complete);
-                CompletableFuture<MutableHttpResponse<?>> response = handleInContext(execution, (result, e) -> {
-                    if (e != null) {
-                        return statusMapper.failed(httpResponse, e);
-                    }
-                    if (result.getData() instanceof Publisher<?>) {
-                        return eventStream(httpResponse, result);
-                    }
-                    int status = statusMapper.status(result, request, responseType);
-                    return statusMapper.respond(httpResponse, status, responseType, result.toSpecification());
-                });
-                propagateCancellation(response, execution);
-                return response;
+                return json instanceof Map<?, ?> map
+                        ? executeStreamOrResponse(map, httpRequest, subscriptions, responseType, executed)
+                        // a batch, or not a request at all: answered as a request for a JSON response
+                        : executeJson(json, httpRequest, responseType, null);
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
         }, null);
+    }
+
+    private CompletionStage<MutableHttpResponse<?>> executeStreamOrResponse(Map<?, ?> map, HttpRequest<?> httpRequest, boolean subscriptions,
+                                                                            MediaType responseType,
+                                                                            CompletableFuture<ExecutionResult> executed) {
+        MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
+        // the transport is a guess, from the document, that an interceptor may prove wrong
+        // the incremental results of an operation that defers fragments are delivered as
+        // events, if the client does not accept multipart/mixed, whatever the transport
+        GraphQLRequest request = fromJson(map, subscriptions ? SSE_OPERATIONS : POST_OPERATIONS,
+                subscriptions && isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
+                httpRequest, httpResponse).mutate().incrementalDelivery(true).build();
+        CompletionStage<ExecutionResult> execution = executeSafely(request);
+        execution.thenAccept(executed::complete);
+        CompletableFuture<MutableHttpResponse<?>> response = handleInContext(execution, (result, e) -> {
+            if (e != null) {
+                return statusMapper.failed(httpResponse, e);
+            }
+            if (result instanceof IncrementalExecutionResult || result.getData() instanceof Publisher<?>) {
+                return stream(httpRequest, request, httpResponse, result);
+            }
+            return statusMapper.respond(httpResponse, statusMapper.status(result, request, responseType), responseType, result.toSpecification());
+        });
+        propagateCancellation(response, execution);
+        return response;
+    }
+
+    /**
+     * Answers a client that accepts a stream of events: with that stream, unless the operation
+     * defers fragments and the client accepts {@code multipart/mixed}, which carries its results too,
+     * at least as much.
+     */
+    private MutableHttpResponse<?> stream(HttpRequest<?> httpRequest, GraphQLRequest request, MutableHttpResponse<byte[]> httpResponse,
+                                          ExecutionResult result) {
+        return result instanceof IncrementalExecutionResult && prefersMultipart(httpRequest)
+                ? multipart(httpResponse, statusMapper.status(result, request, MULTIPART_MIXED_TYPE), result)
+                : eventStream(httpResponse, result);
     }
 
     /**
@@ -346,15 +430,15 @@ public class GraphQLController {
         return null;
     }
 
-    private CompletionStage<MutableHttpResponse<byte[]>> postResponse(@Nullable String query,
+    private CompletionStage<MutableHttpResponse<?>> postResponse(@Nullable String query,
                                                                       @Nullable String operationName,
                                                                       @Nullable String variables,
                                                                       @Nullable String extensions,
                                                                       HttpRequest<?> httpRequest,
-                                                                      Supplier<CompletionStage<byte[]>> readBody) {
+                                                                      @Nullable CompletableFuture<ExecutionResult> executed) {
         MediaType responseType;
         try {
-            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
+            responseType = negotiateWithIncremental(httpRequest);
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
         }
@@ -372,17 +456,17 @@ public class GraphQLController {
                     : "GraphQL POST requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
         }
         // cancelling the response cancels the reading of the body, or the execution once it has started
-        return composeCancellable(readBody.get(), body -> {
+        return GraphQLController.<byte[], MutableHttpResponse<?>>composeCancellable(readBody(httpRequest), body -> {
             try {
                 if (json) {
-                    return executeJson(decodeBody(body), httpRequest, responseType);
+                    return executeJson(decodeBody(body), httpRequest, responseType, executed);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
                 String document = query != null ? query : new String(body, StandardCharsets.UTF_8);
                 GraphQLRequest request = graphQLRequest(document, emptyToNull(operationName),
                         decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
                         POST_OPERATIONS, httpRequest, httpResponse);
-                return execute(request, httpResponse, responseType);
+                return execute(request, httpResponse, responseType, executed);
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
@@ -394,14 +478,16 @@ public class GraphQLController {
      * distinct connections mode of the
      * <a href="https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md">GraphQL over Server-Sent Events protocol</a>.
      * Each result of the operation is a {@code next} event, one for a query or a mutation and one
-     * for each event of a subscription, and a {@code complete} event ends the stream. A request
+     * for each event of a subscription, and a {@code complete} event ends the stream. An operation
+     * that defers fragments with {@code @defer} has a {@code next} event for its initial result and
+     * one for each incremental payload. A request
      * that cannot be executed, such as one whose document does not validate, is answered as a
      * {@code POST} request that accepts {@code application/graphql-response+json} is.
      */
     private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest, CompletionStage<byte[]> readBody,
                                                                     CompletableFuture<ExecutionResult> executed) {
         // cancelling the response cancels the reading of the body, or the execution once it has started
-        return composeCancellable(readBody, body -> {
+        return GraphQLController.<byte[], MutableHttpResponse<?>>composeCancellable(readBody, body -> {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
             GraphQLRequest request;
             try {
@@ -424,11 +510,71 @@ public class GraphQLController {
                             statusMapper.status(result, request, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE),
                             GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, result.toSpecification());
                 }
-                return eventStream(httpResponse, result);
+                return stream(httpRequest, request, httpResponse, result);
             });
             propagateCancellation(response, execution);
             return response;
         }, null);
+    }
+
+    /**
+     * Writes the results of an operation as a {@code multipart/mixed} response, following the
+     * <a href="https://github.com/graphql/graphql-over-http/blob/main/rfcs/IncrementalDelivery.md">incremental
+     * delivery RFC</a> of the GraphQL over HTTP specification: each result is a part with a JSON
+     * body, and the close delimiter ends the response. Each part is sent with the whole delimiter
+     * line that follows it, {@code \r\n---\r\n}, or the close delimiter line after the last,
+     * {@code \r\n-----\r\n}, as Apollo Server writes them, so that a client, even one that reads
+     * line by line, can read a part as soon as it arrives. Each part is encoded in the context that is
+     * current now, that of the request, on whatever thread gives its result.
+     */
+    private MutableHttpResponse<?> multipart(MutableHttpResponse<byte[]> httpResponse, int status, ExecutionResult result) {
+        AtomicBoolean first = new AtomicBoolean(true);
+        // whether the last part sent was followed by a delimiter that opens another
+        AtomicBoolean open = new AtomicBoolean();
+        AtomicBoolean closed = new AtomicBoolean();
+        PropagatedContext context = PropagatedContext.getOrEmpty();
+        Flux<byte[]> parts = GraphQLStreamWriter.results(result)
+                // encoded before the errors are handled, so that a result that cannot be written as
+                // JSON also ends the stream with an error part and the close delimiter
+                .map(part -> StreamErrors.signalled(context,
+                        () -> new EncodedPart(graphQLJsonSerializer.serializeToBytes(part), Boolean.TRUE.equals(part.get(HAS_NEXT)))))
+                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failedPart(e))))
+                .map(part -> {
+                    open.set(part.hasNext());
+                    byte[] tail = part.hasNext() ? DELIMITER : CLOSE_DELIMITER;
+                    if (!part.hasNext()) {
+                        closed.set(true);
+                    }
+                    return concat(first.getAndSet(false) ? FIRST_PART : NEXT_PART, part.json(), tail);
+                })
+                // a stream that ends after a part that announced another is closed with an empty last part
+                .concatWith(Mono.fromSupplier(() -> open.get() && closed.compareAndSet(false, true)
+                        ? concat(NEXT_PART, StreamErrors.signalled(context, () -> graphQLJsonSerializer.serializeToBytes(Map.of(HAS_NEXT, false))),
+                                CLOSE_DELIMITER)
+                        : null));
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        MutableHttpResponse<Object> response = (MutableHttpResponse) GraphQLMediaTypeNegotiator.varyByAccept(
+                GraphQLHttpStatusMapper.applyStatus(httpResponse, status));
+        response.getHeaders().remove(HttpHeaders.CONTENT_TYPE);
+        return response
+                .header(HttpHeaders.CONTENT_TYPE, MULTIPART_MIXED_RESPONSE)
+                .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                .body(parts);
+    }
+
+    private EncodedPart failedPart(Throwable e) {
+        LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
+        Map<String, Object> error = new LinkedHashMap<>(GraphQLHttpStatusMapper.errors(statusMapper.defaultErrorMessage()));
+        error.put(HAS_NEXT, false);
+        return new EncodedPart(graphQLJsonSerializer.serializeToBytes(error), false);
+    }
+
+    private static byte[] concat(byte[] head, byte[] body, byte[] tail) {
+        byte[] bytes = new byte[head.length + body.length + tail.length];
+        System.arraycopy(head, 0, bytes, 0, head.length);
+        System.arraycopy(body, 0, bytes, head.length, body.length);
+        System.arraycopy(tail, 0, bytes, head.length + body.length, tail.length);
+        return bytes;
     }
 
     private MutableHttpResponse<?> eventStream(MutableHttpResponse<byte[]> httpResponse, ExecutionResult result) {
@@ -520,10 +666,10 @@ public class GraphQLController {
      * @return the GraphQL response
      */
     @Post(consumes = MULTIPART_FORM_DATA, produces = {APPLICATION_GRAPHQL_RESPONSE_JSON, APPLICATION_JSON, ALL})
-    public CompletionStage<MutableHttpResponse<byte[]>> postMultipart(@Body MultipartBody body, HttpRequest<?> httpRequest) {
+    public CompletionStage<MutableHttpResponse<?>> postMultipart(@Body MultipartBody body, HttpRequest<?> httpRequest) {
         MediaType responseType;
         try {
-            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
+            responseType = negotiateWithIncremental(httpRequest);
             if (responseType == null) {
                 return CompletableFuture.completedFuture(statusMapper.notAcceptable());
             }
@@ -531,19 +677,25 @@ public class GraphQLController {
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
         }
+        return incrementalResponse(httpRequest, executed -> multipartResponse(body, httpRequest, responseType, executed));
+    }
+
+    private CompletionStage<MutableHttpResponse<?>> multipartResponse(MultipartBody body, HttpRequest<?> httpRequest, MediaType responseType,
+                                                                      @Nullable CompletableFuture<ExecutionResult> executed) {
         // cancelling the response cancels the collection of the parts, an operation that has not
         // started on the blocking executor yet, or the execution once it has started
-        CompletableFuture<MutableHttpResponse<byte[]>> execution = composeCancellable(GraphQLMultipartParser.collectParts(body), parts -> {
+        CompletableFuture<MutableHttpResponse<?>> execution = GraphQLController.<Map<String, CompletedPart>, MutableHttpResponse<?>>composeCancellable(
+                GraphQLMultipartParser.collectParts(body), parts -> {
             try {
-                return executeMultipartRequest(parts, httpRequest, responseType);
+                return executeMultipartRequest(parts, httpRequest, responseType, executed);
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
         }, blockingExecutor);
-        CompletableFuture<MutableHttpResponse<byte[]>> response = handleInContext(execution,
+        CompletableFuture<MutableHttpResponse<?>> response = handleInContext(execution,
                 (r, e) -> e == null ? r : statusMapper.failed(HttpResponse.ok(), e));
         propagateCancellation(response, execution);
-        return cancelWhenAbandoned(httpRequest, response);
+        return response;
     }
 
     /**
@@ -689,8 +841,11 @@ public class GraphQLController {
 
     /**
      * Executes the decoded body of a JSON request: a batch, if batching is enabled, or a single request.
+     *
+     * @param executed completes with the result of a single request, if given
      */
-    private CompletionStage<MutableHttpResponse<byte[]>> executeJson(@Nullable Object json, HttpRequest<?> httpRequest, MediaType responseType) {
+    private CompletionStage<MutableHttpResponse<?>> executeJson(@Nullable Object json, HttpRequest<?> httpRequest, MediaType responseType,
+                                                                @Nullable CompletableFuture<ExecutionResult> executed) {
         if (json instanceof List<?> batch) {
             return executeBatch(batch, httpRequest, responseType);
         }
@@ -698,16 +853,26 @@ public class GraphQLController {
             throw new GraphQLRequestException(BAD_REQUEST, "The GraphQL request body must be a JSON object");
         }
         MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-        return execute(fromJson(map, httpRequest, httpResponse), httpResponse, responseType);
+        return execute(fromJson(map, httpRequest, httpResponse), httpResponse, responseType, executed);
     }
 
-    private CompletableFuture<MutableHttpResponse<byte[]>> execute(GraphQLRequest request,
-                                                                 MutableHttpResponse<byte[]> httpResponse,
-                                                                 MediaType responseType) {
+    private CompletableFuture<MutableHttpResponse<?>> execute(GraphQLRequest request,
+                                                              MutableHttpResponse<byte[]> httpResponse,
+                                                              MediaType responseType,
+                                                              @Nullable CompletableFuture<ExecutionResult> executed) {
         CompletionStage<ExecutionResult> stage = executeSafely(request);
-        CompletableFuture<MutableHttpResponse<byte[]>> response = handleInContext(stage, (result, e) -> {
+        if (executed != null) {
+            stage.thenAccept(executed::complete);
+        }
+        CompletableFuture<MutableHttpResponse<?>> response = handleInContext(stage, (result, e) -> {
             if (e != null) {
                 return statusMapper.failed(httpResponse, e);
+            }
+            if (result instanceof IncrementalExecutionResult
+                    || MULTIPART_MIXED_TYPE.equals(responseType) && result.isDataPresent()) {
+                // a result with data: a success, or a partial success with the configured status,
+                // whatever the client would have got as JSON, since the response is multipart/mixed
+                return multipart(httpResponse, statusMapper.status(result, request, MULTIPART_MIXED_TYPE), result);
             }
             int status = statusMapper.status(result, request, responseType);
             if (status == HttpStatus.METHOD_NOT_ALLOWED.getCode()) {
@@ -728,10 +893,15 @@ public class GraphQLController {
         }
     }
 
-    private CompletionStage<MutableHttpResponse<byte[]>> executeBatch(List<?> batch, HttpRequest<?> httpRequest, MediaType responseType) {
+    private CompletionStage<MutableHttpResponse<?>> executeBatch(List<?> batch, HttpRequest<?> httpRequest, MediaType responseType) {
         GraphQLHttpConfiguration.BatchingConfiguration batching = httpConfiguration.getBatching();
         if (!batching.isEnabled()) {
             throw new GraphQLRequestException(BAD_REQUEST, "Batched GraphQL requests are not enabled");
+        }
+        if (MULTIPART_MIXED_TYPE.equals(responseType)) {
+            // the results of a batch are a JSON array, which the client does not accept
+            throw new GraphQLRequestException(HttpStatus.NOT_ACCEPTABLE, "The response to a batched request can only be "
+                    + APPLICATION_GRAPHQL_RESPONSE_JSON + " or " + APPLICATION_JSON);
         }
         if (batch.size() > batching.getMaxSize()) {
             throw new GraphQLRequestException(BAD_REQUEST, "Batched GraphQL request has " + batch.size()
@@ -753,7 +923,7 @@ public class GraphQLController {
                 return context.propagate(() -> executeBatchItem(item, httpRequest, httpResponse, currentItem, cancelled));
             }).thenAccept(results::add);
         }
-        CompletableFuture<MutableHttpResponse<byte[]>> response = handleInContext(chain, (ignored, e) -> {
+        CompletableFuture<MutableHttpResponse<?>> response = handleInContext(chain, (ignored, e) -> {
             if (e != null) {
                 return statusMapper.failed(httpResponse, e);
             }
@@ -785,7 +955,9 @@ public class GraphQLController {
             if (!(item instanceof Map<?, ?> map)) {
                 throw new GraphQLRequestException(BAD_REQUEST, "Each batched GraphQL request must be a JSON object");
             }
-            CompletionStage<ExecutionResult> execution = executeSafely(fromJson(map, httpRequest, httpResponse));
+            // the results of a batch are written together, so none is delivered incrementally
+            GraphQLRequest request = fromJson(map, httpRequest, httpResponse).mutate().incrementalDelivery(false).build();
+            CompletionStage<ExecutionResult> execution = executeSafely(request);
             currentItem.set(execution);
             if (cancelled.get()) {
                 cancelQuietly(execution);
@@ -832,9 +1004,10 @@ public class GraphQLController {
         }
     }
 
-    private CompletionStage<MutableHttpResponse<byte[]>> executeMultipartRequest(Map<String, CompletedPart> parts,
+    private CompletionStage<MutableHttpResponse<?>> executeMultipartRequest(Map<String, CompletedPart> parts,
                                                                                  HttpRequest<?> httpRequest,
-                                                                                 MediaType responseType) {
+                                                                                 MediaType responseType,
+                                                                                 @Nullable CompletableFuture<ExecutionResult> executed) {
         byte[] operationsJson = GraphQLMultipartParser.partToBytes(GraphQLMultipartParser.getRequiredPart(parts, "operations"));
         Object operations;
         try {
@@ -858,7 +1031,7 @@ public class GraphQLController {
                 stringParameter(OPERATION_NAME, operationsMap.get(OPERATION_NAME)),
                 requestVariables, extensions,
                 POST_OPERATIONS, GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
-        return execute(request, httpResponse, responseType);
+        return execute(request, httpResponse, responseType, executed);
     }
 
     private GraphQLRequest fromJson(Map<?, ?> json, HttpRequest<?> httpRequest, MutableHttpResponse<byte[]> httpResponse) {
@@ -926,6 +1099,8 @@ public class GraphQLController {
                 .httpRequest(httpRequest)
                 .httpResponse(httpResponse)
                 .transport(transport)
+                // server-sent events carry incremental payloads, and HTTP a multipart/mixed response
+                .incrementalDelivery(transport == GraphQLRequest.Transport.SSE || acceptsIncremental(httpRequest))
                 .build();
     }
 
@@ -979,5 +1154,114 @@ public class GraphQLController {
 
     private static @Nullable String emptyToNull(@Nullable String value) {
         return value == null || value.isEmpty() ? null : value;
+    }
+
+    /**
+     * Picks the response media type as {@link GraphQLMediaTypeNegotiator#negotiate(HttpRequest)}
+     * does, or {@code multipart/mixed} for a client that accepts neither JSON media type but
+     * accepts incremental results.
+     */
+    private @Nullable MediaType negotiateWithIncremental(HttpRequest<?> httpRequest) {
+        MediaType responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
+        return responseType == null && acceptsIncremental(httpRequest) ? MULTIPART_MIXED_TYPE : responseType;
+    }
+
+    /**
+     * Whether the client accepts incremental results: its {@code Accept} header names
+     * {@code multipart/mixed} itself, not through a wildcard, either without a version of the
+     * format or with {@code deferSpec=20220824}, the format GraphQL Java writes, as Apollo and
+     * other clients send it.
+     */
+    private static boolean acceptsIncremental(HttpRequest<?> httpRequest) {
+        return incrementalQuality(httpRequest).signum() > 0;
+    }
+
+    /**
+     * Whether the incremental results of an operation are sent as {@code multipart/mixed} rather
+     * than as server-sent events: the client accepts the first at least as much as the second.
+     */
+    private static boolean prefersMultipart(HttpRequest<?> httpRequest) {
+        BigDecimal multipart = incrementalQuality(httpRequest);
+        return multipart.signum() > 0 && multipart.compareTo(GraphQLStreamWriter.eventStreamQuality(httpRequest)) >= 0;
+    }
+
+    /**
+     * @return the quality that the {@code Accept} header gives the {@code multipart/mixed} format
+     * that GraphQL Java writes: that of the most specific range that matches the response, whose
+     * parameters other than its quality are all those of the response, with their values, such as
+     * {@code deferSpec=20220824}, or zero
+     */
+    private static BigDecimal incrementalQuality(HttpRequest<?> httpRequest) {
+        Collection<MediaType> accept;
+        try {
+            accept = httpRequest.accept();
+        } catch (IllegalArgumentException _) {
+            throw new GraphQLRequestException(BAD_REQUEST, "Invalid Accept header");
+        }
+        BigDecimal quality = BigDecimal.ZERO;
+        int specificity = -1;
+        for (MediaType range : accept) {
+            if (!range.getName().equalsIgnoreCase(MULTIPART_MIXED)) {
+                continue;
+            }
+            int matched = matchedParameters(range);
+            if (matched < 0) {
+                // a range for another boundary or version of the format says nothing of this one
+                continue;
+            }
+            BigDecimal rangeQuality = GraphQLMediaTypeNegotiator.parseQuality(range);
+            if (matched > specificity) {
+                specificity = matched;
+                quality = rangeQuality;
+            } else if (matched == specificity) {
+                quality = quality.max(rangeQuality);
+            }
+        }
+        // a client that names the version, as with q=0 to refuse it, says how much it accepts it
+        return quality;
+    }
+
+    /**
+     * @return how many parameters of a {@code multipart/mixed} range, besides its quality, the
+     * response has with their values, or -1 if it does not have one of them
+     */
+    private static int matchedParameters(MediaType range) {
+        int matched = 0;
+        OptionalValues<String> parameters = range.getParameters();
+        for (CharSequence key : parameters) {
+            String name = key.toString();
+            if (name.equalsIgnoreCase("q")) {
+                continue;
+            }
+            String value = parameter(range, name);
+            boolean matches = name.equalsIgnoreCase(DEFER_SPEC) && DEFER_SPEC_VERSION.equals(value)
+                    || name.equalsIgnoreCase("boundary") && "-".equals(value);
+            if (!matches) {
+                return -1;
+            }
+            matched++;
+        }
+        return matched;
+    }
+
+    private static @Nullable String parameter(MediaType mediaType, String name) {
+        OptionalValues<String> parameters = mediaType.getParameters();
+        for (CharSequence key : parameters) {
+            String value = key.toString().equalsIgnoreCase(name) ? parameters.get(key).orElse(null) : null;
+            if (value != null) {
+                return value.length() > 1 && value.startsWith("\"") && value.endsWith("\"") ? value.substring(1, value.length() - 1) : value;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The JSON body of a part of a multipart response.
+     *
+     * @param json    the JSON
+     * @param hasNext whether another part follows
+     */
+    @SuppressWarnings("java:S6218") // parts are written, and never compared
+    private record EncodedPart(byte[] json, boolean hasNext) {
     }
 }

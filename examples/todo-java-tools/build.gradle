@@ -1,8 +1,0 @@
-plugins {
-    id("micronaut-graphql.example-conventions")
-}
-
-dependencies {
-    implementation libs.managed.graphql.java.tools
-    nativeImageCompileOnly mnKotlin.micronaut.kotlin.runtime
-}

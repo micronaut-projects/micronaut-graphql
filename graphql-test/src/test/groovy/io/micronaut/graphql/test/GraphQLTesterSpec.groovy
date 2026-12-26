@@ -71,7 +71,7 @@ class GraphQLTesterSpec extends Specification {
 
     @Shared
     @AutoCleanup
-    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ["spec.name": "GraphQLTesterSpec"])
+    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ["spec.name": "GraphQLTesterSpec", "graphql.execution.incremental.enabled": true])
 
     @Shared
     @AutoCleanup
@@ -251,6 +251,55 @@ class GraphQLTesterSpec extends Specification {
         transport   | tester
         "in process" | inProcess
         "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "an operation that defers a fragment gives its initial result, then its incremental payload #transport"() {
+        when:
+        def responses = tester.document('{ books(minPages: 400) { title ... @defer { pages } } }').executeIncremental().take(5)
+
+        then:
+        responses.size() == 2
+        responses[0].path("books[0].title").entity(String).isEqualTo("Excession")
+        responses[0].toMap().hasNext == true
+        responses[1].toMap() == [incremental: [[path: ["books", 0], data: [pages: 451]]], hasNext: false]
+
+        when: "an operation that defers nothing"
+        responses = tester.document('{ books(minPages: 400) { title } }').executeIncremental().take(5)
+
+        then:
+        responses*.toMap() == [[data: [books: [[title: "Excession"]]]]]
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    void "a response that is no stream is read as a whole result, and not as an incremental one: #kind"() {
+        given:
+        def broken = GraphQLTester.create(new HttpGraphQLTransport(client, "/incremental/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        List<Map<String, Object>> answers = null
+        Exception failure = null
+        try {
+            answers = broken.document("{ books { title } }").executeIncremental().take(5)*.toMap()
+        } catch (IllegalStateException e) {
+            failure = e
+        }
+
+        then:
+        answers == responses
+        failure?.message?.contains("The response is not a GraphQL response: " + status) == (responses == null ? true : null)
+
+        where:
+        kind         | responses                                        | status
+        "nodata"     | null                                             | "500 Internal Server Error"
+        "json"       | null                                             | "200 OK"
+        "error/json" | [[errors: [[message: "down"]], hasNext: true]]   | null
+        "whole"      | [[data: [books: [[title: "Excession"]]]]]        | null
+        "error/whole" | null                                            | "500 Internal Server Error"
     }
 
     void "an index of a path must be a number"() {
@@ -1109,7 +1158,7 @@ class GraphQLTesterSpec extends Specification {
     }
 
     static final String INCREMENTAL = "The response is an incremental delivery response, of a document with @defer or @stream, " +
-            "which the tester does not read: run the document without them"
+            "which execute() and executeSubscription() do not read: run it with executeIncremental(), or without them"
 
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
     static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
@@ -1170,11 +1219,24 @@ class GraphQLTesterSpec extends Specification {
 
         @Post(value = "/error/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> error(String kind) {
+            if (kind == "whole") {
+                return HttpResponse.serverError('{"data":{"books":[]}}').contentType(MediaType.APPLICATION_JSON_TYPE)
+            }
             String result = '{"errors":[{"message":"down"}],"hasNext":true}'
             return kind == "json"
                     ? HttpResponse.serverError(result).contentType(MediaType.APPLICATION_JSON_TYPE)
                     : HttpResponse.serverError("\r\n---\r\nContent-Type: application/json\r\n\r\n" + result + "\r\n-----\r\n")
                             .contentType(MediaType.of('multipart/mixed; boundary="-"'))
+        }
+
+        @Post(value = "/whole", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> whole() {
+            return HttpResponse.ok('{"data":{"books":[{"title":"Excession"}]}}').contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+
+        @Post(value = "/nodata", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> nodata() {
+            return HttpResponse.serverError('{"hasNext":false}').contentType(MediaType.APPLICATION_JSON_TYPE)
         }
 
         @Post(value = "/json", consumes = MediaType.ALL, produces = MediaType.ALL)

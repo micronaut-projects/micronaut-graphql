@@ -1,0 +1,74 @@
+name: Benchmarks
+# Runs the allocation check of the JMH benchmarks: it fails when a benchmark allocates more per
+# operation than benchmarks/allocation-baseline.txt says. It checks allocation and not time, as the
+# time a benchmark takes on a shared runner says little. See "The allocation check" in
+# benchmarks/README.md.
+on:
+  push:
+    branches:
+      - '[0-9]+.[0-9]+.x'
+  pull_request:
+    # pull requests to any branch, so those of a stack too, that change what the benchmarks measure:
+    # the code, its dependencies and the build
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'graphql/**'
+      - 'graphql-annotations/**'
+      - 'graphql-processor/**'
+      - 'benchmarks/**'
+      - 'buildSrc/**'
+      - 'gradle/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/benchmarks.yml'
+      - '!graphql*/src/test/**'
+      - '!benchmarks/results/**'
+      - '!**/*.md'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  allocation:
+    name: "Allocation check"
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: "🔧 Setup JDK"
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: "🔎 Check what the benchmarks allocate"
+        run: ./gradlew :benchmarks:checkAllocation --no-daemon
+
+      - name: "🏷 Report the result"
+        if: always()
+        run: |
+          report=benchmarks/build/reports/allocation/report.txt
+          if [[ -f "$report" ]]; then
+            { echo '```'; cat "$report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: "📜 Upload the measurements"
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-allocation
+          path: |
+            benchmarks/build/results/allocation/results.json
+            benchmarks/build/reports/allocation/report.txt
+          if-no-files-found: ignore

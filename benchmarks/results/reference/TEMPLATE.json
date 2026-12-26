@@ -1,0 +1,19 @@
+{
+  "framework": "Spring for GraphQL, or Quarkus SmallRye GraphQL",
+  "version": null,
+  "source": "How the numbers were obtained: the application and the commands, or the URL of published numbers",
+  "date": null,
+  "machine": null,
+  "jdk": null,
+  "http": {
+    "trivial": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
+    "list": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
+    "batched": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
+    "naive": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
+    "large": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null }
+  },
+  "startup": {
+    "jvm": { "timeToFirstResponseMsMedian": null, "rssKbMedian": null },
+    "native": { "timeToFirstResponseMsMedian": null, "rssKbMedian": null }
+  }
+}

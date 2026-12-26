@@ -296,6 +296,18 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 : transport.executeSubscription(request, headersSnapshot));
         }
 
+        @Override
+        public Subscription executeIncremental() {
+            GraphQLRequest request = request().mutate().incrementalDelivery(true).build();
+            Map<String, String> headersSnapshot = headersSnapshot();
+            if (user != null) {
+                return new DefaultSubscription(transport.executeIncremental(request, headersSnapshot, user));
+            }
+            return new DefaultSubscription(headersSnapshot.isEmpty()
+                ? transport.executeIncremental(request)
+                : transport.executeIncremental(request, headersSnapshot));
+        }
+
         private Map<String, String> headersSnapshot() {
             return headers.isEmpty() ? Map.of() : Map.copyOf(headers);
         }

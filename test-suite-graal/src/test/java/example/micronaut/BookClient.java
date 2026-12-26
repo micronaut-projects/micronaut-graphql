@@ -30,6 +30,9 @@ interface BookClient {
     @GraphQLOperation("query ($filter: BookFilterInput!) { books(filter: $filter) { name pageCount author { firstName lastName } } }")
     List<ClientBook> books(Filter filter);
 
+    @GraphQLOperation("query ($id: ID!) { bookById(id: $id) { name ... @defer { pageCount author { firstName lastName } } } }")
+    Flux<DeferredBook> deferredBook(String id);
+
     @GraphQLOperation("query ($first: Int) { bookPage(first: $first) { edges { cursor } } }")
     @GraphQLPath("bookPage.edges")
     List<ClientEdge> page(@Nullable Integer first);
@@ -53,6 +56,10 @@ interface BookClient {
 
     @Serdeable
     record ClientBook(String name, int pageCount, ClientAuthor author) {
+    }
+
+    @Serdeable
+    record DeferredBook(String name, @Nullable Integer pageCount, @Nullable ClientAuthor author) {
     }
 
     @Serdeable

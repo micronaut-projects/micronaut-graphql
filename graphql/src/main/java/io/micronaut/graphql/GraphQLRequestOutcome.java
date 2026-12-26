@@ -56,7 +56,8 @@ public enum GraphQLRequestOutcome {
     TIMEOUT,
 
     /**
-     * The result was cancelled, for example because the client went away.
+     * The result was cancelled, for example because the client went away, or the request was
+     * stopped because the application is shutting down.
      */
     CANCELLED,
 
@@ -88,6 +89,9 @@ public enum GraphQLRequestOutcome {
         }
         if (hasError(result, GraphQLErrorType.TIMEOUT)) {
             return TIMEOUT;
+        }
+        if (hasError(result, GraphQLErrorType.UNAVAILABLE)) {
+            return CANCELLED;
         }
         if (hasError(result, GraphQLErrorType.INTERNAL_ERROR)) {
             return INTERNAL_ERROR;
