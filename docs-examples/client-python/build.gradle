@@ -18,6 +18,7 @@ dependencies {
     implementation(mnSerde.micronaut.serde.jackson)
 
     testImplementation(projects.micronautGraphqlProcessor)
+    testImplementation(mnSerde.micronaut.serde.processor)
     testImplementation(projects.micronautGraphqlClient)
     testImplementation mn.micronaut.inject.python.test
     testImplementation mn.micronaut.context.python

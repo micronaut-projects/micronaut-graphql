@@ -386,22 +386,9 @@ public record GetBookQuery(
 
 Two services can declare `scalar DateTime` and send it differently: one as `"2026-12-25T10:15:30Z"`, the other as `1798193730`. An application that calls both maps the scalar to another Java type for each client. `java.time.Instant` covers the text, unless the application configures Micronaut Serialization to write times otherwise. For the number, write a small type:
 
-[source,java]
-----
-@Serdeable
-public record EpochSeconds(Instant instant) {
-
-    @JsonCreator
-    public static EpochSeconds of(long seconds) {
-        return new EpochSeconds(Instant.ofEpochSecond(seconds));
-    }
-
-    @JsonValue
-    public long seconds() {
-        return instant.getEpochSecond();
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.EpochSeconds[project-base="docs-examples/client", tags="imports,clazz"]
+<1> Makes the value from the number in the JSON.
+<2> Gives the number that is written.
 
 and name it in the build of the client of that service:
 
@@ -417,9 +404,15 @@ graphql {
 }
 ----
 
-The records of this client then have `EpochSeconds` components and `List<EpochSeconds>` for lists, and a parameter of a <<client, `@GraphQLClient`>> method can have the type too. `client` configures one client, so give each service its own Gradle project; in Maven, use one `generate-client` execution for each, with its own `packageName` and `scalars`.
+The records of this client then have `EpochSeconds` components and `List<EpochSeconds>` for lists. They are Java sources, and `compileJava` does not see the Groovy or Python classes of the same project: for such a project, write the type in Java. A parameter of a <<client, `@GraphQLClient`>> method can have the type too, in each language:
 
-The price is the wrapper: you write `new EpochSeconds(instant)` to send a value and call `instant()` on what you read.
+snippet::io.micronaut.graphql.docs.EditionClient[project-base="docs-examples/client", tags="clazz"]
+
+`client` configures one client, so give each service its own Gradle project; in Maven, use one `generate-client` execution for each, with its own `packageName` and `scalars`.
+
+The price is the wrapper, around each value that you send and that you read:
+
+snippet::io.micronaut.graphql.docs.EditionClientTest[project-base="docs-examples/client", tags="usage"]
 
 == Command line
 
