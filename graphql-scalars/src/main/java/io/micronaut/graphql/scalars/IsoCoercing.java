@@ -31,7 +31,9 @@ import java.util.Locale;
 import java.util.function.Function;
 
 /**
- * Converts a {@code java.time} type to and from its ISO-8601 string.
+ * Converts a {@code java.time} type to and from its ISO-8601 string. The error of an input shows the
+ * client's own value; the error of an output, which the client receives too, shows only the type of
+ * the server's value.
  *
  * @param name  the name of the scalar
  * @param type  the Java type
@@ -61,9 +63,14 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
             return print.apply(type.cast(value));
         }
         if (value instanceof String string) {
-            return print.apply(read(string, CoercingSerializeException::new));
+            try {
+                return print.apply(parse.apply(string));
+            } catch (DateTimeException | ArithmeticException e) {
+                // the message of the cause has the text
+                throw unwritable("an ISO-8601 " + name, value);
+            }
         }
-        throw new CoercingSerializeException(expected(value));
+        throw unwritable("an ISO-8601 " + name, value);
     }
 
     @Override
@@ -88,6 +95,16 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
     @Override
     public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
         return new StringValue(serialize(input, context, locale));
+    }
+
+    /**
+     * @param expected what the scalar writes
+     * @param value    the value of the server that it cannot write
+     * @return the error, which has the type of the value but not the value or a cause
+     */
+    static CoercingSerializeException unwritable(String expected, Object value) {
+        return new CoercingSerializeException("Expected " + expected + " but was "
+                + (value instanceof String ? "a String that is not one" : value.getClass().getSimpleName()));
     }
 
     private T read(String text, Function<String, RuntimeException> error) {

@@ -38,6 +38,25 @@ type Query {
     "the class of what a resolver receives in an Object parameter"
     jsonClass(value: JSON!): String!
     jsonObject(value: JSON!): JSON!
-    "a Period for a field of Duration"
-    mistyped: Duration!
+    "values that the scalars of their fields cannot write"
+    unwritable(kind: String!): Unwritable!
+}
+
+type Unwritable {
+    yearMonth: YearMonth
+    year: Year
+    duration: Duration
+    period: Period
+    url: Url
+    uuid: UUID
+    locale: Locale
+    currency: Currency
+    positiveInt: PositiveInt
+    negativeInt: NegativeInt
+    nonPositiveInt: NonPositiveInt
+    nonNegativeInt: NonNegativeInt
+    positiveFloat: PositiveFloat
+    negativeFloat: NegativeFloat
+    nonPositiveFloat: NonPositiveFloat
+    nonNegativeFloat: NonNegativeFloat
 }

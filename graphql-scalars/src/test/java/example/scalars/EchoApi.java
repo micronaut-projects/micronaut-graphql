@@ -21,19 +21,29 @@ import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.Query;
 import org.jspecify.annotations.Nullable;
 
+import java.net.URI;
 import java.net.URL;
 import java.time.Duration;
 import java.time.Period;
 import java.time.Year;
 import java.time.YearMonth;
 import java.util.Currency;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @GraphQLApi
 @Requires(property = "spec.name", value = "ExtendedScalarsSpec")
 class EchoApi {
+
+    static final String SECRET = "s3cret";
+
+    private static final List<String> SCALARS = List.of("yearMonth", "year", "duration", "period", "url", "uuid",
+            "locale", "currency", "positiveInt", "negativeInt", "nonPositiveInt", "nonNegativeInt", "positiveFloat",
+            "negativeFloat", "nonPositiveFloat", "nonNegativeFloat");
 
     @Query
     YearMonth yearMonth(YearMonth value) {
@@ -131,8 +141,26 @@ class EchoApi {
         return value;
     }
 
+    // each field of the result is given the same value, which its scalar cannot write
     @Query
-    Period mistyped() {
-        return Period.ofDays(1);
+    Map<String, Object> unwritable(String kind) {
+        Object value = switch (kind) {
+            case "text" -> SECRET;
+            case "long text" -> SECRET.repeat(100);
+            case "empty text" -> "";
+            case "entity" -> new Account(SECRET);
+            case "entity whose toString fails" -> new Account(null);
+            case "relative URI" -> URI.create(SECRET);
+            default -> throw new IllegalArgumentException(kind);
+        };
+        return SCALARS.stream().collect(Collectors.toMap(name -> name, name -> value));
+    }
+
+    record Account(@Nullable String password) {
+
+        @Override
+        public String toString() {
+            return "Account " + Objects.requireNonNull(password, SECRET);
+        }
     }
 }

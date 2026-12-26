@@ -202,6 +202,8 @@ A scalar is wired when the schema declares a scalar of its name, as in `scalar Y
 | An `Int` or a `Float` of that sign
 |===
 
+When a resolver returns a value that one of these scalars cannot write, the field has an error, which does not show the value.
+
 A `RuntimeWiringConfigurer`, or a `GraphQLScalarProvider` of your own whose order is not the lowest precedence, replaces a scalar of the module.
 Of two `@GraphQLScalars` classes that map the same Java type, the one whose class name sorts last wins without a message. So this module can replace a mapping of another library or of your own: keep yours with the processor option or `@GraphQLScalar`.
 

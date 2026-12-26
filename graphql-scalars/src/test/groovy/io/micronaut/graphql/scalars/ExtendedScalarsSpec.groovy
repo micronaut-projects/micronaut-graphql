@@ -17,6 +17,7 @@ package io.micronaut.graphql.scalars
 
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.schema.CoercingSerializeException
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
@@ -69,8 +70,7 @@ class ExtendedScalarsSpec extends Specification {
         "NegativeFloat"    | -1.5d
         "NonPositiveFloat" | 0.0d
         "NonNegativeFloat" | 0.0d
-        // UUID is the one name that does not start with a single capital
-        field = scalar == "UUID" ? "uuid" : scalar.uncapitalize()
+        field = field(scalar)
     }
 
     void "#scalar rejects #input as a variable and as a literal"() {
@@ -112,14 +112,68 @@ class ExtendedScalarsSpec extends Specification {
         "YearMonth" | YearMonth.of(-5, 1)    | "-0005-01"
     }
 
-    void "a value that a scalar cannot write is an error of its field"() {
-        when: "the field of Duration is given a Period"
-        def result = execute(context, "{ mistyped }")
+    void "the error of a #scalar that cannot write the server's #kind names its field and type, not its value"() {
+        when:
+        def result = execute(context, "query(\$kind: String!) { unwritable(kind: \$kind) { $field } }", [kind: kind])
 
         then:
-        result.errors.size() == 1
-        result.errors[0].message.contains("Expected an ISO-8601 Duration but was P1D")
-        result.data == null
+        result.data == [unwritable: [(field): null]]
+        result.errors*.message == ["Can't serialize value (/unwritable/$field) : $message" as String]
+        result.errors[0].path == ["unwritable", field]
+
+        and: "nothing that a client receives has the value"
+        !result.response.contains("s3cret")
+
+        where:
+        [scalar, kind, message] << unwritable()
+        field = field(scalar)
+    }
+
+    private static List<List<String>> unwritable() {
+        Map<String, String> expected = [
+                YearMonth: "an ISO-8601 YearMonth", Year: "an ISO-8601 Year", Duration: "an ISO-8601 Duration",
+                Period: "an ISO-8601 Period", Url: "a Url", Currency: "a Currency"
+        ]
+        Map<String, String> actual = [
+                "text": "a String that is not one", "long text": "a String that is not one", "empty text": "a String that is not one",
+                "entity": "Account", "entity whose toString fails": "Account", "relative URI": "URI"
+        ]
+        [expected.entrySet(), actual.entrySet()].combinations().collect { scalar, kind ->
+            [scalar.key, kind.key, "Expected $scalar.value but was $kind.value" as String]
+        }
+    }
+
+    void "the error of a #scalar of another library has no value of the server either, for #kind"() {
+        when:
+        def result = execute(context, "query(\$kind: String!) { unwritable(kind: \$kind) { $field } }", [kind: kind])
+
+        then:
+        result.errors*.path == [["unwritable", field]]
+        !result.response.contains("s3cret")
+
+        where:
+        [scalar, kind] << [
+                ["UUID", "Locale", "PositiveInt", "NegativeInt", "NonPositiveInt", "NonNegativeInt",
+                 "PositiveFloat", "NegativeFloat", "NonPositiveFloat", "NonNegativeFloat"],
+                ["text", "long text", "entity", "entity whose toString fails", "relative URI"]
+        ].combinations() - [["Locale", "text"], ["Locale", "long text"]] // these are language tags
+        field = field(scalar)
+    }
+
+    void "the literal of a value that #scalar cannot write is an error without the value"() {
+        given:
+        def coercing = context.getBean(GraphQL).graphQLSchema.getType(scalar).coercing
+
+        when:
+        coercing.valueToLiteral(value, GraphQLContext.default, Locale.ROOT)
+
+        then:
+        def e = thrown(CoercingSerializeException)
+        !e.message.contains("s3cret")
+        e.cause == null
+
+        where:
+        [scalar, value] << [["YearMonth", "Year", "Duration", "Period", "Url", "Currency", "UUID"], ["s3cret", ["s3cret"]]].combinations()
     }
 
     void "a JSON argument reaches an Object parameter as #javaClass"() {
@@ -164,6 +218,11 @@ class ExtendedScalarsSpec extends Specification {
         app.close()
     }
 
+    // UUID is the one name that does not start with a single capital
+    private static String field(String scalar) {
+        scalar == "UUID" ? "uuid" : scalar.uncapitalize()
+    }
+
     private static Map execute(ApplicationContext context, String query, Map<String, Object> variables = [:]) {
         def result = context.getBean(GraphQLExecutor)
                 .execute(GraphQLRequest.builder(query).variables(variables).build())
@@ -171,6 +230,7 @@ class ExtendedScalarsSpec extends Specification {
                 .join()
         // as a client receives it
         JsonMapper mapper = context.getBean(JsonMapper)
-        [errors: result.errors, data: result.data == null ? null : mapper.readValue(mapper.writeValueAsBytes(result.data), Map)]
+        String response = mapper.writeValueAsString(result.toSpecification())
+        [errors: result.errors, response: response, data: result.data == null ? null : mapper.readValue(mapper.writeValueAsBytes(result.data), Map)]
     }
 }

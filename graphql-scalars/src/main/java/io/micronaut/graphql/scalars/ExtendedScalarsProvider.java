@@ -51,10 +51,11 @@ final class ExtendedScalarsProvider implements GraphQLScalarProvider {
             IsoCoercing.scalar("Period", "An ISO-8601 period of years, months and days, such as P1Y2M3D",
                     Period.class, Period::parse, Period::toString),
             ExtendedScalars.Json,
-            ExtendedScalars.Url,
+            // the output errors of these two show the value
+            OutputErrorCoercing.scalar("a Url", ExtendedScalars.Url),
+            OutputErrorCoercing.scalar("a Currency", ExtendedScalars.Currency),
             ExtendedScalars.UUID,
             ExtendedScalars.Locale,
-            ExtendedScalars.Currency,
             ExtendedScalars.PositiveInt,
             ExtendedScalars.NegativeInt,
             ExtendedScalars.NonPositiveInt,
