@@ -70,10 +70,10 @@ import java.util.concurrent.Executors;
  * {@code GET} requests. Another method, {@code HEAD} included, gets status {@code 405}, and so
  * does an operation other than a query over {@code GET}, each with an {@code Allow} header. It
  * answers queries and mutations only: a subscription gets status {@code 422}, and a WebSocket
- * handshake {@code 501}. It answers a request that sends only the hash of a persisted query as a
- * server with automatic persisted queries does, with {@code PersistedQueryNotFound} and status
- * {@code 422}, but each time, so that the client sends the document; it checks neither the hash
- * nor the version of the extension. It does not validate documents, variables or data against a
+ * handshake {@code 501}. It answers a request that sends only the hash of a persisted query as the
+ * server of Micronaut GraphQL does with automatic persisted queries, with
+ * {@code PersistedQueryNotFound} and status {@code 422}, but each time, so that the client sends
+ * the document; it checks neither the hash nor the version of the extension. It does not validate documents, variables or data against a
  * schema.</p>
  *
  * <p>The messages of its refusals are its own, not those of the server of Micronaut GraphQL. Unlike
@@ -234,7 +234,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         exchange.getRequestHeaders().forEach((name, values) -> headers.put(name, List.copyOf(values)));
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
             Collections.unmodifiableMap(headers), query, operationName, variables, extensions);
-        return new Request(recorded, operation);
+        return new Request(recorded, operation, documentId);
     }
 
     private static @Nullable OperationDefinition operation(Document document, @Nullable String operationName) {
@@ -304,8 +304,9 @@ public final class GraphQLStubServer implements AutoCloseable {
     private void answer(HttpExchange exchange, Request request) throws IOException {
         StubRequest received = request.recorded();
         if (received.query() == null) {
-            if (received.extensions().get(PERSISTED_QUERY) != null) {
-                // the answer of a server with automatic persisted queries, which no cache keeps
+            // a client that sends a documentId does not send the document after a refusal
+            if (request.documentId() == null && received.extensions().get(PERSISTED_QUERY) != null) {
+                // the answer of the server with automatic persisted queries, which no cache keeps
                 if ("GET".equals(received.method())) {
                     exchange.getResponseHeaders().set("Cache-Control", "no-store");
                 }
@@ -560,7 +561,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
     }
 
-    private record Request(StubRequest recorded, @Nullable OperationDefinition operation) {
+    private record Request(StubRequest recorded, @Nullable OperationDefinition operation, @Nullable String documentId) {
     }
 
     /**

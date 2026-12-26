@@ -320,6 +320,7 @@ class GraphQLStubServerSpec extends Specification {
         "POST"   | JSON         | '{"operationName":"Book"}'                                      || 422    | null        | 1        | "query parameter is required"
         "POST"   | JSON         | '{"query":null}'                                                || 422    | null        | 1        | "query parameter is required"
         "POST"   | JSON         | '{"documentId":"abc","operationName":"Book"}'                   || 422    | null        | 1        | "query parameter is required"
+        "POST"   | JSON         | '{"documentId":"abc",' + HASH + '}'                            || 422    | null        | 1        | "query parameter is required"
         "POST"   | JSON         | '{"query":"query One { one }","operationName":"Book"}'          || 422    | null        | 1        | "no operation Book"
         "POST"   | JSON         | '{"query":"query Book { book } query B { b }"}'                 || 422    | null        | 1        | "not exactly one operation"
         "POST"   | JSON         | '{"query":"fragment F on Query { book }"}'                      || 422    | null        | 1        | "not exactly one operation"
