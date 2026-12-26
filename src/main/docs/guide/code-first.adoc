@@ -158,7 +158,7 @@ Libraries that ship `GraphQLScalarProvider` beans can also declare their compile
 
 Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings.
 
-For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
+For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format. A client may leave out the seconds of a time, but a response always has them: `10:15Z` is written as `10:15:00Z`.
 
 A `BigDecimal` keeps its digits when it is written in the document, or sent as a JSON string in the variables. A JSON number with a fraction or an exponent does not: the JSON mapper reads the variables without their types, and such a number as a `double`, so that `98765432109876543.21` becomes `9.876543210987654E16`. Send a value that needs more than about 15 digits as a string, such as `"98765432109876543.21"`. With Jackson Databind, instead of the default Micronaut Serialization, `jackson.deserialization-features.use-big-decimal-for-floats` set to `true` reads every such number as a `BigDecimal`.
 
