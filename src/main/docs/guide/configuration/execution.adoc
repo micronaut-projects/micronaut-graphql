@@ -186,7 +186,7 @@ graphql:
 <5> The maximum length of a document, in characters. A longer document is not parsed: the request is answered with an error classified `BAD_REQUEST`, and over HTTP with `400 Bad Request`. Default `100000`.
 <6> The maximum number of errors in a result. The errors beyond it are replaced with one error, classified `TOO_MANY_ERRORS`, that says how many were dropped, also in its `droppedErrors` extension. Default `100`.
 
-The limits apply even when they are not configured, so an application that sends deeper, more complex or longer operations must raise them. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`. The application does not start when the timeout or a limit has a value that is none, such as a timeout of `10` without a unit.
+The limits apply even when they are not configured, so an application that sends deeper, more complex or longer operations must raise them. A limit that is left out keeps its default. One set to `0` or less, or to an empty value, is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`. With any other value that is not an integer, such as `15k`, `0.5` or a number too large for an `int`, the application does not start, and neither does it with a timeout that is not a duration, such as `10` without a unit.
 
 Cancelling the `CompletionStage` that `GraphQLExecutor` returns also stops the execution, and, with a timeout, interrupts the request's thread; the HTTP endpoint does this when the client disconnects, and the graphql-ws handler when the client completes an operation or closes the connection.
 
