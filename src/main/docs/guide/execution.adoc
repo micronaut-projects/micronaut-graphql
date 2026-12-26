@@ -39,6 +39,8 @@ An exception that waiting for a future wraps, in an `ExecutionException` or a `C
 
 The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
+The same applies when the source of a subscription fails: the stream ends with the error, at the path and location of the subscription field. graphql-ws sends it in an `error` message, and server-sent events in a `next` event followed by `complete`. A subscriber of the publisher that a api:graphql.GraphQLExecutor[] returns receives it as a last `ExecutionResult` without data, and then completion. A handler that returns an empty list ends the stream without an error. A `VirtualMachineError`, such as an `OutOfMemoryError`, is not handled, and neither is a failure of GraphQL Java to execute one event, such as one that a type resolver throws: the stream fails with it, and graphql-ws and server-sent events tell the client the default message.
+
 snippet::io.micronaut.graphql.docs.NotFoundResolver[project-base="docs-examples/guide", tags="clazz"]
 <1> Returns `null` to pass the exception on to the next resolver.
 
