@@ -657,7 +657,8 @@ public final class ClientGenerator {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
                 Set<String> fieldConditions = with(conditions, field.getDirectives(), null, path);
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
-                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(), parentType.getName(), definition.getName()));
+                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(),
+                        mappedTypeName(recordType, parentType, definition.getName()), definition.getName()));
                 group.occurrences.add(fieldConditions);
                 if (field.getSelectionSet() != null) {
                     group.selectionSets.add(new TypedSelectionSet(
@@ -677,6 +678,15 @@ public final class ClientGenerator {
                     fragmentConditions(conditions, spread.getDirectives(), condition, recordType, path), groups);
             }
         }
+    }
+
+    /**
+     * @return the type whose {@code Type.field} mapping a field takes: the object type of the selection if it has one, also
+     * when a fragment on one of its interfaces selects the field, and otherwise the type that the field is selected on
+     */
+    private String mappedTypeName(GraphQLNamedType recordType, GraphQLNamedType parentType, String fieldName) {
+        return recordType instanceof GraphQLObjectType && !config.scalars().getOrDefault(recordType.getName() + "." + fieldName, "").isBlank()
+            ? recordType.getName() : parentType.getName();
     }
 
     private Set<String> fragmentConditions(Set<String> conditions, List<Directive> directives, GraphQLNamedType typeCondition,
