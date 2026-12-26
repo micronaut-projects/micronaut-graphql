@@ -92,13 +92,16 @@ public record ClientModel(
      * @param omitNull    whether a {@code null} is left out of the JSON of the record rather than written: for the
      *                    fields of a {@code @oneOf} input, which takes one field, and the nullable input fields that
      *                    have a default value, which an explicit {@code null} would replace
+     * @param hasDefault  whether the input field or variable has a default value, also when it is non-null, such as
+     *                    {@code Int! = 2}: for an emitter that lets the caller leave it out
      */
     public record ComponentModel(
         String javaName,
         String graphQLName,
         TypeRef type,
         @Nullable String description,
-        boolean omitNull
+        boolean omitNull,
+        boolean hasDefault
     ) {
     }
 

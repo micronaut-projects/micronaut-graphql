@@ -43,6 +43,22 @@ class ClientModelTest {
             nested(model.operations().getFirst(), "Variables").oneOf(), nested(model.operations().getFirst(), "Book").oneOf()));
     }
 
+    @Test
+    void anInputFieldAndAVariableTellWhetherTheyHaveADefault() throws Exception {
+        ClientModel model = lower("""
+            type Query { books(page: Page, first: Int): String }
+            input Page { limit: Int = 10, size: Int! = 20, cursor: String = null, after: String, sort: String! }
+            """, "query Books($page: Page, $first: Int! = 2, $last: Int = 3, $text: String!) {"
+            + " books(page: $page, first: $first) more: books(first: $last) again: books(page: {sort: $text}) }");
+
+        assertEquals(Map.of("limit", true, "size", true, "cursor", true, "after", false, "sort", false),
+            byName(model.inputs().getFirst(), ComponentModel::hasDefault));
+        assertEquals(Map.of("page", false, "first", true, "last", true, "text", false),
+            byName(nested(model.operations().getFirst(), "Variables"), ComponentModel::hasDefault));
+        assertEquals(Map.of("books", false, "more", false, "again", false),
+            byName(model.operations().getFirst(), ComponentModel::hasDefault));
+    }
+
     private static RecordModel nested(RecordModel record, String name) {
         return record.nested().stream().filter(nested -> nested.name().equals(name)).findFirst().orElseThrow();
     }

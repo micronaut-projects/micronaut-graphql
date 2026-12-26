@@ -578,7 +578,8 @@ public final class ClientGenerator {
                     variable.getName(),
                     variableTypeRef(variable.getType()),
                     null,
-                    false));
+                    false,
+                    variable.getDefaultValue() != null));
             }
             model.nested.add(0, variables);
         }
@@ -644,6 +645,7 @@ public final class ClientGenerator {
                 group.key,
                 typeRef,
                 group.description,
+                false,
                 false));
         }
         enclosing.pop();
@@ -786,7 +788,8 @@ public final class ClientGenerator {
                 field.getName(),
                 typeRef,
                 field.getDescription(),
-                input.isOneOf() || field.hasSetDefaultValue() && !GraphQLTypeUtil.isNonNull(field.getType())));
+                input.isOneOf() || field.hasSetDefaultValue() && !GraphQLTypeUtil.isNonNull(field.getType()),
+                field.hasSetDefaultValue()));
         }
         checkConstructorSize(model, model.name);
         return model.freeze();
