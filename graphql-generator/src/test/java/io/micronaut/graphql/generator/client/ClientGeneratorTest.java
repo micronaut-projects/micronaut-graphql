@@ -767,6 +767,7 @@ class ClientGeneratorTest {
             query FragmentFirst { priced { ... on Costed { price } ... on Priced { price } } }
             query Nested { any { ... on Priced { ... on Costed { price } price } } }
             query OfAnObject { any { ... on Item { ... on Priced { price ... on Costed { price } } } } }
+            query FragmentOnly { priced { ... on Costed { price } } }
             """);
 
         ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
@@ -775,6 +776,8 @@ class ClientGeneratorTest {
             String source = Fixtures.read(dir.resolve("out/example/client/" + operation + "Query.java"));
             assertTrue(source.contains("@Nullable BigDecimal price"), source);
         }
+        String source = Fixtures.read(dir.resolve("out/example/client/FragmentOnlyQuery.java"));
+        assertTrue(source.contains("@Nullable Long price"), source);
     }
 
     @Test
