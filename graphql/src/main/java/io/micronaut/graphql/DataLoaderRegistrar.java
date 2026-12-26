@@ -26,6 +26,16 @@ import java.util.Set;
  * the request's own. A data loader caches the values it loads, so a loader registered here is
  * never shared between requests.</p>
  *
+ * <p>The registry may hold a copy of the data loader that is registered: one with the name it is
+ * registered under, and with the instrumentation of the registry, which it has if there is a
+ * {@link org.dataloader.instrumentation.DataLoaderInstrumentation} bean, such as the one that traces
+ * data loaders. Only the data loader in the registry is dispatched, so load from, and prime, the one
+ * that {@link DataLoaderRegistry#registerAndGet} returns: a value loaded from another may never
+ * arrive. A copy of a {@link org.dataloader.DelegatingDataLoader} does not have the methods that it
+ * overrides. To register that itself, build the data loader it delegates to with the name it is
+ * registered under and with {@link DataLoaderRegistry#getInstrumentation()}, if that is not
+ * {@code null}.</p>
+ *
  * @since 6.0.0
  */
 @FunctionalInterface
