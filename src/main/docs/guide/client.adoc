@@ -87,32 +87,39 @@ Java, kapt and KSP read the option only from the compiler's processor options, s
 
 === Interfaces and unions
 
-A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `__typename`, the processor adds it to the operation:
+A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `+__typename+`, the processor adds it to the operation:
 
-[source,java]
-----
-@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
-@JsonSubTypes({
-    @JsonSubTypes.Type(value = Book.class, name = "Book"),
-    @JsonSubTypes.Type(value = Film.class, name = "Film")
-})
-@Serdeable
-public sealed interface Item permits Book, Film {
-}
+snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz"]
+<1> The property that names the subtype
+<2> The name of the object type in the schema
 
-@GraphQLOperation("""
-    { items { ... on Book { title } ... on Film { minutes } } }
-    """)
-List<Item> items();
-----
+snippet::io.micronaut.graphql.docs.ItemClient[project-base="docs-examples/client", tags="clazz"]
 
-The client sends this as `{ items { __typename ... on Book { title } ... on Film { minutes } } }`. The field is inserted into the text of the document, inside its fragments too, so comments and layout stay. Where one spread of a fragment needs the field and another does not, the document gets a copy of the fragment, such as `Shelf_2` for `Shelf`, for the spread that needs it. The name of the copy is put before each label of `@defer` and `@stream` in it, as in `Shelf_2:details`, since a label may occur only once in a document. Nothing is added where a value of every possible type already has the key `__typename`, selected without a condition, from `__typename` itself or from another field with that alias. Nothing is added either for another property than `__typename`, which the operation must select itself, for `include = JsonTypeInfo.As.WRAPPER_OBJECT`, for a property with `include = JsonTypeInfo.As.EXTERNAL_PROPERTY`, without a schema (`schema = ""`), or for a concrete class that only inherits `@JsonTypeInfo` or is final, as a record is, which Micronaut Serialization reads without it. If Jackson Databind is on the compile class path, `__typename` is added for such a class too. `EXTERNAL_PROPERTY` takes the name from beside the property, where `__typename` is the type of the enclosing object: leave it out, and the name is read from the value itself. Where `__typename` is added, another field with that alias, selected under a condition or for some of the types only, is an error.
+The client sends this as `+{ items { __typename ... on Book { title pages } ... on Film { title minutes } } }+`, and reads each item into its class:
 
-Adding the field changes the hash of the document, which Automatic Persisted Queries take from the text that is sent. The compiler reports each changed document in a note with the text sent. For <<persisted-documents, trusted documents>>, the manifest needs that text, so write `__typename` yourself to keep it the same as the text of your file.
+snippet::io.micronaut.graphql.docs.ItemClientTest[project-base="docs-examples/client", tags="clazz"]
 
-The names of the subtypes are not checked against the schema: give each subtype the name of its object type, with `@JsonSubTypes` or `@JsonTypeName`. Without one, the name is the class name without the package, which for a nested class is `Outer$Book`. Nor is it checked that the operation selects the properties of the subtypes. This matters with a default class, which takes every value while `__typename` is missing: once it is added, values are read into their subtypes, where a property that the operation does not select is `0` or `null`, even if it is declared non-null. The processor adds `__typename` to what a subtype holds too, when `@JsonSubTypes` lists the subtype, a sealed type permits it, or it is in the package of its supertype. For any other, select it yourself, as for what a property holds whose naming strategy the build does not know (see the naming strategies above). For a strategy of `@Serdeable` that Jackson Databind on the compile class path does not use, the build looks for the property under both names.
+The Python compiler of Micronaut does not compile `@JsonTypeInfo`, so there is no Python sample.
 
-A class that refuses unknown properties, with `@JsonIgnoreProperties(ignoreUnknown = false)` or by the configuration of the JSON mapper, and a map whose values cannot be text, such as a `Map<String, Integer>`, cannot read a field that `__typename` is added to because another subtype reads the same selection by it. Select it for that subtype instead, as in `{ item { cover { id } ... on Book { cover { __typename } } } }`, and the shared selection stays as it is. With Micronaut Serialization, such a class cannot read the added field either if it is concrete but not final, has no subtypes, and has its own `@JsonTypeInfo` or the property that holds it, or a map of it, has one: leave `@JsonTypeInfo` out there, or, unless Jackson Databind is on the compile class path, make the class final.
+The field is inserted into the text of the document, so comments and layout stay. It is inserted only where a class reads it:
+
+* A fragment that the document spreads more than once stays as it is. The field is selected beside the spread, as in `+{ shelf { ... on Shelf { item { __typename } } ...ShelfItem } }+`, and GraphQL merges the two selections of `item`.
+* If the object types share a selection that only the class for one of them reads by `+__typename+`, the field is selected for that type: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`.
+* A selection under `@defer` or `@stream` cannot be repeated that way. If such a selection needs the field, and is in a fragment that is spread more than once or is shared by object types that differ, the build fails and names the place. Select `+__typename+` there, or in a fragment for this use alone.
+
+Nothing is added in these cases:
+
+* A value of every possible type already has the key `+__typename+`, selected without a condition, from `+__typename+` itself or from another field with that alias. Where `+__typename+` is added, another field with that alias, selected under a condition or for some of the types only, is an error.
+* `@JsonTypeInfo` names another property, which the operation must select itself, or has `include = JsonTypeInfo.As.WRAPPER_OBJECT`.
+* A property has `include = JsonTypeInfo.As.EXTERNAL_PROPERTY`. The name is then taken from beside the property, where `+__typename+` is the type of the enclosing object: leave `include` out, and the name is read from the value itself.
+* The client has no schema (`schema = ""`).
+* A concrete class only inherits `@JsonTypeInfo`, or is final, as a record is. Micronaut Serialization reads it without the field. If Jackson Databind is on the compile class path, `+__typename+` is added for such a class too.
+
+Adding the field changes the hash of the document, which Automatic Persisted Queries take from the text that is sent. The compiler reports each changed document in a note with the text sent. For <<persisted-documents, trusted documents>>, the manifest needs that text, so write `+__typename+` yourself to keep it the same as the text of your file.
+
+The names of the subtypes are not checked against the schema: give each subtype the name of its object type, with `@JsonSubTypes` or `@JsonTypeName`. Without one, the name is the class name without the package, which for a nested class is `Outer$Book`. Nor is it checked that the operation selects the properties of the subtypes. This matters with a default class, which takes every value while `+__typename+` is missing: once it is added, values are read into their subtypes, where a property that the operation does not select is `0` or `null`, even if it is declared non-null. The processor adds `+__typename+` to what a subtype holds too, when `@JsonSubTypes` lists the subtype, a sealed type permits it, or it is in the package of its supertype. For any other, select it yourself, as for what a property holds whose naming strategy the build does not know (see the naming strategies above). For a strategy of `@Serdeable` that Jackson Databind on the compile class path does not use, the build looks for the property under both names.
+
+With Micronaut Serialization, a class that refuses unknown properties, with `@JsonIgnoreProperties(ignoreUnknown = false)` or by the configuration of the JSON mapper, cannot read the added field if it is concrete but not final, has no subtypes, and has its own `@JsonTypeInfo` or the property that holds it, or a map of it, has one: leave `@JsonTypeInfo` out there, or, unless Jackson Databind is on the compile class path, make the class final. Nor can a class that refuses unknown properties read the field where another class may read the same object by it, as when `+__typename+` is the alias of another field, whose value the build does not know.
 
 == Documents and variables
 

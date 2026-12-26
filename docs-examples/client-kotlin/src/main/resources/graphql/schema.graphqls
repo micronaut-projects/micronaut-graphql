@@ -2,6 +2,7 @@ type Query {
     books: [Book!]!
     book(id: ID!): Book
     closed: String
+    items: [Item!]!
 }
 
 type Mutation {
@@ -17,6 +18,13 @@ type Book {
     title: String!
     pages: Int!
 }
+
+type Film {
+    title: String!
+    minutes: Int!
+}
+
+union Item = Book | Film
 
 input BookInput {
     title: String!
