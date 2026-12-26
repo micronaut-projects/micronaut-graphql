@@ -15,8 +15,11 @@
  */
 package io.micronaut.graphql.pagination
 
+import io.micronaut.data.model.CursoredPage
+import io.micronaut.data.model.CursoredPageable
 import io.micronaut.data.model.Page
 import io.micronaut.data.model.Pageable
+import io.micronaut.data.model.Sort
 import spock.lang.Specification
 
 class DataConnectionsSpec extends Specification {
@@ -51,6 +54,31 @@ class DataConnectionsSpec extends Specification {
         connection.edges*.cursor.collect { DataConnections.offset(it) } == [3L, 4L]
         connection.pageInfo.hasNextPage
         connection.pageInfo.hasPreviousPage
+    }
+
+    void "a connection built from a page that has every item has no other page, whether its total is known: #total"() {
+        when:
+        Connection<String> connection = DataConnections.of(Page.of(['a', 'b'], Pageable.unpaged(), total))
+
+        then:
+        connection.edges*.cursor.collect { DataConnections.offset(it) } == [0L, 1L]
+        !connection.pageInfo.hasNextPage
+        !connection.pageInfo.hasPreviousPage
+
+        when:
+        CursoredPage<String> page = CursoredPage.of(['a', 'b'], pageable, [Pageable.Cursor.of('a'), Pageable.Cursor.of('b')], total)
+        Connection<String> cursored = DataConnections.of(page, cursor -> cursor.get(0).toString())
+
+        then:
+        cursored.edges*.cursor == ['a', 'b']
+        !cursored.pageInfo.hasNextPage
+        !cursored.pageInfo.hasPreviousPage
+
+        where:
+        total | pageable
+        2L    | Pageable.unpaged()
+        null  | Pageable.unpaged()
+        2L    | CursoredPageable.from(Sort.unsorted())
     }
 
     void "a cursor of the last representable offset is rejected"() {
