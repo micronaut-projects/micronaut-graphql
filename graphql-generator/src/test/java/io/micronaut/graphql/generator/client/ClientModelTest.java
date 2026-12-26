@@ -223,6 +223,55 @@ class ClientModelTest {
     }
 
     @Test
+    void anObjectTypeWithoutAMappingHasThatOfTheFirstInterfaceByNameInAnyOrder() throws Exception {
+        String schema = """
+            type Query { priced: Priced }
+            interface Priced { price: Money }
+            interface Costed { price: Money }
+            type Item implements Priced & Costed { price: Money }
+            type Gift implements Priced { price: Money }
+            scalar Money
+            """;
+        Map<String, String> scalars = Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long");
+        for (String selection : List.of("price ... on Costed { price }", "... on Costed { price } price")) {
+            RecordModel priced = nested(lower(schema, "query Get { priced { " + selection + " } }", scalars).operations().getFirst(), "Priced");
+
+            assertEquals(Map.of("Item", List.of("Long? price"), "Gift", List.of("BigDecimal? price")), possibleTypes(priced));
+        }
+    }
+
+    @Test
+    void anObjectTypeWithoutAMappingDoesNotFailTheGenerationOfAMergedRecordThatHasOne() throws Exception {
+        RecordModel any = nested(lower(DATES, "query Dates { any { ... on Book { date: published } ... on Shop { date: opened } } }",
+            Map.of("Book.published", "java.time.Instant"), true).operations().getFirst(), "Any");
+
+        assertEquals(List.of("Instant? date"), describe(any.components()));
+        assertEquals(Map.of("Book", List.of("Instant date"), "Shop", List.of("Object date")), possibleTypes(any));
+    }
+
+    @Test
+    void differentFieldsOfAPossibleTypeBelowOneKeyShareAType() throws Exception {
+        String schema = """
+            type Query { any: Any }
+            union Any = Book | Shop
+            type Book { first: Life }
+            type Shop { second: Life }
+            interface Life { start: Date, end: Date }
+            type Person implements Life { start: Date, end: Date }
+            type Tree implements Life { start: Date, end: Date }
+            scalar Date
+            """;
+        Map<String, String> scalars = Map.of("Date", "java.lang.String", "Person.start", "java.time.Instant");
+        String book = " ... on Book { who: first { at: start } } ";
+        String shop = " ... on Shop { who: second { at: end } } ";
+        for (String selection : List.of(book + shop, shop + book)) {
+            RecordModel who = nested(nested(lower(schema, "query At { any {" + selection + "} }", scalars).operations().getFirst(), "Any"), "Who");
+
+            assertEquals(Map.of("Person", List.of("Object? at"), "Tree", List.of("String? at")), possibleTypes(who));
+        }
+    }
+
+    @Test
     void theRecordOfOneObjectTypeHasNoPossibleTypesAlsoWithDifferentFieldsBelowOneKey() throws Exception {
         String book = " ... on Book { who: first { date: born ... on Life { at: start } } } ";
         String shop = " ... on Shop { who: second { date: died ... on Life { at: end } } } ";
@@ -332,6 +381,10 @@ class ClientModelTest {
     }
 
     private ClientModel lower(String schema, String operations, Map<String, String> scalars) throws Exception {
+        return lower(schema, operations, scalars, false);
+    }
+
+    private ClientModel lower(String schema, String operations, Map<String, String> scalars, boolean failOnUnmappedScalars) throws Exception {
         Fixtures.write(dir, "schema.graphqls", schema);
         Fixtures.write(dir, "ops/ops.graphql", operations);
         Fixtures.write(dir, "spi/META-INF/services/" + ClientEmitter.class.getName(), ModelEmitter.class.getName() + "\n");
@@ -339,7 +392,7 @@ class ClientModelTest {
         try (URLClassLoader loader = new URLClassLoader(new URL[] {dir.resolve("spi").toUri().toURL()}, previous)) {
             Thread.currentThread().setContextClassLoader(loader);
             ClientGenerator.generate(new ClientGeneratorConfig(List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
-                dir.resolve("out"), "example.client", false, scalars, dir, NullabilityMode.JSPECIFY, false, "model"));
+                dir.resolve("out"), "example.client", false, scalars, dir, NullabilityMode.JSPECIFY, failOnUnmappedScalars, "model"));
             return ModelEmitter.model;
         } finally {
             Thread.currentThread().setContextClassLoader(previous);
