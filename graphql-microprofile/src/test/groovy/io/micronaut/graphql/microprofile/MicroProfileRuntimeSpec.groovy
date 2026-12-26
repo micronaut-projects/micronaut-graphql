@@ -41,6 +41,7 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.context.ServerRequestContext
 import org.eclipse.microprofile.graphql.GraphQLException
 import spock.lang.Shared
+import spock.util.concurrent.PollingConditions
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -157,6 +158,16 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             @Query
             public CompletionStage<List<String>> partialLater() {
                 return CompletableFuture.failedFuture(new GraphQLException("Later", Arrays.asList(null, "Thor")));
+            }
+
+            @Query
+            public String blocked() {
+                try {
+                    Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                    System.setProperty("test.blocked.interrupted", "true");
+                }
+                return "late";
             }
 
             @Query
@@ -854,6 +865,25 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
     private static ExecutionResult execute(ApplicationContext context, String document) {
         return context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(document).build()).toCompletableFuture().get()
+    }
+
+    void "a blocking resolver that times out is interrupted, though its value is wrapped for partial results"() {
+        given:
+        System.clearProperty("test.blocked.interrupted")
+        ApplicationContext context = start(["graphql.execution.field-timeouts.Query.blocked": "200ms"], api)
+
+        when:
+        ExecutionResult result = execute(context, "{ blocked }")
+
+        then:
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
+        new PollingConditions(timeout: 10).eventually {
+            assert System.getProperty("test.blocked.interrupted") == "true"
+        }
+
+        cleanup:
+        System.clearProperty("test.blocked.interrupted")
+        context?.close()
     }
 
     private static String message(ApplicationContext context, String field) {

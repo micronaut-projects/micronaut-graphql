@@ -106,7 +106,7 @@ Built-in error classifications are defined by api:graphql.GraphQLErrorType[] and
 |`INTERNAL_ERROR` |An unmapped data-fetching exception whose message is masked (`errorId` correlates to the server log).
 |`BAD_REQUEST` |Malformed request, invalid argument conversion, constraint violation, or document exceeding `max-document-length`.
 |`OPERATION_NOT_ALLOWED` |Operation type disallowed by the transport or interceptor (for example a mutation over HTTP `GET`).
-|`TIMEOUT` |Operation exceeded `graphql.execution.timeout` and was cancelled.
+|`TIMEOUT` |Operation exceeded `graphql.execution.timeout` and was cancelled, or a field exceeded its <<field-timeouts, field timeout>>.
 |`UNAUTHORIZED` |Field requires authentication and the request is unauthenticated.
 |`FORBIDDEN` |Authenticated user lacks the required roles.
 |`PERSISTED_DOCUMENT_NOT_FOUND` |Referenced persisted document id or hash was not found.
@@ -157,6 +157,40 @@ Deadlines are checked by one shared sweeper thread, which wakes up every tenth o
 Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution and, with a timeout, interrupts the request's thread. The HTTP endpoint does this when the client closes the connection, or resets the HTTP/2 stream, before the response is written, and the graphql-ws handler when a client sends `complete` or drops the connection.
 
 Cancelling an execution, or its timing out, also cancels what its data fetchers returned and is still pending: a `CompletableFuture` is cancelled, the subscription to a reactive `Publisher` is cancelled, and an annotated resolver that runs on the `blocking` executor, a `@Batched` one included, is interrupted. A data fetcher that returns a future it shares beyond the request, such as one from an asynchronous cache, should return a copy of it, for example with `CompletableFuture.copy()`, so that one request that is cancelled does not cancel it for the others.
+
+[[field-timeouts]]
+=== Field timeouts
+
+A field timeout bounds one field rather than the whole operation: when it elapses, the field is `null` with an error classified `TIMEOUT`, and the rest of the operation goes on, so that one slow resolver gives partial data and not a failed request. As for any field error, a `null` in a non-null field moves to the nearest parent that may be `null`; in an event of a subscription where every field up to the subscription field is non-null, it ends the subscription, see <<graphql-ws, graphql-ws>>. When you call the `GraphQL` bean yourself, the error has the classification `DataFetchingException`. Over HTTP, a response with data and errors has status `200`, unless configured otherwise.
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  execution:
+    timeout: 10s
+    field-timeout: 5s
+    field-timeouts:
+      Query.recommendations: 500ms
+      Node.history: 1s
+----
+
+`field-timeouts` names fields by schema coordinate, `Type.field`, and `field-timeout` applies to every other field, except the root fields of a subscription or a mutation. A timeout of `0s` exempts a field from `field-timeout`, and an empty value is ignored. Write the key as `field-timeouts`: the names below it keep their case, so `fieldTimeouts` is not recognized, and is ignored. The type is an object type or an interface, which stands for the types that implement it, unless one is named itself. The application does not start when no schema has such a field, when two interfaces give a field different timeouts and the type does not name it, or when a coordinate names the root field of a subscription. With several `GraphQL` beans, one that has the field is enough. Coordinates are case-sensitive, so an environment variable cannot name one; use a placeholder, such as `Query.recommendations: ${RECOMMENDATIONS_TIMEOUT:500ms}`. Such a variable is ignored, or fails the start if no other `graphql` property is set.
+
+The root fields of a mutation run one after the other, and the next one starts once the one before is answered. If a timeout answered such a field while its future still ran, its change could take effect after that of the next field, so only a timeout that names the field, such as `Mutation.charge: 5s`, applies to it.
+
+Only a pending value can be timed out, such as that of a `CompletionStage`, a reactive type, a <<data-loaders, data loader>>, or a resolver method on the `blocking` executor. Time counts from the fetch of the field, and includes the wait in the executor's queue and for the data loader to be dispatched. When a field times out:
+
+* what was made for that field alone is cancelled: a resolver method on the `blocking` executor is interrupted, which stops it only in an interruptible call, the subscription to a reactive type such as a `Mono` is cancelled, and so is a suspend method;
+* any other value, such as a `CompletableFuture` or a `Deferred` that your method returns, on an executor or not, or the value of a data loader or a `@Batched` resolver, is left to complete, since others may share it.
+
+In a fragment with `@defer`, a field that times out is `null` in the payload of the fragment, with its error. If a non-null field that the fragment itself selects fails, for a timeout or any other reason, the `data` of the payload is `null`, and GraphQL Java reports only that the field gave a `null`, not the `TIMEOUT` or other error that caused it.
+
+The field is answered without waiting for the cancellation, which can run code of your own, such as a `doOnCancel` callback.
+
+A resolver that returns its value on the calling thread, such as a `@NonBlocking` method, *cannot* be timed, and simple property fields are not. Nor is a raw `Publisher` that a `DataFetcher` of your own returns, when you call the `GraphQL` bean yourself; api:graphql.GraphQLExecutor[] turns it into a timed value. Use `graphql.execution.timeout` to bound the whole operation.
+
+When the application shuts down, fields with a timeout that are still pending are answered with classification `UNAVAILABLE`, which over HTTP may not reach the client, as for the <<limits, timeout of an operation>>.
 
 [[document-cache]]
 == Document cache

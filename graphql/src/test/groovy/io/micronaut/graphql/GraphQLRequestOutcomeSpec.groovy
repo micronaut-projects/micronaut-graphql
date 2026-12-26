@@ -42,6 +42,8 @@ class GraphQLRequestOutcomeSpec extends Specification {
         "a refusal"                       | notExecuted(error(GraphQLErrorType.FORBIDDEN))         | null                                                  | GraphQLRequestOutcome.REJECTED
         "a timeout"                       | notExecuted(error(GraphQLErrorType.TIMEOUT))           | null                                                  | GraphQLRequestOutcome.TIMEOUT
         "a shutdown"                      | notExecuted(error(GraphQLErrorType.UNAVAILABLE))       | null                                                  | GraphQLRequestOutcome.CANCELLED
+        "a field that timed out"          | withData(error(GraphQLErrorType.TIMEOUT))              | null                                                  | GraphQLRequestOutcome.REQUEST_ERROR
+        "a field stopped at shutdown"     | withData(error(GraphQLErrorType.UNAVAILABLE))          | null                                                  | GraphQLRequestOutcome.REQUEST_ERROR
         "a cancellation"                  | null                                                   | new CancellationException()                           | GraphQLRequestOutcome.CANCELLED
         "a wrapped cancellation"          | null                                                   | new CompletionException(new CancellationException())  | GraphQLRequestOutcome.CANCELLED
         "an exception"                    | null                                                   | new IllegalStateException()                           | GraphQLRequestOutcome.INTERNAL_ERROR
