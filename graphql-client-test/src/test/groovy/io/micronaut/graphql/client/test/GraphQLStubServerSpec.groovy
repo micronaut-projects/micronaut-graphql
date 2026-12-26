@@ -216,7 +216,7 @@ class GraphQLStubServerSpec extends Specification {
     void "closing does not wait for a request that has not arrived whole"() {
         given:
         def socket = new Socket(stub.uri().host, stub.uri().port)
-        socket.outputStream << "POST / HTTP/1.1\r\nHost: stub\r\nContent-Length: 100\r\n\r\n{"
+        socket.outputStream << "POST / HTTP/1.1\r\nHost: stub\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"
         socket.outputStream.flush()
         // until the handler waits for the rest
         Thread.sleep(200)
