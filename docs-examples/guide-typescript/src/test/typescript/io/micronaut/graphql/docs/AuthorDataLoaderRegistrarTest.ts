@@ -38,4 +38,15 @@ export class AuthorDataLoaderRegistrarTest {
         Assertions.assertEquals("Ann Leckie", (await known)?.name);
         Assertions.assertNull(await unknown);
     }
+
+    @Test
+    async aBatchOfOnlyAnUnknownIdHasNoAuthor(): Promise<void> {
+        const registry = new DataLoaderRegistry();
+        this.registrar.registerDataLoaders(registry, GraphQLRequest.builder("{}").build());
+
+        const unknown = registry.getDataLoader<string, Author | null>("authorById")!.load("nobody");
+        registry.dispatchAllWithCount();
+
+        Assertions.assertNull(await unknown);
+    }
 }

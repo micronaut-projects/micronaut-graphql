@@ -27,7 +27,7 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |===
 
 [.lang-typescript]
-NOTE: For TypeScript, put the `annotationProcessor` modules on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
+NOTE: TypeScript needs Micronaut 5.4.0 or above, and the `io.micronaut:micronaut-context-typescript` dependency. Put the `annotationProcessor` modules on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
 
 The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
 

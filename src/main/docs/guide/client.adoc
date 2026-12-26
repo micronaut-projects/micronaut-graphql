@@ -35,7 +35,7 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 <3> Method parameters bind operation variables by matching name.
 
 [.lang-typescript]
-NOTE: In TypeScript, a client is an abstract class rather than an interface. Its methods return `provided()`, which Micronaut replaces with the operation, and are declared to return a `Promise`, or an `AsyncIterable` for a subscription.
+NOTE: In TypeScript, a client is an abstract class rather than an interface. Its methods return `provided()`, imported from `"micronaut"`, which Micronaut replaces with the operation, and are declared to return a `Promise`, or an `AsyncIterable` for a subscription.
 
 Inject and invoke the client like any Micronaut bean:
 

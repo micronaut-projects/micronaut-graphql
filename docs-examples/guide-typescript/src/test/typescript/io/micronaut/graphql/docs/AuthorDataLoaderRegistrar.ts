@@ -2,7 +2,7 @@
 import { Requires } from "java:io.micronaut.context.annotation";
 import { DataLoaderRegistrar, GraphQLRequest } from "java:io.micronaut.graphql";
 import { Singleton } from "java:jakarta.inject";
-import { Arrays } from "java:java.util";
+import { ArrayList } from "java:java.util";
 import { DataLoaderFactory, DataLoaderRegistry } from "java:org.dataloader";
 import { Author } from "./Author";
 // end::imports[]
@@ -19,7 +19,7 @@ export class AuthorDataLoaderRegistrar implements DataLoaderRegistrar.Required {
 
     registerDataLoaders(registry: DataLoaderRegistry, request: GraphQLRequest): void {
         registry.register("authorById", DataLoaderFactory.newDataLoader<string, Author | null>(async ids =>
-            Arrays.asList(...Array.from(ids, id => AuthorDataLoaderRegistrar.AUTHORS.get(id) ?? null))));
+            new ArrayList(Array.from(ids, id => AuthorDataLoaderRegistrar.AUTHORS.get(id) ?? null))));
     }
 }
 // end::clazz[]
