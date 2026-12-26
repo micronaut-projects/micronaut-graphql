@@ -25,8 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
- * The data loader registry of an operation, or of an event of a subscription. A data loader that was built with instrumentations of the
- * registry calls each of them once. That is settled as the data loader is registered, so that the one that
+ * The data loader registry of an operation, or of an event of a subscription. A data loader that was built with
+ * instrumentations of the registry calls each of them once. That is settled as the data loader is registered, so that the one that
  * {@link #registerAndGet} returns is the one that is dispatched.
  *
  * @since 6.0.0
