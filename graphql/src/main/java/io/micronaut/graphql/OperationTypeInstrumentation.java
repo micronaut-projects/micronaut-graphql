@@ -56,6 +56,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
 import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.HashSet;
 import java.util.List;
@@ -109,7 +110,7 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
 
     /**
      * The {@link graphql.GraphQLContext} key under which the failure of the source of a
-     * subscription is held, which tells it apart from a failure to execute one of its events.
+     * subscription is held, which the executor reports once the events before it are complete.
      */
     static final String SOURCE_FAILURE_KEY = OperationTypeInstrumentation.class.getName() + ".sourceFailure";
 
@@ -233,7 +234,8 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         if (fetches != null && !parameters.isTrivialDataFetcher()) {
             fetcher = environment -> fetches.track(dataFetcher.get(environment), !subscription);
         }
-        if (subscription && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+        if (fetches != null && subscription && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+            // only the executor, which holds the fetches, reports the failure that is recorded
             DataFetcher<?> source = fetcher;
             GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
             return environment -> recordingFailure(source.get(environment), context);
@@ -242,7 +244,9 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     }
 
     /**
-     * @return what the data fetcher of a subscription gave, whose publisher records its failure
+     * @return what the data fetcher of a subscription gave, whose publisher records its failure, and
+     * then completes: GraphQL Java passes on a failure at once, and drops the events whose fields are
+     * still being fetched. A {@link VirtualMachineError} still fails it
      */
     @SuppressWarnings("unchecked")
     private static @Nullable Object recordingFailure(@Nullable Object source, GraphQLContext context) {
@@ -271,7 +275,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             // on a thread with the context of another request
             return OperationPropagatedContext.call(context.get(PropagatedContext.class),
                             () -> ContextFlux.<Object>inCurrent((Publisher<Object>) publisher))
-                    .doOnError(failure -> context.put(SOURCE_FAILURE_KEY, failure));
+                    .onErrorResume(failure -> !(StreamErrors.unwrap(failure) instanceof VirtualMachineError), failure -> {
+                        context.put(SOURCE_FAILURE_KEY, failure);
+                        return Flux.empty();
+                    });
         }
         // after the check for a Publisher: the adapter returns a source that is both as it is
         if (source instanceof Flow.Publisher<?> publisher) {

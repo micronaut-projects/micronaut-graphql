@@ -125,11 +125,11 @@ final class GraphQLErrorMapper {
     }
 
     /**
-     * Makes a failure of the source of a subscription the last event of its stream: a result
-     * without data, whose error {@link #mapErrors(ExecutionResult, FetchEnvironments)} maps as it
-     * does that of any field, and that each protocol sends as the error that ends the stream. A
-     * {@link VirtualMachineError}, and a failure of GraphQL Java to execute an event, still fail
-     * the stream.
+     * Makes a failure of the source of a subscription the last event of its stream, after the
+     * events that the source gave before: a result without data, whose error
+     * {@link #mapErrors(ExecutionResult, FetchEnvironments)} maps as it does that of any field, and
+     * that each protocol sends as the error that ends the stream. A {@link VirtualMachineError}, and
+     * a failure of GraphQL Java to execute an event, still fail the stream.
      *
      * @param result  the result of an execution
      * @param context the context of the execution
@@ -141,17 +141,19 @@ final class GraphQLErrorMapper {
             return result;
         }
         FetchEnvironments environments = context.get(FetchEnvironments.KEY);
-        // a source that throws, rather than signals, fails the same way
-        Flux<Object> mappable = ContextFlux.<Object>inCurrent(events).onErrorResume(failure ->
-                failure == context.get(OperationTypeInstrumentation.SOURCE_FAILURE_KEY)
-                        && !(StreamErrors.unwrap(failure) instanceof VirtualMachineError), failure -> {
+        // the source completes as it fails, with its failure in the context
+        Flux<Object> mappable = ContextFlux.<Object>inCurrent(events).concatWith(Mono.defer(() -> {
+            Throwable failure = context.get(OperationTypeInstrumentation.SOURCE_FAILURE_KEY);
+            if (failure == null) {
+                return Mono.empty();
+            }
             GraphQLError error = new ExceptionWhileDataFetching(field.getExecutionStepInfo().getPath(), failure,
                     field.getField().getSourceLocation());
             if (environments != null) {
                 environments.record(List.of(error), field);
             }
             return Mono.just(ExecutionResult.newExecutionResult().addError(error).build());
-        });
+        }));
         return result.transform(builder -> builder.data(mappable));
     }
 
