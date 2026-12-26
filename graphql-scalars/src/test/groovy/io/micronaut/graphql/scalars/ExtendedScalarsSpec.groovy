@@ -136,7 +136,8 @@ class ExtendedScalarsSpec extends Specification {
         ]
         Map<String, String> actual = [
                 "text": "a String that is not one", "long text": "a String that is not one", "empty text": "a String that is not one",
-                "entity": "Account", "entity whose toString fails": "Account", "relative URI": "URI"
+                "entity": "Account", "entity whose toString fails": "Account", "relative URI": "URI",
+                "anonymous class": "example.scalars.EchoApi\$1"
         ]
         [expected.entrySet(), actual.entrySet()].combinations().collect { scalar, kind ->
             [scalar.key, kind.key, "Expected $scalar.value but was $kind.value" as String]
@@ -155,7 +156,7 @@ class ExtendedScalarsSpec extends Specification {
         [scalar, kind] << [
                 ["UUID", "Locale", "PositiveInt", "NegativeInt", "NonPositiveInt", "NonNegativeInt",
                  "PositiveFloat", "NegativeFloat", "NonPositiveFloat", "NonNegativeFloat"],
-                ["text", "long text", "entity", "entity whose toString fails", "relative URI"]
+                ["text", "long text", "entity", "entity whose toString fails", "relative URI", "anonymous class"]
         ].combinations() - [["Locale", "text"], ["Locale", "long text"]] // these are language tags
         field = field(scalar)
     }

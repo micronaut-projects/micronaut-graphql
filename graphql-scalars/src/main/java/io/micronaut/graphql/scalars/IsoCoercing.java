@@ -103,8 +103,13 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
      * @return the error, which has the type of the value but not the value or a cause
      */
     static CoercingSerializeException unwritable(String expected, Object value) {
+        String type = value.getClass().getSimpleName();
+        if (type.isEmpty()) {
+            // an anonymous class
+            type = value.getClass().getName();
+        }
         return new CoercingSerializeException("Expected " + expected + " but was "
-                + (value instanceof String ? "a String that is not one" : value.getClass().getSimpleName()));
+                + (value instanceof String ? "a String that is not one" : type));
     }
 
     private T read(String text, Function<String, RuntimeException> error) {

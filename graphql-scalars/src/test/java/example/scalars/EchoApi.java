@@ -161,6 +161,12 @@ class EchoApi {
             case "entity" -> new Account(SECRET);
             case "entity whose toString fails" -> new Account(null);
             case "relative URI" -> URI.create(SECRET);
+            case "anonymous class" -> new Object() {
+                @Override
+                public String toString() {
+                    return SECRET;
+                }
+            };
             default -> throw new IllegalArgumentException(kind);
         };
         return SCALARS.stream().collect(Collectors.toMap(name -> name, name -> value));
