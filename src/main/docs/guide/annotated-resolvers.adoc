@@ -320,6 +320,8 @@ See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry
 
 Returned objects for GraphQL interfaces and unions are resolved first using the module-recorded object type table (`GeneratedGraphQLModule.typeNames()`), then using the class's `@GraphQLName` or simple class name (walking superclasses and the interfaces they implement if needed), or via a `__typename` entry when returning a `Map`. A class that two modules bind to different types is resolved from its own names. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. Register a custom `TypeResolver` via `RuntimeWiringConfigurer` if you need custom resolution.
 
+At build time, for an interface or abstract class that is not sealed, the annotation processor checks the classes of its package that are renamed to a possible type with `@GraphQLName` or, unless they are nested, named after one. It does not find the classes of other packages. It finds a renamed nested class in Java and with kapt, but not with KSP or in Groovy. In Groovy it does not find a renamed class of the same compilation either.
+
 == Schema extension hooks
 
 Customize the generated schema and wiring without replacing the whole `GraphQL` bean using four extension interfaces:
