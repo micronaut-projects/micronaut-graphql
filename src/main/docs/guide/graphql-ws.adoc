@@ -89,10 +89,29 @@ IMPORTANT: *Authentication and token expiration*: Credentials verified during th
 [[legacy-websocket]]
 == The older Apollo protocol
 
-The Apollo `subscriptions-transport-ws` protocol, whose WebSocket subprotocol is `graphql-ws`, was removed in 5.0. If released clients still use it, serve it with a `@ServerWebSocket` of your own that has `subprotocols = "graphql-ws"`:
+The Apollo `subscriptions-transport-ws` protocol, whose WebSocket subprotocol is `graphql-ws`, was removed in 5.0. If released clients still use it, serve it with a `@ServerWebSocket` of your own that has `subprotocols = "graphql-ws"`. Each message is a JSON object with a `type`:
 
-* Run each `start` message with api:graphql.GraphQLExecutor[]. Build the api:graphql.GraphQLRequest[] with `transport(GraphQLRequest.Transport.WEBSOCKET)` and with `httpRequest(...)` of the upgrade request. The data of a subscription's result is a `Publisher`: send a `data` message for each result, and cancel it on `stop`.
-* Check the `Origin` header, limit the time to `connection_init` and the number of operations, and cancel them when the connection closes. The settings under `graphql.graphql-ws` and the `GraphQLWsConnectionInterceptor` beans do not apply to your handler.
+[cols="1,2"]
+|===
+|The client sends |The handler does
+
+|`connection_init`, which can have a `payload`
+|Accepts the connection and sends `connection_ack`. Clients can wait for it before they send `start`, and a `start` that comes earlier has to wait for it too. To refuse the connection, send `connection_error` and close it.
+
+|`start`, with an `id`, and a `payload` with `query`, `variables`, `operationName` and `extensions`
+|Runs the operation. Sends a `data` message for each result, with the result as its `payload`, then one `complete` message. A query or a mutation has one result. A result without data, such as that of an invalid document, or the failure of a subscription, is an `error` message instead, whose `payload` is one error object with a `message`. It ends the operation, without `complete`. Each of these messages has the `id` of the `start` message.
+
+|`stop`, with the `id` of the operation
+|Cancels the operation.
+
+|`connection_terminate`
+|Closes the connection.
+|===
+
+* Run each operation with api:graphql.GraphQLExecutor[]. Build the api:graphql.GraphQLRequest[] with `transport(GraphQLRequest.Transport.WEBSOCKET)` and with `httpRequest(...)` of the upgrade request. The data of a subscription's result is a `Publisher` of results.
+* Subscribe to that `Publisher` in the handler, and do not return it from the `@OnMessage` method. Micronaut cancels a returned publisher after its first item, and reads no further message of the connection until a returned publisher has ended, so a `stop` message would have to wait.
+* Check the `Origin` header, limit the time to `connection_init` and the number of operations, and cancel them when the connection closes. The settings under `graphql.graphql-ws` and the `GraphQLWsConnectionInterceptor` beans do not apply to your handler. If `connection_init` authenticates a user, put it in the `GraphQLContext` of each operation, under `GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY`, with `configureExecutionInput` of the request.
+* Keep the connection open with WebSocket ping frames, which `WebSocketSession.sendPingAsync` sends and the client's WebSocket library answers. Clients do not answer the `ka` message of this protocol, so it does not stop the server from closing the connection after its <<graphql-ws-keep-alive, read idle timeout>>.
 * If the clients connect to `/graphql-ws`, move the module's own endpoint with `graphql.graphql-ws.path`.
 
 == Examples
