@@ -64,6 +64,8 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
 
     static final String OWN = '@Introspected record Account(@Own String id) { public String id() { return id; } }'
 
+    static final String HIDDEN = 'class Hidden { private @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {} }'
+
     static final String RESOLVER = 'public @Query @Nullable String audit() { return null; }'
 
     static final String EXPRESSION = " has a @Secured rule that is an expression, which the rules of a property do not support. Use roles, isAuthenticated(), isAnonymous() or denyAll()"
@@ -270,6 +272,8 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "not one within such an inner class"           | true  | "import static test.Holder.*; import test.Around.*;"      | "class Holder { class Nested { @Target(ElementType.METHOD) @interface Own {} } } class Around { static class Nested extends Restricted {} } class Outer { ${OWN.replace('@Own', '@Nested.Own')} }"
         "one that is imported by its name"             | false | "import test.Unrestricted.Own; import test.Restricted.*;" | "class Outer { $OWN }"
         "one that is written with its package"         | false | "import test.Restricted.*;"                               | "class Outer { ${OWN.replace('@Own', '@test.Unrestricted.Own')} }"
+        "one of the name of a superclass's private one" | true | "import test.Unrestricted.Own;"                           | "$HIDDEN class Outer extends Hidden { $OWN }"
+        "the same, written with its package"           | false | ""                                                        | "$HIDDEN class Outer extends Hidden { ${OWN.replace('@Own', '@test.Unrestricted.Own')} }"
         "an imported one before one of a module"       | true  | "import module java.base; import test.Restricted.*;"      | "class Outer { ${OWN.replace('@Own', '@Native')} }"
     }
 
