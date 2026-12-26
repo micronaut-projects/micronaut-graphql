@@ -579,7 +579,8 @@ public final class ClientGenerator {
                     variableTypeRef(variable.getType()),
                     null,
                     false,
-                    variable.getDefaultValue() != null));
+                    variable.getDefaultValue() != null,
+                    null));
             }
             model.nested.add(0, variables);
         }
@@ -646,7 +647,8 @@ public final class ClientGenerator {
                 typeRef,
                 group.description,
                 false,
-                false));
+                false,
+                group.deprecationReason));
         }
         enclosing.pop();
         return model;
@@ -659,7 +661,7 @@ public final class ClientGenerator {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
                 Set<String> fieldConditions = with(conditions, field.getDirectives(), null, path);
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
-                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(),
+                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(), definition.getDeprecationReason(),
                         mappedTypeName(recordType, parentType, definition.getName()), definition.getName()));
                 group.occurrences.add(fieldConditions);
                 if (field.getSelectionSet() != null) {
@@ -789,7 +791,8 @@ public final class ClientGenerator {
                 typeRef,
                 field.getDescription(),
                 input.isOneOf() || field.hasSetDefaultValue() && !GraphQLTypeUtil.isNonNull(field.getType()),
-                field.hasSetDefaultValue()));
+                field.hasSetDefaultValue(),
+                field.getDeprecationReason()));
         }
         checkConstructorSize(model, model.name);
         return model.freeze();
@@ -814,7 +817,8 @@ public final class ClientGenerator {
         Map<String, String> constants = escape(values.stream().map(GraphQLEnumValueDefinition::getName).toList(), SourceVersion::isKeyword);
         List<EnumValueModel> valueModels = new ArrayList<>(values.size());
         for (GraphQLEnumValueDefinition value : values) {
-            valueModels.add(new EnumValueModel(constants.get(value.getName()), value.getName(), value.getDescription()));
+            valueModels.add(new EnumValueModel(constants.get(value.getName()), value.getName(), value.getDescription(),
+                value.getDeprecationReason()));
         }
         return new EnumModel(typeNames.get(enumType.getName()), enumType.getName(), description, valueModels);
     }
@@ -973,6 +977,7 @@ public final class ClientGenerator {
         private final String key;
         private final GraphQLType type;
         private final @Nullable String description;
+        private final @Nullable String deprecationReason;
         private final String parentTypeName;
         private final String fieldName;
         private final List<TypedSelectionSet> selectionSets = new ArrayList<>();
@@ -980,10 +985,11 @@ public final class ClientGenerator {
         private boolean conditional;
 
         private FieldGroup(String key, GraphQLType type, @Nullable String description,
-                           String parentTypeName, String fieldName) {
+                           @Nullable String deprecationReason, String parentTypeName, String fieldName) {
             this.key = key;
             this.type = type;
             this.description = description;
+            this.deprecationReason = deprecationReason;
             this.parentTypeName = parentTypeName;
             this.fieldName = fieldName;
         }

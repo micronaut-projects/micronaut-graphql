@@ -94,6 +94,8 @@ public record ClientModel(
      *                    have a default value, which an explicit {@code null} would replace
      * @param hasDefault  whether the input field or variable has a default value, also when it is non-null, such as
      *                    {@code Int! = 2}: for an emitter that lets the caller leave it out
+     * @param deprecationReason the reason of the {@code @deprecated} directive of the field or input field, or
+     *                    {@code null} if it is not deprecated: for an emitter that writes {@code @Deprecated}
      */
     public record ComponentModel(
         String javaName,
@@ -101,7 +103,8 @@ public record ClientModel(
         TypeRef type,
         @Nullable String description,
         boolean omitNull,
-        boolean hasDefault
+        boolean hasDefault,
+        @Nullable String deprecationReason
     ) {
     }
 
@@ -143,11 +146,14 @@ public record ClientModel(
      * @param javaName    the escaped Java constant identifier
      * @param graphQLName the original GraphQL enum value name
      * @param description the optional raw GraphQL description text
+     * @param deprecationReason the reason of the {@code @deprecated} directive of the value, or {@code null} if it is
+     *                    not deprecated: for an emitter that writes {@code @Deprecated}
      */
     public record EnumValueModel(
         String javaName,
         String graphQLName,
-        @Nullable String description
+        @Nullable String description,
+        @Nullable String deprecationReason
     ) {
     }
 

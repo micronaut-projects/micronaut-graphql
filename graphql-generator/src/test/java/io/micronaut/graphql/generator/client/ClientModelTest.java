@@ -59,6 +59,27 @@ class ClientModelTest {
             byName(model.operations().getFirst(), ComponentModel::hasDefault));
     }
 
+    @Test
+    void fieldsInputFieldsAndEnumValuesTellWhyTheyAreDeprecated() throws Exception {
+        ClientModel model = lower("""
+            type Query { book(by: BookBy): Book }
+            type Book { id: ID! isbn: String @deprecated(reason: "Use id") genre: Genre @deprecated }
+            input BookBy { id: ID, isbn: String @deprecated(reason: "Use id") }
+            enum Genre { FICTION, NOVEL @deprecated(reason: "Use FICTION") }
+            """, "query GetBook($by: BookBy) { book(by: $by) { id isbn genre } }");
+
+        assertEquals(Map.of("id", "-", "isbn", "Use id", "genre", "No longer supported"),
+            byName(nested(model.operations().getFirst(), "Book"), ClientModelTest::deprecation));
+        assertEquals(Map.of("id", "-", "isbn", "Use id"), byName(model.inputs().getFirst(), ClientModelTest::deprecation));
+        assertEquals(Map.of("by", "-"), byName(nested(model.operations().getFirst(), "Variables"), ClientModelTest::deprecation));
+        assertEquals(Arrays.asList(null, "Use FICTION"),
+            model.enums().getFirst().values().stream().map(EnumValueModel::deprecationReason).toList());
+    }
+
+    private static String deprecation(ComponentModel component) {
+        return Objects.requireNonNullElse(component.deprecationReason(), "-");
+    }
+
     private static RecordModel nested(RecordModel record, String name) {
         return record.nested().stream().filter(nested -> nested.name().equals(name)).findFirst().orElseThrow();
     }
