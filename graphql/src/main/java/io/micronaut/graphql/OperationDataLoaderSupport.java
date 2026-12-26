@@ -24,7 +24,6 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.inject.BeanDefinition;
-import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
 import org.jspecify.annotations.Nullable;
@@ -135,25 +134,14 @@ final class OperationDataLoaderSupport {
         DataLoaderRegistry registered = instrumentation == null
                 ? new DataLoaderRegistry()
                 // The loaders of the request, including those registered on first use, are instrumented.
-                : DataLoaderRegistry.newRegistry().instrumentation(instrumentation).build();
+                : new OperationDataLoaderRegistry(instrumentation);
         for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
             registrar.registerDataLoaders(registered, request);
-        }
-        if (instrumentation != null) {
-            // a data loader that a registrar built with the instrumentations already calls each once
-            registered.getDataLoadersMap().forEach((name, loader) -> {
-                DataLoader<?, ?> once = OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation);
-                if (once != loader) {
-                    registered.register(name, once);
-                }
-            });
         }
         if (registry != null) {
             // As DataLoaderRegistry.combine does, the loaders of the registry bean win. A registry
             // bean built with the instrumentations, as the guide shows, does not call them twice.
-            registry.getDataLoadersMap().forEach((name, loader) -> registered.register(name, instrumentation == null
-                    ? loader
-                    : OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation)));
+            registry.getDataLoadersMap().forEach(registered::register);
         }
         return registered;
     }
