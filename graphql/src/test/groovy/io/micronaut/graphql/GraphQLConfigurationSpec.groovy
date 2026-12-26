@@ -70,6 +70,9 @@ class GraphQLConfigurationSpec extends Specification {
         "graphql.execution.limits.max-complexity"    | 0.5       | "Integer"
         "graphql.execution.limits.max-tokens"        | 1.0e300d  | "Integer"
         "graphql.execution.limits.max-document-length" | Double.POSITIVE_INFINITY | "Integer"
+        "graphql.execution.limits.max-document-length" | 0.5f    | "Integer"
+        "graphql.execution.limits.max-errors"        | "2147483648" | "Integer"
+        "graphql.execution.limits.max-depth"         | "0.5"     | "Integer"
     }
 
     void "the application starts with settings that are valid, or empty, which turns a limit off"() {
@@ -93,6 +96,21 @@ class GraphQLConfigurationSpec extends Specification {
 
         cleanup:
         context?.close()
+    }
+
+    void "a limit may be a #value.class.simpleName that is an integer"() {
+        when:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLConfigurationSpec.simpleName,
+                                                             "graphql.execution.limits.max-document-length": value], Environment.TEST)
+
+        then:
+        context.getBean(GraphQLExecutionConfiguration).limits.maxDocumentLength == 134217728
+
+        cleanup:
+        context?.close()
+
+        where: "the text of the Float is 1.3421773E8"
+        value << [134217728f, 134217728d, 134217728L, 134217728G, 134217728.0G]
     }
 
     void "test no graphql bean provided"() {
