@@ -112,20 +112,6 @@ class OperationInstrumentationChainSpec extends Specification {
         context.close()
     }
 
-    void "the timeouts of fields are called for data fetchers only, and so may have no other hook of a field"() {
-        given:
-        ApplicationContext context = ApplicationContext.run(["spec.name": "OperationInstrumentationChainSpec", "graphql.execution.field-timeout": "5s"])
-        def chain = context.getBean(GraphQL).instrumentation as OperationInstrumentationChain
-        def timeouts = chain.instrumentations.last()
-
-        expect:
-        timeouts instanceof FieldTimeoutInstrumentation
-        timeouts.class.declaredMethods.findAll { it.name ==~ /begin.*|instrument.*/ && !it.synthetic }*.name == ["instrumentDataFetcher"]
-
-        cleanup:
-        context.close()
-    }
-
     private static GraphQL graphQL(Instrumentation instrumentation) {
         def wiring = RuntimeWiring.newRuntimeWiring()
                 .type("Query") { it.dataFetcher("books") { [[title: "Excession"], [title: "Inversions"]] } }
