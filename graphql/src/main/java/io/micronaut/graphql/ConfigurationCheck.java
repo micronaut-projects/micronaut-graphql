@@ -46,6 +46,7 @@ final class ConfigurationCheck {
      */
     private static final List<Setting> SETTINGS = List.of(
             new Setting(GraphQLExecutionConfiguration.PREFIX + ".timeout", Duration.class),
+            new Setting(GraphQLExecutionConfiguration.PREFIX + ".field-timeout", Duration.class),
             new Setting(LIMITS + "max-depth", Integer.class),
             new Setting(LIMITS + "max-complexity", Integer.class),
             new Setting(LIMITS + "max-tokens", Integer.class),

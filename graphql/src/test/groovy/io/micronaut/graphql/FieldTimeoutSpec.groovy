@@ -376,6 +376,7 @@ class FieldTimeoutSpec extends Specification {
         where:
         property                                    | value
         "graphql.execution.field-timeout"           | "0s"
+        "graphql.execution.field-timeout"           | "soon"
         "graphql.execution.field-timeouts.Query.ok" | "-1s"
         "graphql.execution.field-timeouts.Query.ok" | "soon"
     }
