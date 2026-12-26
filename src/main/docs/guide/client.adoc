@@ -20,6 +20,11 @@ dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
 
 dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add both processors to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 Subscriptions over `graphql-transport-ws` need the Netty HTTP client, `micronaut-http-client`, which brings `micronaut-websocket`.
 
 The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above. It also works in an application that has the server module but no `GraphQL` bean, or that sets `graphql.enabled` to `false`.
@@ -84,6 +89,11 @@ tasks.named("compileJava") {
 ----
 
 Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
+
+[.multi-language-text.lang-scala]
+--
+For Scala, use `compileScala`, and pass the option to the compiler plugin as `-P:micronaut-scala:micronaut.graphql.client.dir=...`, in `scalaCompileOptions.additionalParameters`.
+--
 
 Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
 

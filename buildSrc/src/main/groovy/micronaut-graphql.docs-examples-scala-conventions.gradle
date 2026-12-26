@@ -1,0 +1,16 @@
+plugins {
+    id 'micronaut-graphql.docs-examples-conventions'
+    id 'io.micronaut.build.internal.scala'
+}
+
+def catalog = extensions.getByType(VersionCatalogsExtension).named('libs')
+
+micronaut {
+    version.set(catalog.findVersion('micronaut-platform').get().requiredVersion)
+    testRuntime 'junit5'
+}
+
+tasks.withType(ScalaCompile).configureEach {
+    // The GraphQL processor needs all the @GraphQLApi classes at once, and Scala recompiles only those that changed
+    doFirst { it.destinationDirectory.get().asFile.deleteDir() }
+}

@@ -172,6 +172,7 @@ In a class or package annotated with JSpecify `@NullMarked`, and in the classes 
 Language notes:
 
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
+* *Scala*: annotate the elements of a list after their type, as in `java.util.List[Book @NonNull]`. Declare lists as `java.util.List`, and values that may be absent as `java.util.Optional` or `@Nullable`: `Option` fails the build, and a resolver method that returns a Scala collection such as `Seq` compiles, but each query of its field fails. Declare an enum as a Java enum, as in `enum Genre extends java.lang.Enum[Genre]`: a field that returns any other Scala `enum` fails in the same way. The processor does not see that a Scala `sealed trait` is sealed, and fails the build, so declare an interface or union of Scala classes in a schema-first module.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables, wildcards without an upper bound such as `?` or `? super Book`), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
@@ -258,6 +259,7 @@ Which comments the processor sees depends on the compiler:
 | KSP | KDoc.
 | kapt | KDoc, which kapt keeps in the Java stubs that javac compiles.
 | Groovy | Groovydoc, only when the compiler keeps it, with the `groovydoc` optimization option: with Gradle, `groovyOptions.optimizationOptions.groovydoc = true` in the `GroovyCompile` task. Without it, only `@GraphQLDescription` describes the schema.
+| Scala | Scaladoc. Its wiki markup, such as `+''text''+` and `+[[Book]]+`, is kept as it is written: use HTML tags instead.
 | Python | Docstrings: that of the class, of the method, or the string that follows a field.
 |===
 
@@ -271,6 +273,11 @@ tasks.withType(JavaCompile).configureEach {
 ----
 
 With KSP, pass `arg("micronaut.graphql.schema.descriptions", "none")` in the `ksp` block, and with kapt in its `arguments` block. Groovy reads the option from the system properties of its compiler, as described in <<annotated-resolvers, Annotated Resolvers>>.
+
+[.multi-language-text.lang-scala]
+--
+With Scala, pass `-P:micronaut-scala:micronaut.graphql.schema.descriptions=none` to the compiler.
+--
 
 == Directives
 
