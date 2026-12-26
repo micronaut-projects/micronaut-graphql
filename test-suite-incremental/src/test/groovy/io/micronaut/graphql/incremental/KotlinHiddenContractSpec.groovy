@@ -171,6 +171,22 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 open fun beside(id: Int): String = ""
             }
 
+            interface Counted<T> {
+                @Query fun counted(ids: List<T>): String
+            }
+
+            interface Uncounted {
+                fun counted(): String
+            }
+
+            @GraphQLApi
+            open class CountedApi : Counted<String>, Uncounted {
+                ${repeated}
+                override fun counted(ids: List<String>): String = ""
+
+                override fun counted(): String = ""
+            }
+
             @GraphQLApi
             open class DescribedApi : Described<String> {
                 ${repeated}
@@ -225,6 +241,51 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 override fun value(id: Id): String = id.value
 
                 open fun value(): String = ""
+            }
+
+            // a method with another number of parameters does not tell that the class implements the contract
+            interface Unvalued {
+                fun value(): String
+            }
+
+            @GraphQLApi
+            abstract class AbstractValueApi : Value<Id>, Unvalued {
+                override fun value(id: Id): String = id.value
+
+                override fun value(): String = ""
+            }
+
+            @GraphQLApi
+            open class AnnotatedValueApi : Value<Id>, Unvalued {
+                override fun value(id: Id): String = id.value
+
+                @Query("unvalued") override fun value(): String = ""
+            }
+
+            interface SuspendedValue<T> {
+                @Query suspend fun suspendedValue(): T
+            }
+
+            @GraphQLApi
+            abstract class SuspendedValueApi : SuspendedValue<Id> {
+                override suspend fun suspendedValue(): Id = Id("")
+            }
+
+            interface BelowBase<T> {
+                @Query fun belowBase(ids: List<T>): String
+            }
+
+            interface BesideBase {
+                fun belowBase(): String
+            }
+
+            open class UnannotatedBase {
+                fun belowBase(ids: List<String>): String = ""
+            }
+
+            @GraphQLApi
+            open class BelowBaseApi : UnannotatedBase(), BelowBase<String>, BesideBase {
+                override fun belowBase(): String = ""
             }
             """)
     }
@@ -337,6 +398,71 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 @Query fun missing(): String
             }
 
+            interface Skipped {
+                @Query fun skipped(id: String): String
+            }
+
+            interface Unskipped {
+                fun skipped(): String
+            }
+
+            // nor does an override with another number of parameters implement it
+            @GraphQLApi
+            abstract class SkippedApi : Skipped, Unskipped {
+                override fun skipped(): String = ""
+            }
+
+            @JvmInline
+            value class Key(val value: String)
+
+            interface Unkeyed {
+                @Query fun unkeyed(id: String): String
+            }
+
+            // nor does a method that kapt hides, if the contract has no type variable for its value class
+            @GraphQLApi
+            abstract class UnkeyedApi : Unkeyed {
+                fun unkeyed(key: Key): String = key.value
+            }
+
+            interface Numbers<T> {
+                @Query fun numbers(ids: List<T>): String
+
+                @Query suspend fun suspendedNumbers(ids: List<T>): String
+
+                @Query fun variableNumbers(vararg ids: T): String
+
+                @Query fun defaultNumbers(id: String): String = ""
+            }
+
+            interface OtherNumbers {
+                fun numbers(): String
+
+                suspend fun suspendedNumbers(): String
+
+                fun variableNumbers(): String
+
+                fun defaultNumbers(): String
+            }
+
+            // javac does not match each method of the contract, but no other one has its number of parameters
+            @GraphQLApi
+            open class NumbersApi : Numbers<String>, OtherNumbers {
+                @Query override fun numbers(ids: List<String>): String = ""
+
+                override fun numbers(): String = ""
+
+                @Query override suspend fun suspendedNumbers(ids: List<String>): String = ""
+
+                override suspend fun suspendedNumbers(): String = ""
+
+                @Query override fun variableNumbers(vararg ids: String): String = ""
+
+                override fun variableNumbers(): String = ""
+
+                override fun defaultNumbers(): String = ""
+            }
+
             // an abstract class need not implement what Micronaut may
             @GraphQLApi
             abstract class PartialApi : Partial {
@@ -367,6 +493,38 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 @Query override fun first(id: String): String = ""
 
                 override fun first(id: Int): String = ""
+            }
+
+            interface Same<T> {
+                @Query suspend fun suspendedSame(ids: List<T>): String
+
+                @Query fun String.extendedSame(ids: List<T>): String
+
+                @Query fun variableSame(vararg ids: T): String
+            }
+
+            interface Less {
+                suspend fun suspendedSame(): String
+
+                fun extendedSame(ids: List<String>): String
+
+                fun variableSame(): String
+            }
+
+            // the continuation, the receiver and the array count as parameters, of both methods
+            @GraphQLApi
+            open class SameApi : Same<String>, Less {
+                override suspend fun suspendedSame(ids: List<String>): String = ""
+
+                override suspend fun suspendedSame(): String = ""
+
+                override fun String.extendedSame(ids: List<String>): String = ""
+
+                override fun extendedSame(ids: List<String>): String = ""
+
+                override fun variableSame(vararg ids: String): String = ""
+
+                override fun variableSame(): String = ""
             }
 
             interface HiddenList<T> {
@@ -535,12 +693,16 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
         expect:
         errors(fail("compileKotlin").output) == [
+                useKsp("AbstractValueApi", "Value.value"),
                 repeat("AgainApi", "Inherited.again"),
+                useKsp("AnnotatedValueApi", "Value.value"),
                 useKsp("BaseApi", "InBase.inBase"),
+                useKsp("BelowBaseApi", "BelowBase.belowBase"),
                 repeat("BesideApi", "Beside.beside"),
                 repeat("BothApi", "Two.first"),
                 repeat("BoxedApi", "Boxed.boxed"),
                 repeat("ByDefaultApi", "ByDefault.byDefault"),
+                repeat("CountedApi", "Counted.counted"),
                 repeat("DescribedApi", "Described.described"),
                 repeat("HiddenApi", "HiddenList.hidden"),
                 repeat("HiddenApi", "Shown.hidden"),
@@ -555,7 +717,11 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 repeat("RedeclaredApi", "Redeclared.redeclared"),
                 repeat("RedeclaredApi", "Generic.redeclared"),
                 repeat("RuledApi", "Ruled.ruled"),
+                repeat("SameApi", "Same.extendedSame"),
+                repeat("SameApi", "Same.suspendedSame"),
+                repeat("SameApi", "Same.variableSame"),
                 repeat("SuspendedApi", "Suspended.suspended"),
+                useKsp("SuspendedValueApi", "SuspendedValue.suspendedValue"),
                 useKspOrIgnore("UnmatchedApi", "Unmatched.unmatched"),
                 useKsp("ValueApi", "Value.value"),
                 repeat("WeakApi", "Weak.weak"),
@@ -584,7 +750,7 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
 
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
-        ["listed", "matched", "suspended", "byDefault", "own", "inherited", "overloaded", "typed", "suspending", "defaulted",
+        ["listed", "matched", "counted", "numbers", "suspendedNumbers", "variableNumbers", "defaultNumbers", "suspended", "byDefault", "own", "inherited", "overloaded", "typed", "suspending", "defaulted",
          "optional", "mapped", "mapping", "mappedInBase", "implementedList",
          "abstractList"].every { schema.contains(it + "(") || schema.contains(it + ":") }
     }
