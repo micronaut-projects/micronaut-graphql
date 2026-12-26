@@ -21,6 +21,8 @@ import spock.lang.Specification
 import spock.lang.TempDir
 
 import javax.tools.ToolProvider
+import java.nio.charset.Charset
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -254,6 +256,20 @@ class ResolversFileSpec extends Specification {
                 'Query.a = app.Api#"a() = app.Api#b\\n"(java.lang.String) @RolesAllowed["A, B", "C\\nD", "É\\u2028"] @ExecuteOn("i\\ro")\n'
     }
 
+    void "the encoding of the sources does not change a byte"() {
+        given:
+        // the escapes are those of Java, so that the source has only ASCII characters
+        String source = IMPORTS + '@GraphQLApi class Api { @Query @RolesAllowed("\\u00c9diteur \\u65e5\\u672c") String a() { return null; } }'
+
+        when:
+        List<byte[]> lists = ["US-ASCII", "ISO-8859-1", "UTF-8", "UTF-16"].collect {
+            Files.readAllBytes(compile(source, null, "test", null, it).resolve(ModuleWriter.resolvers("test")))
+        }
+
+        then:
+        lists.every { it == 'Query.a = app.Api#a() @RolesAllowed["Éditeur 日本"]\n'.getBytes(StandardCharsets.UTF_8) }
+    }
+
     void "a line has the root type that the schema names"() {
         expect:
         lines(compile(IMPORTS + '@GraphQLApi class Api { @Query String a() { return null; } }', "schema { query: Root } type Root { a: String }")) ==
@@ -292,15 +308,16 @@ class ResolversFileSpec extends Specification {
     /**
      * Compiles a module with javac.
      *
-     * @param schema  its SDL, or null if it is code-first
-     * @param library the classes of a module that it depends on, or null
+     * @param schema   its SDL, or null if it is code-first
+     * @param library  the classes of a module that it depends on, or null
+     * @param encoding the encoding of the source
      * @return the directory of its classes
      */
-    private Path compile(String source, String schema = null, String module = "test", Path library = null) {
+    private Path compile(String source, String schema = null, String module = "test", Path library = null, String encoding = "UTF-8") {
         Path project = Files.createTempDirectory(dir, module)
-        Path file = Files.writeString(project.resolve("Sources.java"), source)
+        Path file = Files.writeString(project.resolve("Sources.java"), source, Charset.forName(encoding))
         Path classes = Files.createDirectory(project.resolve("classes"))
-        List<String> arguments = ["-d", classes.toString(), "-parameters", "-proc:full", "-encoding", "UTF-8",
+        List<String> arguments = ["-d", classes.toString(), "-parameters", "-proc:full", "-encoding", encoding,
                                   "-classpath", ([library, System.getProperty("java.class.path")] - null).join(File.pathSeparator),
                                   "-A" + ModuleWriter.MODULE_OPTION + "=" + module]
         if (schema == null) {
