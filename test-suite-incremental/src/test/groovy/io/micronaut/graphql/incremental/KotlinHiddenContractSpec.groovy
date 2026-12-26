@@ -374,6 +374,35 @@ class KotlinHiddenContractSpec extends AbstractSampleSpec {
                 override fun optional(limit: Int): String = ""
             }
 
+            @JvmInline
+            value class BookKey(val value: String)
+
+            interface ById<T> {
+                @Query fun byId(id: T): String
+
+                @Query fun byIds(id: T, others: List<T>): String
+
+                @Query fun by(id: T): String
+            }
+
+            // kapt hides the methods with a value class, which implement no contract, as their names are mangled
+            @GraphQLApi
+            open class ByIdApi : ById<Long> {
+                @Query override fun byId(id: Long): String = ""
+
+                fun byId(key: BookKey): String = ""
+
+                private fun byId(key: BookKey, other: BookKey): String = ""
+
+                @Query override fun byIds(id: Long, others: List<Long>): String = ""
+
+                fun byIds(key: BookKey): String = ""
+
+                @Query override fun by(id: Long): String = ""
+
+                fun `by-key`(id: Long): String = ""
+            }
+
             open class OverloadedBase : OverloadedInBase {
                 @Query override fun overloadedInBase(id: String): String = ""
             }

@@ -134,7 +134,7 @@ final class ResolverContracts {
                         context.fail(message + ". Use KSP, repeat the annotations of " + name + ", access annotations included" + ignore, type);
                     } else if (!overrides.isEmpty() || !type.isAbstract() && contract.isAbstract() && candidates.stream().allMatch(method ->
                             isStub(method.getDeclaringType(), context) && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))
-                            || KaptStubs.isMangledFor(contract.getNativeType(), hierarchy.stream().map(ClassElement::getNativeType))) {
+                            || takesValueClass(type, contract)) {
                         // kapt leaves out a method with a mangled name; one of a base class is no override
                         context.fail(message + ", " + name + " included. Use KSP" + (overrides.isEmpty() ? "" : ignore), type);
                     }
@@ -158,6 +158,18 @@ final class ResolverContracts {
                 .flatMap(type -> type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(contract.getName())).stream())
                 .filter(declared -> !declared.isPrivate() && isSameCount(declared, contract))
                 .allMatch(declared -> methods.stream().anyMatch(method -> isImplementation(method, declared)));
+    }
+
+    /**
+     * Whether the class gives a type variable in the signature of the contract a value class. Kotlin
+     * then mangles the name of the method that implements it, and kapt leaves that method out.
+     */
+    private static boolean takesValueClass(ClassElement type, MethodElement contract) {
+        return type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName())).stream()
+                .filter(method -> method.getDeclaringType().getName().equals(contract.getDeclaringType().getName()) && isSameCount(method, contract))
+                .flatMap(method -> Stream.concat(Stream.of(method.getGenericReturnType()), Arrays.stream(method.getParameters()).map(ParameterElement::getGenericType)))
+                .map(used -> used.getName().equals("kotlin.coroutines.Continuation") ? used.getFirstTypeArgument().orElse(used) : used)
+                .anyMatch(used -> !used.isArray() && used.hasAnnotation("kotlin.jvm.JvmInline"));
     }
 
     private static boolean isSameCount(MethodElement method, MethodElement other) {

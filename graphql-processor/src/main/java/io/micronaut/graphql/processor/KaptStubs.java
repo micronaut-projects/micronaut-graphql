@@ -16,21 +16,15 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.annotation.processing.visitor.JavaNativeElement;
-import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.AnnotationMirror;
-import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
-import javax.lang.model.type.TypeMirror;
-import javax.lang.model.type.WildcardType;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Stream;
 
 /**
  * Recognizes a Kotlin class in the stubs that kapt compiles with javac. Micronaut keeps no
@@ -54,54 +48,15 @@ final class KaptStubs {
      * @return whether it is the stub of a Kotlin class
      */
     static boolean isKotlin(Object nativeType) {
-        return metadata(nativeType) != null;
-    }
-
-    private static @Nullable AnnotationMirror metadata(Object nativeType) {
         if (nativeType instanceof JavaNativeElement element) {
             for (AnnotationMirror annotation : element.element().getAnnotationMirrors()) {
                 if (annotation.getAnnotationType().asElement() instanceof TypeElement type
                         && type.getQualifiedName().contentEquals(KOTLIN_METADATA)) {
-                    return annotation;
+                    return true;
                 }
             }
         }
-        return null;
-    }
-
-    /**
-     * Whether a stub may leave out what implements a method. Kotlin gives a method with a value class
-     * in its signature a mangled name, such as {@code find-MjP1sdY}, which a stub cannot have, but
-     * its metadata has. Such a method implements one that has a type variable in the place of the
-     * value class.
-     *
-     * @param declared the native type of a method
-     * @param types    the native types of the classes that may implement it
-     * @return whether one of them has a method with a mangled name that may implement it
-     */
-    static boolean isMangledFor(Object declared, Stream<Object> types) {
-        if (!(declared instanceof JavaNativeElement method && method.element() instanceof ExecutableElement executable)
-                || Stream.concat(Stream.of(executable.getReturnType()), executable.getParameters().stream().map(VariableElement::asType))
-                .noneMatch(KaptStubs::isVariable)) {
-            return false;
-        }
-        String mangled = executable.getSimpleName() + "-";
-        return types.map(KaptStubs::metadata).filter(Objects::nonNull)
-                .flatMap(metadata -> metadata.getElementValues().entrySet().stream())
-                .filter(member -> member.getKey().getSimpleName().contentEquals("d2") && member.getValue().getValue() instanceof List<?>)
-                .flatMap(member -> ((List<?>) member.getValue().getValue()).stream())
-                .anyMatch(name -> name instanceof AnnotationValue value && value.getValue().toString().startsWith(mangled));
-    }
-
-    /**
-     * @return whether the type is a type variable, or what a {@code suspend} function that returns one takes
-     */
-    private static boolean isVariable(TypeMirror type) {
-        return type.getKind() == TypeKind.TYPEVAR
-                || type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement element
-                && element.getQualifiedName().contentEquals("kotlin.coroutines.Continuation")
-                && declared.getTypeArguments().stream().anyMatch(argument -> argument instanceof WildcardType wildcard
-                && wildcard.getSuperBound() != null && wildcard.getSuperBound().getKind() == TypeKind.TYPEVAR);
+        return false;
     }
 
     /**
