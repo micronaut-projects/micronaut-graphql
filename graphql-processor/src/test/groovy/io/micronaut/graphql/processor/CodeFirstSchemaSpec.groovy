@@ -473,6 +473,77 @@ enum Genre {
         inputField(registry, "SearchInput", "owner") == 'owner: UUID = "00000000-0000-0000-0000-000000000001"'
     }
 
+    void "the Java type decides how @Bindable(defaultValue) is read, whatever scalar the build maps it to: #type as #scalar"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = type + "=" + scalar
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(generate(bindable(type, value)))
+
+        then:
+        inputField(registry, "SearchInput", "value") == "value: " + scalar + " = " + expected
+
+        where: "a scalar takes the name of a built-in one that the application disables, or one of its own"
+        type                       | scalar          | value                       | expected
+        "java.time.LocalDate"      | "Time"          | "2020-01-31"                | '"2020-01-31"'
+        "java.time.LocalDate"      | "DateTime"      | "2020-01-31"                | '"2020-01-31"'
+        "java.time.LocalTime"      | "Date"          | "10:15"                     | '"10:15"'
+        "java.time.OffsetTime"     | "Date"          | "10:15Z"                    | '"10:15Z"'
+        "java.time.LocalDateTime"  | "DateTime"      | "2020-01-31T10:15"          | '"2020-01-31T10:15"'
+        "java.time.OffsetDateTime" | "LocalDateTime" | "2020-01-31T10:15Z"         | '"2020-01-31T10:15Z"'
+        "java.time.ZonedDateTime"  | "Date"          | "2020-01-31T10:15Z"         | '"2020-01-31T10:15Z"'
+        "java.time.Instant"        | "Time"          | "2020-01-31T10:15:00Z"      | '"2020-01-31T10:15:00Z"'
+        "java.time.Instant"        | "Timestamp"     | "2020-01-31T10:15:00Z"      | '"2020-01-31T10:15:00Z"'
+        "java.util.UUID"           | "Date"          | "00000000-0000-0000-0000-000000000001" | '"00000000-0000-0000-0000-000000000001"'
+        "test.Genre"               | "Date"          | "HISTORY"                   | 'HISTORY'
+        "java.lang.Long"           | "Date"          | "10"                        | '10'
+        "java.lang.Long"           | "BigInt"        | "10"                        | '10'
+        "java.math.BigInteger"     | "BigInt"        | "10"                        | '10'
+        "java.math.BigDecimal"     | "Long"          | "1.5"                       | '1.5'
+        "java.math.BigDecimal"     | "Decimal"       | "1.5"                       | '1.5'
+    }
+
+    void "a default value of @Bindable that is not one of the Java type fails the build under a renamed scalar: #type as #scalar"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = type + "=" + scalar
+
+        when:
+        generate(bindable(type, value))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('The default value "' + value + '" of @Bindable on value is not valid for the input field SearchInput.value of type '
+                + scalar + ": " + message)
+
+        where:
+        type                  | scalar       | value   | message
+        "java.time.LocalDate" | "Time"       | "10:15" | "not a Time"
+        "java.lang.Long"      | "BigDecimal" | "1.5"   | "not an integer"
+        "java.lang.Integer"   | "Cents"      | "10"    | "the type Cents has no default value from @Bindable"
+        "java.lang.String"    | "Email"      | "a"     | "the type Email has no default value from @Bindable"
+    }
+
+    private static String bindable(String type, String value) {
+        '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre { FICTION, HISTORY }
+
+            @Introspected
+            record Search(@Bindable(defaultValue = "''' + value + '''") ''' + type + ''' value) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            '''
+    }
+
     void "a default value of @Bindable that is not valid for the type of the input field fails the build: #description"() {
         when:
         generate('''

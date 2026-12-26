@@ -99,7 +99,8 @@ final class BindableDefaults {
      * Converts the default value of {@code @Bindable} to a constant GraphQL value of the type of
      * the input field: a {@code String}, an {@code ID}, an {@code Int}, a {@code Float}, a
      * {@code Boolean}, the value of an enum, from the name of its Java constant, or a date, a time
-     * or a number of a scalar of Micronaut GraphQL, such as {@code Date} or {@code Long}.
+     * or a number of a scalar of Micronaut GraphQL, such as {@code Date} or {@code Long}, whatever the
+     * build names it.
      *
      * @param raw         the default value
      * @param declared    the Java type of the input field
@@ -119,34 +120,53 @@ final class BindableDefaults {
             return switch (named.getName()) {
                 case "String" -> string(raw, javaType);
                 case "ID" -> id(raw, stripped, javaType);
-                case "Int", "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
-                case "Float", "BigDecimal" -> new FloatValue(decimal(stripped, javaType));
+                case "Int" -> new IntValue(integer(stripped, javaType));
+                case "Float" -> new FloatValue(decimal(stripped, javaType));
                 case "Boolean" -> bool(stripped);
-                case "Date" -> temporal(stripped, LocalDate::parse);
-                case "Time" -> temporal(stripped, javaType.getName().equals("java.time.OffsetTime") ? OffsetTime::parse : LocalTime::parse);
-                case "LocalDateTime" -> temporal(stripped, LocalDateTime::parse);
-                case "DateTime" -> temporal(stripped, dateTime(javaType));
-                default -> {
-                    if (javaType.isEnum()) {
-                        yield enumValue(stripped, javaType);
-                    }
-                    // a built-in scalar that the build renames, such as LocalDate for Date
-                    Function<String, TemporalAccessor> parser = temporalOfRenamed(javaType);
-                    if (parser != null) {
-                        yield temporal(stripped, parser);
-                    }
-                    if (javaType.getName().equals("java.util.UUID")) {
-                        // a UUID that the build maps to a scalar of its own rather than ID
-                        yield id(raw, stripped, javaType);
-                    }
-                    throw new IllegalArgumentException("the type " + named.getName() + " has no default value from @Bindable,"
-                            + " which gives one to an input field of type String, ID, Int, Float, Boolean, an enum, or a date, time"
-                            + " or number scalar of Micronaut GraphQL");
-                }
+                default -> ofJavaType(named.getName(), raw, stripped, javaType);
             };
         } catch (DateTimeParseException e) {
             throw new IllegalArgumentException("not a " + named.getName() + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Reads the default value of a type that is not one of the GraphQL specification. The Java type
+     * decides how, as the application can rename the scalars of Micronaut GraphQL, and give one the
+     * name of another: the name of the scalar tells only of a Java type without a scalar of its own.
+     */
+    private static Value<?> ofJavaType(String scalar, String raw, String stripped, ClassElement javaType) {
+        if (javaType.isEnum()) {
+            return enumValue(stripped, javaType);
+        }
+        // the name of an array is that of its elements
+        return switch (javaType.isArray() ? "" : javaType.getName()) {
+            case "java.time.LocalDate" -> temporal(stripped, LocalDate::parse);
+            case "java.time.LocalTime" -> temporal(stripped, LocalTime::parse);
+            case "java.time.OffsetTime" -> temporal(stripped, OffsetTime::parse);
+            case "java.time.LocalDateTime" -> temporal(stripped, LocalDateTime::parse);
+            case "java.time.OffsetDateTime" -> temporal(stripped, OffsetDateTime::parse);
+            case "java.time.ZonedDateTime" -> temporal(stripped, ZonedDateTime::parse);
+            case "java.time.Instant" -> temporal(stripped, Instant::parse);
+            case "java.util.UUID" -> id(raw, stripped, javaType);
+            case "long", "java.lang.Long", JavaTypes.OPTIONAL_LONG, "java.math.BigInteger" -> new IntValue(integer(stripped, javaType));
+            case "java.math.BigDecimal" -> new FloatValue(decimal(stripped, javaType));
+            default -> ofScalar(scalar, stripped, javaType);
+        };
+    }
+
+    private static Value<?> ofScalar(String scalar, String stripped, ClassElement javaType) {
+        return switch (scalar) {
+            case "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
+            case "BigDecimal" -> new FloatValue(decimal(stripped, javaType));
+            case "Date" -> temporal(stripped, LocalDate::parse);
+            case "Time" -> temporal(stripped, LocalTime::parse);
+            case "LocalDateTime" -> temporal(stripped, LocalDateTime::parse);
+            case "DateTime" -> temporal(stripped, OffsetDateTime::parse);
+            default -> throw new IllegalArgumentException("the type " + scalar + " has no default value from @Bindable,"
+                    + " which gives one to an input field of type String, ID, Int, Float, Boolean, an enum, or a date, time"
+                    + " or number scalar of Micronaut GraphQL");
+        };
     }
 
     /**
@@ -262,35 +282,11 @@ final class BindableDefaults {
     }
 
     /**
-     * @return how the {@code DateTime} scalar reads the value of the Java type: with an offset,
-     * or without one for the {@code LocalDateTime} that MicroProfile GraphQL maps to it
-     */
-    private static Function<String, TemporalAccessor> dateTime(ClassElement javaType) {
-        return switch (javaType.getName()) {
-            case "java.time.LocalDateTime" -> LocalDateTime::parse;
-            case "java.time.ZonedDateTime" -> ZonedDateTime::parse;
-            case "java.time.Instant" -> Instant::parse;
-            default -> OffsetDateTime::parse;
-        };
-    }
-
-    /**
      * @return the value as a string, once the parser has read it
      */
     private static Value<?> temporal(String value, Function<String, TemporalAccessor> parser) {
         parser.apply(value);
         return new StringValue(value);
-    }
-
-    private static @Nullable Function<String, TemporalAccessor> temporalOfRenamed(ClassElement javaType) {
-        return switch (javaType.getName()) {
-            case "java.time.LocalDate" -> LocalDate::parse;
-            case "java.time.LocalTime" -> LocalTime::parse;
-            case "java.time.OffsetTime" -> OffsetTime::parse;
-            case "java.time.LocalDateTime" -> LocalDateTime::parse;
-            case "java.time.OffsetDateTime", "java.time.ZonedDateTime", "java.time.Instant" -> dateTime(javaType);
-            default -> null;
-        };
     }
 
     private static Value<?> enumValue(String value, ClassElement javaType) {
