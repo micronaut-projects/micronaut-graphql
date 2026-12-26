@@ -126,6 +126,7 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
 
         where:
         type                       | scalar          | value              | mapped | generated | literal              | message
+        "java.time.ZonedDateTime"  | "DateTime"      | "2020-01-31T10:15+01:00[Europe/Paris]" | false | true | '"2020-01-31T10:15+01:00[Europe/Paris]"' | "not a java.time.OffsetDateTime: Text '2020-01-31T10:15+01:00[Europe/Paris]'"
         "java.time.LocalDate"      | "Date"          | "tomorrow"         | false  | true      | '"tomorrow"'         | "not a java.time.LocalDate: Text 'tomorrow'"
         "java.time.LocalDate"      | "Time"          | "2020-01-31"       | false  | false     | '"2020-01-31"'       | "not a java.time.LocalTime: Text '2020-01-31'"
         "java.time.LocalDateTime"  | "Date"          | "2020-01-31T00:00" | false  | false     | '"2020-01-31T00:00"' | "not a java.time.LocalDate: Text '2020-01-31T00:00'"

@@ -42,7 +42,6 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
-import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
@@ -157,10 +156,11 @@ final class BindableDefaults {
         if (!number && !ScalarChecks.TEMPORALS.contains(own) && !isUuid(javaType)) {
             return null;
         }
-        if (ScalarChecks.NUMBERS.contains(scalar)) {
-            return mapped && !number ? own : null;
+        if (number && ScalarChecks.NUMBERS.contains(scalar)) {
+            return null;
         }
-        return mapped || !ScalarChecks.TEMPORALS.contains(scalar) ? own : null;
+        boolean free = !ScalarChecks.NUMBERS.contains(scalar) && !ScalarChecks.TEMPORALS.contains(scalar);
+        return mapped || free ? own : null;
     }
 
     private static Value<?> read(String scalar, String raw, ClassElement javaType) {
@@ -303,8 +303,8 @@ final class BindableDefaults {
     private static Value<?> dateTime(String value, ClassElement javaType) {
         return switch (javaType.getName()) {
             case "java.time.LocalDateTime" -> temporal(value, LocalDateTime.class, LocalDateTime::parse);
-            case "java.time.ZonedDateTime" -> temporal(value, ZonedDateTime.class, ZonedDateTime::parse);
             case "java.time.Instant" -> temporal(value, Instant.class, Instant::parse);
+            // also a ZonedDateTime: the scalar does not read a region, such as [Europe/Paris]
             default -> temporal(value, OffsetDateTime.class, OffsetDateTime::parse);
         };
     }
