@@ -1,0 +1,352 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.Scalars
+import graphql.GraphQL
+import graphql.schema.DataFetcher
+import graphql.schema.DataFetchingEnvironment
+import graphql.schema.DataFetcherFactoryEnvironment
+import graphql.schema.GraphQLFieldDefinition
+import graphql.schema.GraphQLSchema
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Requires
+import io.micronaut.context.env.Environment
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.graphql.annotation.GraphQLIgnore
+import io.micronaut.graphql.annotation.GraphQLName
+import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.QueryValue
+import io.micronaut.http.client.annotation.Client
+import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Singleton
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+
+class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
+
+    @AutoCleanup
+    EmbeddedServer embeddedServer
+
+    GraphQLClient graphQLClient
+    GraphQL graphQL
+
+    def setup() {
+        embeddedServer = ApplicationContext.run(
+                EmbeddedServer,
+                ["spec.name": GraphQLIntrospectionPropertyDataFetcherSpec.simpleName],
+                Environment.TEST)
+        graphQLClient = embeddedServer.applicationContext.getBean(GraphQLClient)
+        graphQL = embeddedServer.applicationContext.getBean(GraphQL)
+    }
+
+    void "introspected fields are resolved without reflection metadata"() {
+        when:
+        GraphQLResponseBody response = graphQLClient.book("query { book { name } }")
+        def bookType = graphQL.graphQLSchema.getObjectType("Book")
+        def nameField = bookType.getFieldDefinition("name")
+
+        then:
+        response.getSpecification()["data"]["book"]["name"] == "Micronaut GraphQL"
+        graphQL.graphQLSchema.codeRegistry.getDataFetcher(bookType, nameField) instanceof MicronautBeanPropertyDataFetcher
+    }
+
+    void "null introspected fields do not fall back to reflection"() {
+        when:
+        GraphQLResponseBody response = graphQLClient.book("query { nullBook { name } }")
+        def bookType = graphQL.graphQLSchema.getObjectType("Book")
+        def nameField = bookType.getFieldDefinition("name")
+
+        then:
+        response.getSpecification()["data"]["nullBook"]["name"] == null
+        graphQL.graphQLSchema.codeRegistry.getDataFetcher(bookType, nameField) instanceof MicronautBeanPropertyDataFetcher
+    }
+
+    void "null sources return null"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), null, { null }) == null
+    }
+
+    void "map sources preserve null values and missing keys return null"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), [name: null], { null }) == null
+        dataFetcher.get(fieldDefinition("name"), [:], { null }) == null
+    }
+
+    void "data fetching environment overload falls back to reflective property lookup"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def environment = Stub(DataFetchingEnvironment) {
+            getFieldDefinition() >> fieldDefinition("name")
+            getSource() >> new LegacyBook("Micronaut GraphQL")
+        }
+
+        expect:
+        dataFetcher.get(environment) == "Micronaut GraphQL"
+    }
+
+    void "missing introspected properties return null"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), new TitleOnlyBook("Micronaut GraphQL"), { null }) == null
+    }
+
+    void "ignored and renamed introspected properties do not fall back to reflection"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("secret"), new SecureBook("secret-value", "Renamed"), { null }) == null
+        dataFetcher.get(fieldDefinition("title"), new SecureBook("secret-value", "Renamed"), { null }) == null
+        dataFetcher.get(fieldDefinition("displayTitle"), new SecureBook("secret-value", "Renamed"), { null }) == "Renamed"
+    }
+
+    void "a field resolves to the property renamed to it, though another property has the field's Java name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new RetitledBook("Dune", "Dune (Ace edition)")
+
+        expect:
+        dataFetcher.get(fieldDefinition("title"), book, { null }) == "Dune (Ace edition)"
+        dataFetcher.get(fieldDefinition("originalTitle"), book, { null }) == "Dune"
+        dataFetcher.get(fieldDefinition("label"), book, { null }) == null
+    }
+
+    void "an ignored or write-only property renamed to a field does not hide the readable property of the field's name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new ShadowedBook("Dune", "DUNE-1965")
+
+        expect:
+        dataFetcher.get(fieldDefinition("title"), book, { null }) == "Dune"
+        dataFetcher.get(fieldDefinition("legacyTitle"), book, { null }) == null
+    }
+
+    void "a field that only an ignored property is renamed to does not fall back to reflection"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect: "the public field of the same name is not read"
+        dataFetcher.get(fieldDefinition("code"), new CodedBook("internal"), { null }) == null
+    }
+
+    void "self-renamed introspected property still resolves"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), new SelfNamedBook("Micronaut"), { null }) == "Micronaut"
+    }
+
+    private static GraphQLFieldDefinition fieldDefinition(String name) {
+        GraphQLFieldDefinition.newFieldDefinition()
+                .name(name)
+                .type(Scalars.GraphQLString)
+                .build()
+    }
+
+    private static MicronautBeanPropertyDataFetcher<Object> dataFetcher() {
+        (MicronautBeanPropertyDataFetcher<Object>) MicronautBeanPropertyDataFetcher.factory()
+                .get((DataFetcherFactoryEnvironment) null)
+    }
+
+    @Client("/graphql")
+    static interface GraphQLClient {
+
+        @Get("{?query}")
+        GraphQLResponseBody book(@QueryValue String query)
+    }
+
+    @Factory
+    static class GraphQLFactory {
+
+        @Bean
+        @Singleton
+        @Requires(property = "spec.name", value = "GraphQLIntrospectionPropertyDataFetcherSpec")
+        GraphQL graphQL(BookDataFetcher bookDataFetcher) {
+            TypeDefinitionRegistry typeRegistry = new SchemaParser().parse("""
+                type Query {
+                    book: Book
+                    nullBook: Book
+                }
+
+                type Book {
+                    name: String
+                }
+            """)
+
+            RuntimeWiring runtimeWiring = RuntimeWiring.newRuntimeWiring()
+                    .type("Query", typeWiring -> typeWiring
+                            .dataFetcher("book", bookDataFetcher)
+                            .dataFetcher("nullBook", bookDataFetcher))
+                    .build()
+
+            GraphQLSchema graphQLSchema = new SchemaGenerator().makeExecutableSchema(typeRegistry, runtimeWiring)
+            return GraphQL.newGraphQL(graphQLSchema).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLIntrospectionPropertyDataFetcherSpec")
+    static class BookDataFetcher implements DataFetcher<Book> {
+
+        @Override
+        Book get(graphql.schema.DataFetchingEnvironment environment) {
+            return environment.field.name == "nullBook" ? new Book(null) : new Book("Micronaut GraphQL")
+        }
+    }
+
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class Book {
+        private final String name
+
+        Book(String name) {
+            this.name = name
+        }
+    }
+
+    static class LegacyBook {
+        private final String name
+
+        LegacyBook(String name) {
+            this.name = name
+        }
+
+        String getName() {
+            return name
+        }
+    }
+
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class TitleOnlyBook {
+        private final String title
+
+        TitleOnlyBook(String title) {
+            this.title = title
+        }
+    }
+
+    @Introspected
+    static class SecureBook {
+        private final String secret
+        private final String title
+
+        SecureBook(String secret, String title) {
+            this.secret = secret
+            this.title = title
+        }
+
+        @GraphQLIgnore
+        String getSecret() {
+            return secret
+        }
+
+        @GraphQLName("displayTitle")
+        String getTitle() {
+            return title
+        }
+    }
+
+    @Introspected
+    static class RetitledBook {
+        private final String title
+        private final String label
+
+        RetitledBook(String title, String label) {
+            this.title = title
+            this.label = label
+        }
+
+        @GraphQLName("originalTitle")
+        String getTitle() {
+            return title
+        }
+
+        @GraphQLName("title")
+        String getLabel() {
+            return label
+        }
+    }
+
+    @Introspected
+    static class ShadowedBook {
+        private final String title
+        private final String legacyTitle
+
+        ShadowedBook(String title, String legacyTitle) {
+            this.title = title
+            this.legacyTitle = legacyTitle
+        }
+
+        String getTitle() {
+            return title
+        }
+
+        @GraphQLIgnore
+        @GraphQLName("title")
+        String getLegacyTitle() {
+            return legacyTitle
+        }
+
+        @GraphQLName("title")
+        void setDraftTitle(String draftTitle) {
+        }
+    }
+
+    @Introspected
+    static class CodedBook {
+        public String code = "leaked"
+        private final String internalCode
+
+        CodedBook(String internalCode) {
+            this.internalCode = internalCode
+        }
+
+        @GraphQLIgnore
+        @GraphQLName("code")
+        String getInternalCode() {
+            return internalCode
+        }
+    }
+
+    @Introspected
+    static class SelfNamedBook {
+        private final String name
+
+        SelfNamedBook(String name) {
+            this.name = name
+        }
+
+        @GraphQLName("name")
+        String getName() {
+            return name
+        }
+    }
+}

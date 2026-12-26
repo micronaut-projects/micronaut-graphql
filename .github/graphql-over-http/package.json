@@ -1,0 +1,13 @@
+{
+  "name": "micronaut-graphql-over-http-audit",
+  "private": true,
+  "description": "Runs the GraphQL over HTTP server audits of graphql-http against a running Micronaut GraphQL application",
+  "type": "module",
+  "scripts": {
+    "audit-server": "node audit.mjs"
+  },
+  "dependencies": {
+    "graphql": "16.15.0",
+    "graphql-http": "1.23.1"
+  }
+}

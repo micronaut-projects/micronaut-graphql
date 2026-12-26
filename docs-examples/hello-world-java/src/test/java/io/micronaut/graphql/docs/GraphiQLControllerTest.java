@@ -1,6 +1,6 @@
 package io.micronaut.graphql.docs;
 
-import io.micronaut.configuration.graphql.GraphiQLController;
+import io.micronaut.graphql.GraphiQLController;
 import io.micronaut.context.BeanContext;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;

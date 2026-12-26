@@ -1,0 +1,90 @@
+type Query {
+    greeting(name: String!): String!
+    dispatchedGreeting(name: String!): String!
+    deferredGreeting(name: String!): String!
+    lazyGreeting(name: String!): String!
+    filtered(filter: ShelfFilter!): String!
+    stamped(stamp: StampInput!, place: String = "the desk"): String!
+    postmarks(letters: [LetterInput!]!): [String!]!
+    shelf: [Book!]!
+    slowGreeting: String!
+    opposite(marked: MarkedInput!): Marked!
+    reversed(shades: [Shade!]!): [Shade!]!
+    toggled(drafts: [DraftInput!]!): [Draft!]!
+    resumedValue: String!
+    resumedFlow: [String!]!
+    resumedFlux: [String!]!
+    executorThreads: [String!]!
+    switchedThreads: [String!]!
+}
+
+type Subscription {
+    ticks(count: Int!): Int!
+    suspendTicks(count: Int!): Int!
+    resumedFlowEvents: String!
+    resumedFluxEvents: String!
+}
+
+type Book {
+    title: String!
+    subtitle: String
+    blurb: String!
+    note: String!
+    tagline: String!
+    resumedNote: String!
+    resumedFlowNote: String!
+    resumedFluxNote: String!
+}
+
+type Marked {
+    mark: Mark
+    others: [Mark!]
+}
+
+input MarkedInput {
+    mark: Mark
+    others: [Mark!]
+}
+
+enum Mark {
+    READ
+    UNREAD
+}
+
+type Draft {
+    state: DraftState
+}
+
+input DraftInput {
+    state: DraftState
+}
+
+enum DraftState {
+    OPEN
+    CLOSED
+}
+
+enum Shade {
+    LIGHT
+    DARK
+}
+
+input StampInput {
+    text: String = "Paid"
+    ink: String = "black"
+    note: String
+}
+
+scalar Postmark
+
+input LetterInput {
+    sent: Postmark = "departed"
+    received: Postmark = "arrived"
+}
+
+input ShelfFilter {
+    prefix: String!
+    suffix: String
+    limit: Int
+    unit: String
+}

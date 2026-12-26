@@ -1,12 +1,16 @@
 pluginManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
         gradlePluginPortal()
         mavenCentral()
     }
 }
 
 plugins {
-    id("io.micronaut.build.shared.settings") version "8.2.3"
+    id("io.micronaut.build.shared.settings") version "8.2.10"
 }
 
 enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
@@ -18,11 +22,15 @@ micronautBuild {
     importMicronautCatalog("micronaut-security")
     importMicronautCatalog("micronaut-serde")
     importMicronautCatalog("micronaut-reactor")
+    importMicronautCatalog("micronaut-validation")
+    importMicronautCatalog("micronaut-data")
 }
 
 rootProject.name = 'graphql-parent'
 
 include "graphql"
+include "graphql-annotations"
+include "graphql-processor"
 include "graphql-bom"
 
 include 'docs-examples:hello-world-java'
@@ -45,3 +53,19 @@ include 'docs-examples:hello-world-python'
 include 'test-suite-graal'
 include 'test-suite-serde'
 include 'test-suite-jackson'
+include 'test-suite-binding'
+include 'test-suite-binding-kotlin'
+include 'test-suite-codefirst'
+include 'test-suite-binding-ksp'
+include 'test-suite-incremental'
+include 'test-suite-http-conformance'
+
+dependencyResolutionManagement {
+    repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
+        mavenCentral()
+    }
+}

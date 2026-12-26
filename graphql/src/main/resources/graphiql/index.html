@@ -29,12 +29,14 @@
       include them directly in your favored resource bundler.
     -->
     <script
-      crossorigin
-      src="https://unpkg.com/react@18/umd/react.development.js"
+      crossorigin="anonymous"
+      integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"
+      src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"
     ></script>
     <script
-      crossorigin
-      src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"
+      crossorigin="anonymous"
+      integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
+      src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"
     ></script>
     <!--
       These two files can be found in the npm module, however you may wish to
@@ -76,10 +78,17 @@
     }
 
     const root = ReactDOM.createRoot(document.getElementById('graphiql'));
-    const fetcher = GraphiQL.createFetcher({
+    const fetcherOptions = {
         url: pathToService() + '${graphqlPath}',
         headers: { 'X-GraphiQL-Version': '${graphiqlVersion}' },
-    });
+    };
+    // empty unless graphql-ws is enabled
+    const graphqlWsPath = '${graphqlWsPath}';
+    if (graphqlWsPath) {
+        const webSocketScheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+        fetcherOptions.subscriptionUrl = webSocketScheme + window.location.host + pathToService() + graphqlWsPath;
+    }
+    const fetcher = GraphiQL.createFetcher(fetcherOptions);
     const explorerPlugin = GraphiQLPluginExplorer.explorerPlugin();
     root.render(
         React.createElement(GraphiQL, {
