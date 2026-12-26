@@ -89,6 +89,7 @@ jobs:
           ./gradlew --no-daemon --continue "-Poverride.libs.managed-graphql-java=$GRAPHQL_JAVA"
           :micronaut-graphql:test
           :micronaut-graphql:scopedValueTest
+          :micronaut-graphql-client:test
           :micronaut-graphql-generator:test
           :micronaut-graphql-microprofile:test
           :micronaut-graphql-processor:test
