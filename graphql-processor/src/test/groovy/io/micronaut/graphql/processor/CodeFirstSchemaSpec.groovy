@@ -15,16 +15,19 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.GraphQL
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.context.ApplicationContext
 import spock.lang.TempDir
 
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -51,6 +54,43 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
     void setup() {
         // no SDL files, so the schema is generated
         options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+    }
+
+    void "an application starts, and has the descriptions of its sources, when they have another encoding than UTF-8"() {
+        given:
+        Path module = Files.createDirectory(libraryDir.resolve("latin1"))
+        Path source = Files.write(module.resolve("Api.java"), '''
+            package latin1;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @GraphQLDescription("Zählt die Bücher")
+                public int count() { return 1; }
+            }
+            '''.getBytes(StandardCharsets.ISO_8859_1))
+        Path classes = Files.createDirectory(module.resolve("classes"))
+
+        when:
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:full", "-encoding", "ISO-8859-1", "-d", classes.toString(),
+                "-classpath", System.getProperty("java.class.path"), "-A" + SchemaFiles.MODE_OPTION + "=" + SchemaFiles.CODE_FIRST, source.toString())
+
+        then:
+        result == 0
+
+        when: "the application compares the generated schema with the hash of the one that was compiled"
+        URLClassLoader loader = new URLClassLoader([classes.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        GraphQL graphQL = context.getBean(GraphQL)
+
+        then:
+        graphQL.graphQLSchema.queryType.getFieldDefinition("count").description == "Zählt die Bücher"
+
+        cleanup:
+        context?.close()
+        loader?.close()
     }
 
     void "the schema is generated from the resolver methods and the types they reach"() {
