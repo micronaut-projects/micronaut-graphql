@@ -8,6 +8,12 @@ configurations.configureEach {
     }
 }
 
+// graphql and graphql-annotations both annotate the package io.micronaut.graphql, which the javadoc of
+// all modules can have only once: that of graphql describes it
+tasks.named("javadoc") {
+    exclude { it.path == "io/micronaut/graphql/package-info.java" && it.file.path.contains("graphql-annotations") }
+}
+
 project(":test-suite-graal") {
     if (System.getenv("SONAR_TOKEN") != null) {
         sonar {
