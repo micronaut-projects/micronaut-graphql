@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * Discovers compile-time scalar mappings from {@link GraphQLScalars}-annotated descriptors on the
@@ -44,8 +45,8 @@ import java.util.TreeMap;
  * class descriptors.</p>
  *
  * <p>Two descriptors of the same kind that map one Java type to different scalars are a conflict,
- * unless the {@code micronaut.graphql.schema.scalars} option maps the type. {@link ScalarTypes}
- * fails the build for a conflict if the type is used.</p>
+ * unless the {@code micronaut.graphql.schema.scalars} option maps the type. {@link SchemaGenerator}
+ * fails the build for a conflict if the schema needs the scalar of the type from them.</p>
  */
 final class ScalarDescriptors {
 
@@ -64,28 +65,44 @@ final class ScalarDescriptors {
      * @return the discovered Java-type-to-GraphQL-scalar mappings and their conflicts
      */
     static Discovered load(VisitorContext context, Element fallback, Set<String> chosen) {
-        Mappings annotations = new Mappings();
-        loadAnnotations(context, annotations);
+        Map<String, List<Mapping>> mappings = new LinkedHashMap<>();
+        loadAnnotations(context, mappings);
         Map<String, URL> urls = new TreeMap<>();
         collect(ScalarDescriptors.class.getClassLoader(), urls, context, fallback);
         ClassLoader contextLoader = Thread.currentThread().getContextClassLoader();
         if (contextLoader != null && contextLoader != ScalarDescriptors.class.getClassLoader()) {
             collect(contextLoader, urls, context, fallback);
         }
-        Mappings resources = new Mappings();
+        Map<String, List<Mapping>> resources = new LinkedHashMap<>();
         loadResources(urls, resources, context, fallback);
         // a resource overrides the annotations, and so settles what they disagree on
-        annotations.conflicts.keySet().removeAll(resources.scalars.keySet());
-        Map<String, String> conflicts = new TreeMap<>(annotations.conflicts);
-        conflicts.putAll(resources.conflicts);
-        conflicts.keySet().removeAll(chosen);
+        mappings.putAll(resources);
         Map<String, String> scalars = new LinkedHashMap<>();
-        annotations.scalars.forEach((type, mapping) -> scalars.put(type, mapping.scalar()));
-        resources.scalars.forEach((type, mapping) -> scalars.put(type, mapping.scalar()));
+        Map<String, Conflict> conflicts = new LinkedHashMap<>();
+        mappings.forEach((type, found) -> {
+            scalars.put(type, found.getLast().scalar());
+            Conflict conflict = chosen.contains(type) ? null : conflict(type, found);
+            if (conflict != null) {
+                conflicts.put(type, conflict);
+            }
+        });
         return new Discovered(Map.copyOf(scalars), Map.copyOf(conflicts));
     }
 
-    private static void loadAnnotations(VisitorContext context, Mappings target) {
+    private static @Nullable Conflict conflict(String javaType, List<Mapping> mappings) {
+        // the first source of each scalar
+        Map<String, String> sources = new LinkedHashMap<>();
+        mappings.forEach(mapping -> sources.putIfAbsent(mapping.scalar(), mapping.source()));
+        if (sources.size() == 1) {
+            return null;
+        }
+        String named = sources.entrySet().stream().map(e -> "'" + e.getKey() + "' in " + e.getValue()).collect(Collectors.joining(" and "));
+        return new Conflict(Set.copyOf(sources.keySet()), "Conflicting GraphQL scalar mappings of " + javaType + ": " + named
+                + ". Choose one with the annotation processor option " + GraphQLApiVisitor.SCALARS_OPTION + ", such as "
+                + javaType + "=" + mappings.getLast().scalar());
+    }
+
+    private static void loadAnnotations(VisitorContext context, Map<String, List<Mapping>> target) {
         List<ClassElement> descriptors = new ArrayList<>(
                 List.of(context.getClassElements(GraphQLScalars.PACKAGE, GraphQLScalars.class.getName())));
         descriptors.sort(Comparator.comparing(ClassElement::getName));
@@ -97,7 +114,7 @@ final class ScalarDescriptors {
         }
     }
 
-    private static void loadResources(Map<String, URL> urls, Mappings target,
+    private static void loadResources(Map<String, URL> urls, Map<String, List<Mapping>> target,
                                       VisitorContext context, Element fallback) {
         for (Map.Entry<String, URL> entry : urls.entrySet()) {
             String location = entry.getKey();
@@ -110,7 +127,7 @@ final class ScalarDescriptors {
         }
     }
 
-    private static void parse(BufferedReader reader, String location, Mappings target,
+    private static void parse(BufferedReader reader, String location, Map<String, List<Mapping>> target,
                               VisitorContext context, Element fallback) throws IOException {
         String line;
         int lineNumber = 0;
@@ -124,7 +141,7 @@ final class ScalarDescriptors {
         }
     }
 
-    private static void parseEntry(String raw, String where, Mappings target,
+    private static void parseEntry(String raw, String where, Map<String, List<Mapping>> target,
                                    VisitorContext context, Element element) {
         String trimmed = raw.strip();
         int equals = trimmed.indexOf('=');
@@ -140,7 +157,7 @@ final class ScalarDescriptors {
                     + "'. Expected fully.qualified.Type=ScalarName", element);
             return;
         }
-        target.add(javaType, scalarName, where);
+        target.computeIfAbsent(javaType, type -> new ArrayList<>()).add(new Mapping(scalarName, where));
     }
 
     private static void collect(@Nullable ClassLoader classLoader, Map<String, URL> urls,
@@ -161,28 +178,18 @@ final class ScalarDescriptors {
 
     /**
      * @param scalars   the Java-type-to-GraphQL-scalar mappings
-     * @param conflicts the Java types that descriptors disagree on, with the error
+     * @param conflicts what descriptors disagree on, by Java type
      */
-    record Discovered(Map<String, String> scalars, Map<String, String> conflicts) {
-    }
-
-    private record Mapping(String scalar, String source) {
+    record Discovered(Map<String, String> scalars, Map<String, Conflict> conflicts) {
     }
 
     /**
-     * The mappings of one kind of descriptor, and the types they disagree on, with the error.
+     * @param scalars the scalars that descriptors map one Java type to
+     * @param message the error, for a schema that needs one of them
      */
-    private static final class Mappings {
-        private final Map<String, Mapping> scalars = new LinkedHashMap<>();
-        private final Map<String, String> conflicts = new LinkedHashMap<>();
+    record Conflict(Set<String> scalars, String message) {
+    }
 
-        private void add(String javaType, String scalar, String source) {
-            Mapping previous = scalars.put(javaType, new Mapping(scalar, source));
-            if (previous != null && !previous.scalar().equals(scalar)) {
-                conflicts.put(javaType, "Conflicting GraphQL scalar mappings of " + javaType + ": '" + previous.scalar() + "' in "
-                        + previous.source() + " and '" + scalar + "' in " + source + ". Choose one with the annotation processor option "
-                        + GraphQLApiVisitor.SCALARS_OPTION + ", such as " + javaType + "=" + scalar);
-            }
-        }
+    private record Mapping(String scalar, String source) {
     }
 }

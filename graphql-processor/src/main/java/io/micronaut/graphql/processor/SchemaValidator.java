@@ -584,7 +584,7 @@ final class SchemaValidator {
     private boolean checkNoCollection(@Nullable TypeDefinition<?> typeDefinition, ClassElement type, Usage usage) {
         if (!JavaTypes.isCollection(type)
                 || typeDefinition instanceof ScalarTypeDefinition scalar
-                && (!BUILT_IN_SCALARS.contains(scalar.getName()) || scalarTypes.collectionScalarName(type) != null)) {
+                && (!BUILT_IN_SCALARS.contains(scalar.getName()) || scalarTypes.collectionScalar(type) != null)) {
             return true;
         }
         problems.fail(usage, " is not a list in the schema, but " + type.getName() + " is a collection");
@@ -1292,7 +1292,8 @@ final class SchemaValidator {
      * application maps the type to a scalar of its own with that name.
      */
     private void checkUpload(ClassElement type, Usage usage) {
-        if (ScalarTypes.UPLOAD.equals(scalarTypes.customScalarName(usage.at(), type, false))) {
+        ScalarTypes.Mapping mapped = scalarTypes.customScalar(usage.at(), type, false);
+        if (mapped != null && mapped.allows(ScalarTypes.UPLOAD)) {
             return;
         }
         String upload = " has the type Upload in the schema, a file of a multipart request, which ";

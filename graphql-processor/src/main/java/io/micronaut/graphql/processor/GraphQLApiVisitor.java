@@ -325,7 +325,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
         }
         scalars.putAll(configured);
-        return new ScalarTypes(context, scalars, discovered.conflicts(), fallback);
+        return new ScalarTypes(context, scalars, discovered.conflicts());
     }
 
     /**

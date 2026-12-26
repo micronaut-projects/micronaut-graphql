@@ -350,6 +350,159 @@ class ScalarDescriptorSpec extends AbstractTypeElementSpec {
         e.message.contains("'Link' in io.micronaut.graphql.scalars.ConflictingScalars entry 2")
     }
 
+    void "the scalar that @GraphQLScalar names is used for a type whose descriptors disagree: #use"() {
+        given:
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+        options[ModuleWriter.MODULE_OPTION] = "declared"
+
+        when:
+        String sdl = withDescriptors([["test.Coordinates=Place", "test.Area=Region", "java.net.URI=Url"],
+                                      ["test.Coordinates=Spot", "test.Area=Zone", "java.net.URI=Href"]]) { generate(api(use)) }
+
+        then:
+        sdl.contains("  output: " + type + "\n")
+        sdl.contains("  input(value: " + type + "): String\n")
+
+        where:
+        use                                                    | type
+        'Coordinates'                                          | 'Point'
+        'List<Coordinates>'                                    | '[Point]'
+        '@GraphQLScalar("Shape") Area'                         | 'Shape'
+        '@GraphQLScalar("Link") URI'                           | 'Link'
+        '@GraphQLScalar("Link") Optional<URI>'                 | 'Link'
+        '@GraphQLScalar("Link") List<URI>'                     | '[Link]'
+        '@GraphQLScalar("Link") List<List<URI>>'               | '[[Link]]'
+        '@GraphQLScalar("Link") List<Optional<URI>>'           | '[Link]'
+        '@GraphQLScalar("Link") URI[]'                         | '[Link]'
+        'List<@GraphQLScalar("Link") URI>'                     | '[Link]'
+        '@GraphQLId URI'                                       | 'ID'
+        '@GraphQLId List<URI>'                                 | '[ID]'
+    }
+
+    void "@GraphQLScalar takes precedence over the option: #use"() {
+        given:
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+        options[ModuleWriter.MODULE_OPTION] = "declaredOverOption"
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Coordinates=Place,test.Area=Region,java.net.URI=Url"
+
+        when:
+        String sdl = generate(api(use))
+
+        then:
+        sdl.contains("  output: " + type + "\n")
+        sdl.contains("  input(value: " + type + "): String\n")
+
+        where:
+        use                                   | type
+        'Coordinates'                         | 'Point'
+        '@GraphQLScalar("Shape") Coordinates' | 'Shape'
+        'Area'                                | 'Region'
+        '@GraphQLScalar("Shape") Area'        | 'Shape'
+        '@GraphQLScalar("Link") List<URI>'    | '[Link]'
+        'List<URI>'                           | '[Url]'
+    }
+
+    void "a type whose descriptors disagree fails the build where the schema needs its scalar: #use"() {
+        given:
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+        options[ModuleWriter.MODULE_OPTION] = "chosen"
+
+        when:
+        withDescriptors([["test.Area=Region", "java.net.URI=Url"], ["test.Area=Zone", "java.net.URI=Href"]]) { generate(api(use)) }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Conflicting GraphQL scalar mappings of " + type) == 1
+
+        where:
+        use                   | type
+        'URI'                 | 'java.net.URI'
+        'Optional<URI>'       | 'java.net.URI'
+        'List<URI>'           | 'java.net.URI'
+        'URI[]'               | 'java.net.URI'
+        'List<Optional<URI>>' | 'java.net.URI'
+        'Area'                | 'test.Area'
+        'List<Area>'          | 'test.Area'
+    }
+
+    void "a type whose descriptors disagree binds to the scalar that an SDL file names: #use to #type"() {
+        given:
+        Path schemaDir = Files.createDirectories(tempDir.resolve("schema"))
+        Files.writeString(schemaDir.resolve("schema.graphqls"),
+                "scalar Url scalar Upload type Query { output: " + output + " input(value: " + type + "): String }")
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = schemaDir.toString()
+
+        when:
+        withDescriptors([["test.Handle=Url", "test.Area=Region", "test.Asset=" + first],
+                         ["test.Handle=Href", "test.Area=Zone", "test.Asset=" + second]]) { newJavaParser().generate("test.Api", api(use)) }
+
+        then:
+        noExceptionThrown()
+
+        where:
+        use            | type     | output   | first    | second
+        'Handle'       | 'ID'     | 'ID'     | 'A'      | 'B'
+        'Handle'       | 'String' | 'String' | 'A'      | 'B'
+        'Handle'       | 'Url'    | 'Url'    | 'A'      | 'B'
+        'List<Handle>' | '[ID]'   | '[ID]'   | 'A'      | 'B'
+        'Area'         | 'ID'     | 'ID'     | 'A'      | 'B'
+        'Asset'        | 'Upload' | 'Upload' | 'Upload' | 'File'
+        'Asset'        | 'Upload' | 'Upload' | 'File'   | 'Upload'
+    }
+
+    private static String api(String use) {
+        '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.net.URI;
+            import java.util.*;
+
+            @GraphQLScalar("Point")
+            class Coordinates implements Iterable<Double> {
+                public Iterator<Double> iterator() { return null; }
+            }
+
+            class Area implements Iterable<Double> {
+                public Iterator<Double> iterator() { return null; }
+            }
+
+            class Handle {}
+
+            class Asset {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public ''' + use + ''' output() { return null; }
+
+                @Query
+                public String input(''' + use + ''' value) { return null; }
+            }
+        '''
+    }
+
+    /**
+     * Runs the action with a scalars.properties for each list of lines on the path of the processor.
+     */
+    private Object withDescriptors(List<List<String>> descriptors, Closure<?> action) {
+        List<URL> urls = descriptors.withIndex().collect { lines, i ->
+            Path descriptor = tempDir.resolve("lib$i").resolve(ScalarDescriptors.RESOURCE_PATH)
+            Files.createDirectories(descriptor.parent)
+            Files.writeString(descriptor, lines.join("\n"))
+            tempDir.resolve("lib$i").toUri().toURL()
+        }
+        ClassLoader previous = Thread.currentThread().getContextClassLoader()
+        URLClassLoader descriptorLoader = new URLClassLoader(urls as URL[], previous)
+        Thread.currentThread().setContextClassLoader(descriptorLoader)
+        try {
+            return action.call()
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous)
+            descriptorLoader.close()
+        }
+    }
+
     private String generate(String source) {
         def files = newJavaParser().generate("test.Api", source)
         JavaFileObject file = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }

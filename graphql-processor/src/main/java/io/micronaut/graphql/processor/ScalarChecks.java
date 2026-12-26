@@ -83,7 +83,7 @@ final class ScalarChecks {
      * the mapping says that the type has one value, which a coercer or a type converter knows
      */
     private boolean isMapped(ClassElement type, Element at) {
-        return scalars.customScalarName(at, type, false) != null || scalars.customScalarName(null, JavaTypes.resolved(type), false) != null;
+        return scalars.customScalar(at, type, false) != null || scalars.customScalar(null, JavaTypes.resolved(type), false) != null;
     }
 
     /**
