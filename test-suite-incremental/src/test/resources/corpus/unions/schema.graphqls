@@ -1,0 +1,13 @@
+type Query {
+  search: Hit
+}
+
+type Album {
+  name: String!
+}
+
+type Book {
+  title: String!
+}
+
+union Hit = Album | Book

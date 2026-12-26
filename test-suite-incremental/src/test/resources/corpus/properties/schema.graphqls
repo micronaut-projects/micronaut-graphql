@@ -1,0 +1,42 @@
+type Query {
+  book(input: BookInput): Book
+  values(input: ValuesInput): Values
+}
+
+type Book {
+  id: ID!
+  active: Boolean!
+  aName: String!
+  URL: String
+}
+
+input BookInput {
+  id: ID!
+  active: Boolean!
+  aName: String!
+  URL: String
+}
+
+scalar Long
+
+type Values {
+  isOpen: Boolean!
+  isSold: Boolean
+  b: Int!
+  s: Int!
+  l: Long!
+  f: Float!
+  c: String!
+  uuid: ID!
+}
+
+input ValuesInput {
+  isOpen: Boolean!
+  isSold: Boolean
+  b: Int!
+  s: Int!
+  l: Long!
+  f: Float!
+  c: String!
+  uuid: ID!
+}

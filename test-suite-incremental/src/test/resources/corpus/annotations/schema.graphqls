@@ -1,0 +1,33 @@
+type Query {
+  "Counts the volumes"
+  volumes(max: Int! = 10, genre: Kind! = NOVEL, filter: FilterInput @deprecated(reason: "Use genre")): Int!
+}
+
+type Mutation {
+  save(book: VolumeData): Volume @deprecated(reason: "Use another")
+}
+
+input FilterInput {
+  limit: Int = 10
+  genre: Kind = NOVEL
+}
+
+enum Kind {
+  NOVEL
+  HISTORY
+  PAST @deprecated(reason: "Use HISTORY")
+}
+
+type Volume {
+  "The name"
+  name: String!
+  read: String
+  label: String @deprecated(reason: "Use name")
+}
+
+input VolumeData {
+  "The name"
+  name: String!
+  written: String
+  label: String @deprecated(reason: "Use name")
+}
