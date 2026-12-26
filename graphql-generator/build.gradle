@@ -18,3 +18,10 @@ dependencies {
     testImplementation(mnSerde.micronaut.serde.api)
     testRuntimeOnly(mn.jackson.annotations)
 }
+
+tasks.named("test") {
+    // such a run rewrites the golden files: its success says nothing about the files it started with
+    if (providers.environmentVariable("UPDATE_GOLDEN_FILES").map { it.toBoolean() }.getOrElse(false)) {
+        doNotTrackState("UPDATE_GOLDEN_FILES rewrites the golden files")
+    }
+}

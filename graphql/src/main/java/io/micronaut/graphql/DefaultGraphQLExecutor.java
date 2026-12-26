@@ -636,7 +636,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             FetchEnvironments environments = executionInput.getGraphQLContext().get(FetchEnvironments.KEY);
             ExecutionResult mapped = error != null
                     ? errorMapper.failed(StreamErrors.unwrap(error))
-                    : errorMapper.mapErrors(withoutCancelledEvents(executionResult, executionInput), environments);
+                    : errorMapper.mapErrors(withoutCancelledEvents(
+                                    GraphQLErrorMapper.sourceFailuresAsEvents(executionResult, executionInput.getGraphQLContext()), executionInput),
+                            environments);
             // what discards the payloads or events, once, whether the request completed before
             // they were added to those pending or before they were delivered
             AtomicReference<@Nullable Runnable> discard = new AtomicReference<>();

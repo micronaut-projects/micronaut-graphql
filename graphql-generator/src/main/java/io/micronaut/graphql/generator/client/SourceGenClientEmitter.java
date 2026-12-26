@@ -156,11 +156,11 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         if (model.serdeable()) {
             builder.addAnnotation(SERDEABLE_DEF);
         }
-        builder.addJavadoc(formatJavadoc(enumModel.javadoc()));
+        builder.addJavadoc(escapeJavadoc(enumModel.javadoc()));
         for (EnumValueModel value : enumModel.values()) {
             EnumDef.EnumConstantDefBuilder constantBuilder = EnumDef.EnumConstantDef.builder(value.javaName());
             if (value.description() != null) {
-                constantBuilder.addJavadoc(formatJavadoc(value.description()));
+                constantBuilder.addJavadoc(escapeJavadoc(value.description()));
             }
             builder.addEnumConstant(constantBuilder.build());
         }
@@ -525,7 +525,7 @@ public final class SourceGenClientEmitter implements ClientEmitter {
     }
 
     private static String formatRecordJavadoc(RecordModel record) {
-        StringBuilder sb = new StringBuilder(escapeForJavaPoet(escapeJavadoc(record.javadoc())));
+        StringBuilder sb = new StringBuilder(escapeJavadoc(record.javadoc()));
         if (!record.components().isEmpty()) {
             sb.append("\n\n");
             for (int i = 0; i < record.components().size(); i++) {
@@ -534,9 +534,9 @@ public final class SourceGenClientEmitter implements ClientEmitter {
                     ? "The {@code " + component.graphQLName() + "} field."
                     : component.description();
                 String[] lines = escapeJavadoc(desc).split("\\R", -1);
-                sb.append("@param ").append(component.javaName()).append(' ').append(escapeForJavaPoet(lines[0]));
+                sb.append("@param ").append(component.javaName()).append(' ').append(lines[0]);
                 for (int j = 1; j < lines.length; j++) {
-                    sb.append("\n       ").append(escapeForJavaPoet(lines[j]));
+                    sb.append("\n       ").append(lines[j]);
                 }
                 if (i < record.components().size() - 1) {
                     sb.append('\n');
@@ -546,21 +546,12 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         return sb.toString();
     }
 
-    private static String formatJavadoc(String text) {
-        return escapeForJavaPoet(escapeJavadoc(text));
-    }
-
     private static void appendJavadoc(StringBuilder sb, String indent, String text) {
         sb.append(indent).append("/**\n");
         for (String line : escapeJavadoc(text).split("\\R", -1)) {
             sb.append((indent + " * " + line).stripTrailing()).append('\n');
         }
         sb.append(indent).append(" */\n");
-    }
-
-    private static String escapeForJavaPoet(String text) {
-        // JavaPoet treats '$' as a format specifier in addJavadoc(String, Object...)
-        return text.replace("$", "$$");
     }
 
     private static String escapeJavadoc(String text) {
