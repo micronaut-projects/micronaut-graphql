@@ -87,10 +87,12 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     static final String GRAPHQL_PATH = "io.micronaut.graphql.client.annotation.GraphQLPath";
     static final String GRAPHQL_RESPONSE = "io.micronaut.graphql.client.GraphQLResponse";
     static final String PREPARED_OPERATION = "io.micronaut.graphql.client.interceptor.PreparedOperation";
+    static final String HTTP_CLIENT = "io.micronaut.http.client.annotation.Client";
     static final String HTTP_HEADER = "io.micronaut.http.annotation.Header";
     static final String HTTP_HEADERS = "io.micronaut.http.annotation.Headers";
     static final String SERDE_IMPORT = "io.micronaut.serde.annotation.SerdeImport";
     static final String SERDE_IMPORT_REPEATED = "io.micronaut.serde.annotation.SerdeImport$Repeated";
+    private static final String CONFIGURATION = "configuration";
 
     private final SerdeImports serdeImports = new SerdeImports();
     private @Nullable ClientFiles files;
@@ -130,6 +132,10 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                 element);
             return;
         }
+        AnnotationValue<Annotation> client = element.getAnnotation(GRAPHQL_CLIENT);
+        if (!bindHttpClient(element, client, context)) {
+            return;
+        }
         if (files == null) {
             files = new ClientFiles(context);
         }
@@ -139,8 +145,69 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         List<String> classHeaders = collectHeaders(element);
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
-            compile(method, schema.schema(), classHeaders, context);
+            if (bindHttpClient(method, client, context)) {
+                compile(method, schema.schema(), classHeaders, context);
+            }
         }
+    }
+
+    /**
+     * Gives a {@code @Client} that an interface or a method has beside {@code @GraphQLClient} the
+     * id of the latter, which it would hide otherwise, so that its other members, such as
+     * {@code path} and {@code plaintextMode}, configure the HTTP client of the service. The
+     * {@code configuration} of {@code @GraphQLClient}, which it would hide too, is copied to it.
+     *
+     * @return false if it names another service or configuration class, which fails the build
+     */
+    private static boolean bindHttpClient(io.micronaut.inject.ast.Element element, AnnotationValue<Annotation> graphQLClient,
+                                          VisitorContext context) {
+        AnnotationValue<Annotation> httpClient = element.getAnnotation(HTTP_CLIENT);
+        if (httpClient == null) {
+            return true;
+        }
+        String idMember = idMember(graphQLClient);
+        String httpIdMember = idMember(httpClient);
+        Map<CharSequence, Object> copied = new LinkedHashMap<>();
+        if (httpIdMember == null) {
+            Object id = graphQLClient.getValues().get(idMember);
+            copied.put("value", id);
+            copied.put("id", id);
+        } else {
+            String id = graphQLClient.stringValue(idMember).orElseThrow();
+            String httpId = httpClient.stringValue(httpIdMember).orElseThrow();
+            if (!id.equals(httpId)) {
+                context.fail("@GraphQLClient sends the operations to " + id + ", but the @Client beside it names " + httpId
+                    + ". Leave the id out of @Client: its other members apply to the HTTP client of @GraphQLClient", element);
+                return false;
+            }
+        }
+        String configuration = graphQLClient.stringValue(CONFIGURATION).orElse(null);
+        if (configuration != null) {
+            String httpConfiguration = httpClient.stringValue(CONFIGURATION).orElse(null);
+            if (httpConfiguration == null) {
+                copied.put(CONFIGURATION, graphQLClient.getValues().get(CONFIGURATION));
+            } else if (!configuration.equals(httpConfiguration)) {
+                context.fail("@GraphQLClient configures the HTTP client with " + configuration
+                    + ", but the @Client beside it with " + httpConfiguration + ". Give configuration in one of the two", element);
+                return false;
+            }
+        }
+        if (!copied.isEmpty()) {
+            element.annotate(AnnotationValue.builder(httpClient).members(copied).build());
+        }
+        return true;
+    }
+
+    /**
+     * @return the member that gives the id of a client, or null if none does
+     */
+    private static @Nullable String idMember(AnnotationValue<Annotation> client) {
+        for (String member : List.of("value", "id")) {
+            if (client.stringValue(member).filter(id -> !id.isBlank()).isPresent()) {
+                return member;
+            }
+        }
+        return null;
     }
 
     private void collectSerdeImports(ClassElement element) {
