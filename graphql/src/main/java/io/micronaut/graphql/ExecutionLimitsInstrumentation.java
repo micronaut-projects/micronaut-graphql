@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.analysis.FieldComplexityCalculator;
 import graphql.execution.AbortExecutionException;
@@ -74,7 +75,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                                                                          @Nullable InstrumentationState state) {
         GraphQLProtectionMeasurement measurement = measure(parameters.getExecutionContext());
         for (GraphQLProtectionListener listener : listeners) {
-            report(listener, measurement);
+            report(listener, measurement, parameters.getExecutionContext().getExecutionInput());
         }
         if (measurement.depthExceeded()) {
             exceeded("depth", measurement, observeOnlyDepth, measurement.depth(), maxDepth);
@@ -116,9 +117,11 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
         return value != null && limit != null && value > limit;
     }
 
-    private static void report(GraphQLProtectionListener listener, GraphQLProtectionMeasurement measurement) {
+    private static void report(GraphQLProtectionListener listener,
+                               GraphQLProtectionMeasurement measurement,
+                               ExecutionInput executionInput) {
         try {
-            listener.onMeasured(measurement);
+            listener.onMeasured(measurement, executionInput);
         } catch (RuntimeException e) {
             LOG.warn("GraphQLProtectionListener {} failed for operation '{}'",
                     listener.getClass().getName(), measurement.operationName(), e);

@@ -15,7 +15,9 @@
  */
 package io.micronaut.graphql
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.GraphQL
 import graphql.analysis.FieldComplexityCalculator
 import graphql.analysis.FieldComplexityEnvironment
 import graphql.schema.idl.SchemaParser
@@ -25,6 +27,9 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
 import spock.lang.Specification
 
@@ -460,13 +465,85 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         context.close()
     }
 
+    void "a listener can see which request was measured"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+        RequestRecorder recorder = context.getBean(RequestRecorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        GraphQLRequest request = GraphQLRequest.builder("query Named { node { id } }").build()
+
+        when:
+        ExecutionResult result = executor.execute(request).toCompletableFuture().join()
+
+        then:
+        result.errors.isEmpty()
+        recorder.inputs.Named.graphQLContext.get(GraphQLRequest).is(request)
+
+        cleanup:
+        context.close()
+    }
+
+    void "a listener is also called for an execution of the GraphQL bean itself, whose input holds no request"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+
+        when:
+        context.getBean(GraphQL).execute(ExecutionInput.newExecutionInput("query Direct { node { id } }").build())
+
+        then:
+        ExecutionInput measured = context.getBean(RequestRecorder).inputs.Direct
+        !measured.graphQLContext.hasKey(GraphQLRequest)
+        !measured.graphQLContext.hasKey(HttpRequest)
+
+        cleanup:
+        context.close()
+    }
+
+    void "over HTTP the input of a listener holds the HTTP request"() {
+        given:
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+        HttpClient client = server.applicationContext.createBean(HttpClient, server.URL)
+
+        when:
+        client.toBlocking().retrieve(HttpRequest.POST("/graphql", [query: "query Named { node { id } }"])
+            .header("X-Client", "books"))
+
+        then:
+        server.applicationContext.getBean(RequestRecorder).inputs.Named.graphQLContext.get(HttpRequest)
+            .headers.get("X-Client") == "books"
+
+        cleanup:
+        client.close()
+        server.close()
+    }
+
+    @Singleton
+    @Requires(property = "spec.request-recorder", value = "true")
+    static class RequestRecorder implements GraphQLProtectionListener {
+        final Map<String, ExecutionInput> inputs = [:]
+
+        @Override
+        void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
+            inputs[measurement.operationName()] = executionInput
+        }
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Recorder implements GraphQLProtectionListener {
         final List<GraphQLProtectionMeasurement> measurements = []
 
         @Override
-        void onMeasured(GraphQLProtectionMeasurement measurement) {
+        void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
             measurements << measurement
         }
     }
