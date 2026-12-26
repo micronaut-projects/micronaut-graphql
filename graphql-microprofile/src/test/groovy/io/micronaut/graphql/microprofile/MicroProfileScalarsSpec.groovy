@@ -28,6 +28,7 @@ import graphql.schema.CoercingSerializeException
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
+import io.micronaut.graphql.GraphQLJsonSerializer
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -283,12 +284,67 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         then:
         def e = thrown(CoercingSerializeException)
         e.message == message
+        e.cause == null
 
         where:
         value                         | message
-        LocalDate.parse("2020-01-12") | "Expected a DateTime but was LocalDate 2020-01-12"
-        "Today"                       | "Expected an ISO-8601 DateTime but was Today"
-        "x" * 70                      | "Expected an ISO-8601 DateTime but was " + "x" * 64 + "..."
+        LocalDate.parse("2020-01-12") | "Expected an ISO-8601 DateTime but was LocalDate"
+        "Today"                       | "Expected an ISO-8601 DateTime but was a String that is not one"
+        "x" * 70                      | "Expected an ISO-8601 DateTime but was a String that is not one"
+    }
+
+    void "the error of a DateTime of the option that cannot write the server's #kind has its type, not its value"() {
+        given:
+        Path api = compileWithOptions("test.Api", '''
+            package test;
+
+            import java.util.Objects;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public Object at(String kind) {
+                    return switch (kind) {
+                        case "text" -> "s3cret";
+                        case "long text" -> "s3cret".repeat(1000);
+                        case "entity" -> new Account("s3cret");
+                        case "entity whose toString fails" -> new Account(null);
+                        case "value of another Java type" -> java.net.URI.create("s3cret");
+                        default -> new Object() {
+                            @Override
+                            public String toString() { return "s3cret"; }
+                        };
+                    };
+                }
+
+                record Account(String password) {
+                    @Override
+                    public String toString() { return "Account " + Objects.requireNonNull(password, "s3cret"); }
+                }
+            }
+            ''', [OPTION, "-Amicronaut.graphql.schema.scalars=java.lang.Object=DateTime"])
+        ApplicationContext context = start([:], api)
+
+        when:
+        ExecutionResult result = context.getBean(GraphQL).execute("{ at(kind: \"$kind\") }")
+
+        then:
+        result.data == [at: null]
+        result.errors*.message == ["Can't serialize value (/at) : Expected an ISO-8601 DateTime but was $actual" as String]
+        !context.getBean(GraphQLJsonSerializer).serialize(result.toSpecification()).contains("s3cret")
+
+        cleanup:
+        context.close()
+
+        where:
+        kind                          | actual
+        "text"                        | "a String that is not one"
+        "long text"                   | "a String that is not one"
+        "entity"                      | "Account"
+        "entity whose toString fails" | "Account"
+        "value of another Java type"  | "URI"
+        "anonymous class"             | "test.Api\$1"
     }
 
     void "a variable of the DateTime scalar of the option is a date and time, or its text"() {
