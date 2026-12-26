@@ -276,10 +276,13 @@ final class ResolverContracts {
     }
 
     /**
-     * @return whether the method, or one of its parameters, has an annotation that {@link #names} gives
+     * @return whether the method, or one of its parameters, has an annotation that {@link #names}
+     * gives; in Python, a parameter without annotations is that of the overridden method
      */
     private static boolean isAnnotated(MethodElement method) {
-        return elements(method).anyMatch(element -> !names(element.getDeclaredMetadata()).isEmpty());
+        List<ParameterElement> inherited = method.getOverriddenMethods().stream().flatMap(overridden -> Arrays.stream(overridden.getParameters())).toList();
+        return elements(method).anyMatch(element -> !names(element.getDeclaredMetadata()).isEmpty()
+                && inherited.stream().noneMatch(parameter -> parameter.getNativeType() == element.getNativeType()));
     }
 
     private static void copy(Element from, Element to) {

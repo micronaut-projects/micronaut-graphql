@@ -312,7 +312,7 @@ The build copies the annotations onto the method of the class, as if they were w
 * kapt hides a method with a value class in its signature, also one for a type variable of the interface. Use KSP for it, and name the field, as in `@Query("price")`. There is no message if the interface itself has the value class.
 * With KSP, override the methods that the class implements by delegation (`by`).
 * In Groovy, a property does not take the annotations: write the getter of the interface instead. The build fails otherwise.
-* Python has no interfaces: put the annotations on the methods of the class.
+* In Python, an abstract base class (`ABC`) is an interface if all of its methods are abstract. A Python class can also implement a Java interface.
 
 The build fails if two interfaces declare the same resolver method, unless one of them extends the other. It also fails if the arguments are swapped, as when `transfer(@Argument("from") String from, @Argument("to") String to)` of the interface became `transfer(@Argument("to") String to, @Argument("from") String from)` and the class was not changed: the annotations are copied by position, so each parameter would get the value of the other. This needs the names in `@Argument` or `@GraphQLName`. Without them the parameters of the class name the arguments, and a swap is not reported. Nor is it for an interface of a library that was compiled without the names of its parameters.
 
