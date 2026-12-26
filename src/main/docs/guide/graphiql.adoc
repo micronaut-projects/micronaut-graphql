@@ -1,0 +1,31 @@
+The `micronaut-graphql` module includes Graph__i__QL, an interactive in-browser IDE for exploring and querying your GraphQL schema.
+
+image::graphiql.png[GraphiQL]
+
+Graph__i__QL is disabled by default. Enable it in `application.yml`:
+
+[configuration]
+----
+graphql:
+  graphiql:
+    enabled: true
+----
+
+IMPORTANT: Graph__i__QL is a development tool. In production, leave it off, or restrict who may open its path, `/graphiql` by default, with Micronaut Security. See <<security-checklist, Production checklist>>.
+
+NOTE: The page loads Graph__i__QL and React from `unpkg.com`, so the browser needs to reach it. To serve the page without that, as on a network without internet access, host the scripts yourself, with the stylesheets the default template also loads, `graphiql.min.css` and the explorer plugin's `dist/style.css`, and point a custom template at them (see <<graphiql-configuration, Configuration>>). A module that bundles the scripts for development is planned for a later release.
+
+NOTE: Graph__i__QL loads schema documentation via GraphQL introspection (`+__schema+` and `+__type+`). If you restrict or disable introspection under `graphql.execution.introspection`, Graph__i__QL will only be able to browse the schema for authorized requests.
+
+[[graphiql-configuration]]
+== Configuration
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLConfiguration$GraphiQLConfiguration.adoc[]
+
+Out of the box, Graph__i__QL automatically integrates with `graphql.path` and lets you configure the Graph__i__QL version, route path, and page title.
+
+Graph__i__QL runs queries and mutations over HTTP, and subscriptions over <<graphql-ws, graphql-ws>>: set `graphql.graphql-ws.enabled` to `true` to run subscriptions from the page, which connects to `graphql.graphql-ws.path`. While graphql-ws is off, Graph__i__QL reports an error for a subscription.
+
+If you need deeper customization, provide your own https://github.com/{githubSlug}/blob/6.0.x/graphql/src/main/resources/graphiql/index.html[HTML template] either at `src/main/resources/graphiql/index.html` on the classpath or by pointing `graphql.graphiql.template-path` to another location. You can pass dynamic placeholder substitutions into your template via `graphql.graphiql.template-parameters`. Every `${...}` placeholder in the template must be resolved, or the page fails to render with an error that names the placeholder. The values of `graphql.graphiql.template-parameters` are inserted as they are, so escape them for the place in the template that uses them. Of the values that the module provides, `${pageTitle}` is escaped for HTML, and `${graphqlPath}`, `${graphqlWsPath}` and `${graphiqlPath}` for a JavaScript string.
+
+The versions go into the URLs the page loads Graph__i__QL from, so `graphql.graphiql.version` and `graphql.graphiql.explorer-plugin-version` may contain only letters, digits, `.`, `+`, `-` and `_`, starting with a letter or digit: an exact version, such as `3.0.6`, a tag, such as `latest`, or a partial version, such as `3` or `3.x`, which npm resolves to the latest matching release. A range that uses other characters, such as `^3.0.0`, is rejected.

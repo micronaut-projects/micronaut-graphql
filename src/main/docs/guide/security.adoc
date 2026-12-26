@@ -1,0 +1,157 @@
+Because a GraphQL API serves all queries and mutations through a single endpoint, route-level rules control endpoint access while annotations on resolver methods, or on the properties fields are read from, guard individual fields, and introspection settings protect your schema metadata.
+
+== Securing resolver methods
+
+Annotate a `@GraphQLApi` class or individual resolver method with Micronaut Security's `@Secured`, Jakarta Security's `@RolesAllowed` / `@PermitAll` / `@DenyAll`, or a meta-annotation containing them. Method-level annotations override class-level rules.
+
+snippet::io.micronaut.graphql.docs.AccountApi[project-base="docs-examples/security", tags="clazz"]
+<1> Require authentication for every field on this bean unless overridden.
+<2> Allow anonymous access to `hello`.
+<3> Restrict `accounts` to users holding the `ADMIN` role.
+
+Checks run every time a secured field resolves. Unauthorized calls evaluate the field to `null` and emit a GraphQL error (`UNAUTHORIZED` if unauthenticated, `FORBIDDEN` if authenticated without the required role) alongside the rest of the selection. Mark restricted fields nullable if unauthorized errors should not bubble `null` up to parent objects.
+
+Supported `@Secured` values include `isAnonymous()`, `isAuthenticated()`, `denyAll()`, and role names (`denyAll()` takes precedence regardless of other rules). SpEL/expression strings such as `@Secured("#{ ... }")` and mixing `@RolesAllowed` with `@Secured` on the same element fail the build in the annotation processor (and fail at runtime if compiled without it).
+
+`@Secured` is inherited: by a resolver method from a method it overrides or implements (in Groovy only with `@Override`), and by a bean from its superclasses and interfaces. The Jakarta annotations are not, so repeat them on the resolver method or its bean, unless `micronaut-security-processor` compiles both and maps them to `@Secured`. The build fails when a restricting annotation that is not inherited is on a method that a resolver method overrides, and the resolver method has no access annotation, or on a superclass or interface of the bean, and neither the bean nor the method has one. For a bean compiled without the annotation processor, and for a Kotlin method that kapt does not show to override another, such as `count(of: Int)` for `count(of: T)`, startup fails instead.
+
+To allow unauthenticated HTTP traffic to reach `/graphql` so per-field resolver rules govern access:
+
+[configuration]
+----
+micronaut:
+  security:
+    intercept-url-map:
+      - pattern: /graphql
+        access:
+          - isAnonymous()
+----
+
+The rule applies to `/graphql` only. If you turn on `/graphql-ws`, `/graphiql` or `/graphql/schema`, give each a rule of its own.
+
+User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean. When Micronaut Security is on the classpath, it reads the roles of the request's `Authentication`. For <<graphql-ws, graphql-ws>>, that is the `Authentication` that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else the one of the request that opened the connection. Provide a custom `GraphQLRolesResolver` bean to find the roles elsewhere. It is given the `GraphQLContext` of the operation, which for `graphql-ws` holds the payload of the `connection_init` message, and what the connection interceptors put into the context of the connection:
+
+snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-examples/security", tags="clazz"]
+<1> Return `null` when the request is unauthenticated.
+
+The roles resolver is called in the Micronaut propagated context of the request, so `ServerRequestContext.currentRequest()` returns it. For graphql-ws, that is the request that opened the connection.
+
+WARNING: The roles resolver is called on the thread that needs the roles, which may be an event loop thread, whatever thread the resolver methods run on. It must not block: look the roles up in memory, for example in a cache that is refreshed in the background, rather than with a call to a database or another service.
+
+The resolver sees the request's context entries, such as the `graphql-ws` session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. Roles are resolved once for the fields of a query or mutation. For a subscription, they are resolved when it starts and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the `@Subscription` method's rule no longer allows the user, the event is replaced by an error classified `UNAUTHORIZED` or `FORBIDDEN` and the subscription ends: graphql-ws sends that result and then `complete`, and a server-sent events subscription sends it and closes the stream.
+
+Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, or the one a connection interceptor put into the context of the `graphql-ws` connection. That authentication is fixed for as long as the request or connection lasts, so a role revoked meanwhile, for example by a token's issuer, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the connection's token.
+
+If a resolver declares restricted rules (`@Secured`/`@RolesAllowed`) with no `GraphQLRolesResolver` bean present, startup fails.
+
+IMPORTANT: Over `graphql-ws`, authentication runs on connection establishment/upgrade. Long-lived subscriptions do not automatically revalidate expired JWTs; enforce token expiration in a `GraphQLInterceptor`, resolver, or connection lifecycle hook if required.
+
+[[security-user]]
+== The user of a request
+
+A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request. For `graphql-ws`, it is the one that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else that of the request that opened the connection. It is not a field argument:
+
+snippet::io.micronaut.graphql.docs.UserApi[project-base="docs-examples/security", tags="user"]
+<1> The field needs an authenticated request: without one, it is `null`, with an error classified `UNAUTHORIZED`.
+<2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
+
+A custom `GraphQLRolesResolver` finds roles, not the user, so it does not change this principal. To authenticate the user from the token of a `connection_init` message, put the user into the context of the connection.
+
+[[security-properties]]
+== Securing properties
+
+A field that no resolver method resolves is read from a property of its object. Annotate the property's getter, a record's accessor, or the type itself with the same annotations: an annotation on a property takes precedence over one on its type, and an annotation on a type applies to the properties a resolver method does not resolve.
+
+snippet::io.micronaut.graphql.docs.Account[project-base="docs-examples/security", tags="clazz"]
+<1> Only a user with the `ADMIN` role may read the `balance` of an account. The rest of the account is resolved as usual.
+
+Property rules are checked like those of a resolver method, each time the field resolves: a user who may not read it gets `null` for it and an error. They are read through bean introspection, so the type must be annotated with `@Introspected` or `@Serdeable`. The annotation processor fails the build when an access annotation would have no effect: on a type that is not introspected, or one of its properties, and on a property whose field a `@Field` method resolves, since the method's rules apply to the field instead. An expression in `@Secured`, or `@RolesAllowed` mixed with `@Secured`, fails it too, as on a resolver method. Without a `GraphQLRolesResolver` bean, a property with an access annotation that does not permit everyone is denied to every user. The rules are checked by the default property fetcher, so a `GraphQL` bean with a default data fetcher of its own does not check them. `@Secured` is inherited here too: by a property from a getter that its getter overrides or implements, and by a type from its superclasses and interfaces. An access annotation that the introspection of a type does not carry, such as `@RolesAllowed` on an interface or a superclass, or on a getter that the type overrides, is looked for by reflection, and a property it restricts is denied to every user, rather than read unchecked. The annotation processor marks each introspected type whose introspection carries every access annotation of the type and its properties, whose properties are then read without that reflection, as a native image needs. In a native image, a property of a type compiled without the annotation processor needs that reflection when its introspection carries no access annotation: unless the type is registered for reflection, its annotations cannot be looked for, and such a property is denied to every user, even an authenticated one with every role, and a warning names it. A property whose introspection carries its access annotation is checked by that annotation, without reflection. Compile the type with the annotation processor, or register it for reflection.
+
+An object whose own class has no introspection, such as one of a subclass in a module compiled without the annotation processor, is read through the introspection of the nearest supertype that has the property, and the rule of that supertype applies. An access annotation that the class adds, on itself or on a getter it overrides, is looked for by reflection as above, and a property it restricts is denied to every user. In a native image, introspect such a class or register it for reflection.
+
+If a record declares an accessor itself, annotate the accessor, not the component: the Java compiler gives `@RolesAllowed` and `@Secured` on a component only to an accessor that it generates. The rule of a `@Secured` on the component is not read, so the accessor needs an access annotation even if that rule permits everyone, as `@Secured("isAnonymous()")` does. If another annotation of the component is taken for an access annotation because its simple name is also that of one, write it with its package. With kapt, annotate the getter of a Kotlin property, as `@get:RolesAllowed`. The build fails when a restricting annotation is missing there, which the processor reads from the source: it does not see one on a class that was compiled before, such as one of a library, or that resolver methods return only as `Object` or in a map.
+
+Access annotations protect what resolver methods do and what properties return, not what clients send. No rule is checked when an input object is built, so an access annotation on the class of an input type, or on its properties, setters or constructor parameters, has no effect, and fails the build. Annotate the resolver method that takes the input, or check the value there. It is only a warning when the annotation permits everyone, or when the class is also read as output, or may be: when another module declares it, or a resolver method returns `Object`, a map, a wildcard such as `List<? extends Account>`, or an interface whose implementations are not all known.
+
+== Introspection and schema access
+
+By default, `+__schema+` and `+__type+` queries are permitted (`+__typename+` is always enabled). Disable introspection in production or restrict it to privileged roles:
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  execution:
+    introspection:
+      enabled: true
+      roles:
+        - ADMIN
+----
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$IntrospectionConfiguration.adoc[]
+
+Requests that fail the introspection check receive an `IntrospectionDisabled` error for `+__schema+`/`+__type+` fields (note that Graph__i__QL requires introspection to browse the schema). If `introspection.roles` is set without a `GraphQLRolesResolver` bean, startup fails so schema metadata is never exposed accidentally.
+
+The optional SDL schema printer endpoint (`/graphql/schema`, disabled by default under `graphql.schema.printer.enabled`) enforces the same `graphql.execution.introspection.enabled` and `roles` rules, returning `403 Forbidden` (or `401 Unauthorized` when no user is authenticated).
+
+[[security-checklist]]
+== Production checklist
+
+Review these settings before the application goes to production:
+
+[cols="3,2,4"]
+|===
+|Setting |Default |In production
+
+|`graphql.graphiql.enabled`
+|`false`
+|Leave it off, or restrict the path of <<graphiql, GraphiQL>> with Micronaut Security.
+
+|`graphql.schema.printer.enabled`
+|`false`
+|Leave it off, unless clients read the schema from the application.
+
+|`graphql.execution.introspection.enabled` and `roles`
+|`true`, for everyone
+|Turn introspection off, or set the roles that may use it.
+
+|`graphql.execution.timeout`
+|None
+|Set the longest time an operation may take.
+
+|`graphql.execution.limits.max-depth` and `max-complexity`
+|`15` and `500`
+|Set them to what your clients need. See <<limits, Timeouts and query limits>>.
+
+|`graphql.execution.limits.max-tokens`, `max-document-length` and `max-errors`
+|`15000`, `100000` and `100`
+|Keep them, or lower them.
+
+|`graphql.execution.errors.show-messages-for`
+|Empty
+|List only exceptions whose messages clients may read. See <<errors, Errors>>.
+
+|`graphql.persisted-documents.trusted-only`
+|`false`
+|Set it to `true` if all clients are your own, so that only their <<persisted-documents, documents>> are executed.
+
+|`graphql.http.batching.enabled` and `max-size`
+|`false` and `10`
+|Turn batching on only if clients need it. The limits above apply to each operation of a batch.
+
+|`graphql.http.multipart.enabled` and `require-preflight-header`
+|`false` and `true`
+|Turn uploads on only if clients need them, and keep the <<multipart-preflight, preflight header>> required.
+
+|`graphql.graphql-ws.allowed-origins`
+|Empty: the server's own origin only
+|List the origins of your other sites. Use `*` only if connections are not authenticated with cookies. See <<graphql-ws-origins, Origins and mutations>>.
+
+|`graphql.graphql-ws.mutations-enabled`
+|`true`
+|Set it to `false` if clients use graphql-ws for subscriptions only.
+
+|`graphql.graphql-ws.max-operations` and `idle-timeout`
+|`100` and none
+|Set them to what your clients need.
+|===

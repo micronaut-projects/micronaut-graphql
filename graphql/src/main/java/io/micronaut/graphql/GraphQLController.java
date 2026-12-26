@@ -796,7 +796,7 @@ public class GraphQLController {
                 if (e == null) {
                     return result.toSpecification();
                 }
-                Throwable cause = GraphQLErrorMapper.unwrap(e);
+                Throwable cause = StreamErrors.unwrap(e);
                 if (cause instanceof CancellationException cancellation) {
                     throw cancellation;
                 }

@@ -221,7 +221,8 @@ class GraphQLSseSpec extends Specification {
         then:
         events.size() == 2
         events[0].event == "next"
-        events[0].data == [errors: [[message: "Internal server error"]]]
+        events[0].data.keySet() == ["errors"] as Set
+        events[0].data.errors*.message == ["Internal server error"]
         events[1].event == "complete"
     }
 
@@ -234,7 +235,7 @@ class GraphQLSseSpec extends Specification {
 
         then:
         events[0].event == "next"
-        events[0].data == [errors: [[message: "Stream broke (configured)"]]]
+        events[0].data.errors*.message == ["Stream broke (configured)"]
         events[1].event == "complete"
     }
 

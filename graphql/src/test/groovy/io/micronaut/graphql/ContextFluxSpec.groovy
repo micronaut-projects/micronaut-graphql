@@ -114,7 +114,7 @@ class ContextFluxSpec extends Specification {
         Throwable error = stream.materialize().collectList().toFuture().get(3, TimeUnit.SECONDS).last().throwable
 
         then:
-        GraphQLErrorMapper.unwrap(error).is(failure)
+        StreamErrors.unwrap(error).is(failure)
 
         where:
         [[where, make], [moment, source], failure] << [

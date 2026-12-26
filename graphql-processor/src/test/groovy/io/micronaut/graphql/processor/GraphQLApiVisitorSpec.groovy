@@ -15,10 +15,13 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.language.AstPrinter
+import graphql.language.Document
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLModule
+import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import io.micronaut.inject.BeanDefinition
 import spock.lang.TempDir
 
@@ -28,12 +31,20 @@ import javax.annotation.processing.RoundEnvironment
 import javax.annotation.processing.SupportedAnnotationTypes
 import javax.lang.model.SourceVersion
 import javax.lang.model.element.TypeElement
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
 
 class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
+
+    /**
+     * The parser of the last compilation, whose diagnostics hold its warnings.
+     */
+    JavaParser lastParser
+
+    static final String TITLE = 'public String getTitle() { return null; }'
 
     static final String SCHEMA = '''
         type Query {
@@ -143,6 +154,218 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 4
     }
 
+    void "a schema file must give an input field with @Bindable(defaultValue) the same default value: #description"() {
+        given:
+        schema('''
+            type Query { search(search: SearchInput): String }
+            input SearchInput {
+                title: String''' + declared + '''
+                limit: Int = 10
+                genre: Genre = SCIENCE_FICTION
+                since: Date = "2020-01-31"
+            }
+            enum Genre { FICTION SCIENCE_FICTION }
+            scalar Date
+            ''')
+
+        when:
+        Exception failure = null
+        try {
+            buildBeanDefinition('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.core.bind.annotation.Bindable;
+                import io.micronaut.graphql.annotation.*;
+                import java.time.LocalDate;
+
+                enum Genre { FICTION, @GraphQLName("SCIENCE_FICTION") SCIFI }
+
+                @Introspected
+                record Search(@Bindable(defaultValue = "Dune") String title, @Bindable(defaultValue = "10") int limit,
+                              @Bindable(defaultValue = "SCIFI") Genre genre, @Bindable(defaultValue = "2020-01-31") LocalDate since) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    String search(Search search) { return ""; }
+                }
+                ''')
+        } catch (RuntimeException e) {
+            failure = e
+        }
+
+        then:
+        if (message == null) {
+            assert failure == null
+        } else {
+            assert failure != null
+            assert failure.message.contains(message)
+        }
+
+        where:
+        description        | declared      | message
+        "the same default" | ' = "Dune"'   | null
+        "another default"  | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
+        "no default"       | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
+    }
+
+    void "the property each field is read from is indexed for each class of its type, but for a field a resolver resolves"() {
+        given:
+        schema('''
+            type Query { paint: Paint otherPaint: Paint }
+            type Paint { shade: String tone: String name: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("field", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Paint(@GraphQLName("shade") String color, @GraphQLName("tone") String tint, String name) {}
+
+            @Introspected
+            @GraphQLName("Paint")
+            record OtherPaint(String shade, @GraphQLName("tone") String tint, String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Paint paint() { return null; }
+
+                @Query
+                OtherPaint otherPaint() { return null; }
+
+                @Field
+                String name(@Source Paint paint) { return ""; }
+            }
+            ''')
+
+        then:
+        index == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
+    }
+
+    void "an input field bound only to a property that a constructor parameter of the same Java name sets fails the build"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation { mix(paint: PaintInput!, mixed: MixedInput!): String }
+            input PaintInput { shade: String finish: String }
+            input MixedInput { shade: String gloss: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("input", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName("PaintInput")
+            record Paint(@GraphQLName("shade") String color, String finish) {}
+
+            @Introspected
+            @GraphQLName("MixedInput")
+            class Mixed {
+                private String color;
+                Mixed(@GraphQLName("shade") String color) { this.color = color; }
+                public String getColor() { return color; }
+                @GraphQLName("gloss")
+                public void setColor(String color) { this.color = color; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String mix(Paint paint, Mixed mixed) { return ""; }
+            }
+            ''')
+
+        then: "not the property that the runtime never sets, as a constructor parameter has its name"
+        def e = thrown(RuntimeException)
+        e.message.contains("The input type MixedInput has the field gloss, but test.Mixed has no constructor parameter or writable"
+                + " property named gloss")
+    }
+
+    void "the constructor parameter or property each input field sets is indexed for each class it builds"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation { mix(paint: PaintInput!): String }
+            input PaintInput { shade: String finish: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("input", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName("PaintInput")
+            record Paint(@GraphQLName("shade") String color, String finish) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String mix(Paint paint) { return ""; }
+            }
+            ''')
+
+        then:
+        index == ["PaintInput|test.Paint#shade=color", "PaintInput|test.Paint#finish=finish"]
+    }
+
+    void "one Java input class mapped to two GraphQL input types indexes each input type separately"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation {
+                first(filter: FirstInput!): String
+                second(filter: SecondInput!): String
+            }
+            input FirstInput { shade: String }
+            input SecondInput { shade: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("input", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Filter(@GraphQLName("shade") String color) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String first(Filter filter) { return ""; }
+
+                @Mutation
+                String second(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        index == ["FirstInput|test.Filter#shade=color", "SecondInput|test.Filter#shade=color"]
+    }
+
     void "#description fails the build"() {
         given:
         schema(sdl)
@@ -164,6 +387,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a nullable value of a positional batch" | SCHEMA                                            | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', '@Batched java.util.List<@Nullable String> author(@Source java.util.List<Book> books) { return null; }') | "The field Book.author is non-null in the schema, but java.lang.String is declared nullable"
         "a list mismatch"                  | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "Book books")    | "The field Query.books is a list in the schema, but test.Book is not a collection"
         "a primitive nullable argument"    | SCHEMA                                                  | RESOLVERS.replace("@Nullable Integer first", "int first")        | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
+        "a primitive argument, null default" | SCHEMA.replace("books(first: Int)", "books(first: Int = null)") | RESOLVERS.replace("@Nullable Integer first", "int first") | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
         "a field with no resolver"         | SCHEMA.replace("author: String!", "author: String!\n isbn: String!") | RESOLVERS                                       | "No resolver method or property resolves the field Book.isbn: test.Book has no property isbn"
         "a root field with no resolver"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!") | RESOLVERS                                 | "No resolver method resolves the field Query.count. Add a @Query method named count"
         "a scalar mismatch"                | SCHEMA.replace("title: String!\n            genre", "title: Int!\n            genre") | RESOLVERS                          | "The field Book.title has the type Int in the schema, which java.lang.String does not map to"
@@ -182,6 +406,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an input field of an ignored property" | SCHEMA                                             | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(NoteInput input)") | "The input type BookInput has the field genre, but test.NoteInput has no constructor parameter or writable property named genre"
         "a @Secured expression"            | SCHEMA                                                  | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"#{ 1 == 1 }\")\n        @Nullable Book book") | "The @Secured rule of a resolver method is an expression, which resolver methods do not support"
         "@RolesAllowed with a @Secured rule" | SCHEMA                                                | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @jakarta.annotation.security.RolesAllowed(\"USER\")\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
+        "a default value with a schema file" | SCHEMA                                                | RESOLVERS.replace("@Nullable Book book(String id)", "@Nullable Book book(@io.micronaut.graphql.annotation.Argument(defaultValue = \"1\") String id)") | "A default value of @Argument applies to a generated schema"
         "@RolesAllowed with a narrower @Secured" | SCHEMA                                            | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @jakarta.annotation.security.RolesAllowed({\"USER\", \"ADMIN\"})\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
         "a narrower @Secured, after"       | SCHEMA                                                  | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @jakarta.annotation.security.RolesAllowed({\"USER\", \"ADMIN\"})\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
@@ -283,6 +508,741 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
     }
 
+    void "a field that a renamed constructor parameter names needs the introspection that reads it by that name: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            class Book {
+                private final String title;
+
+                Book(@io.micronaut.graphql.annotation.GraphQLName("label") String title) {
+                    this.title = title;
+                }
+
+                public String getTitle() {
+                    return title;
+                }
+                ${members}
+            }
+            ${others}
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        description                                  | annotation                                                       | members                                            | others                                                                        | message
+        "introspected"                               | "@io.micronaut.core.annotation.Introspected"                     | ""                                                 | ""                                                                            | null
+        "not introspected, which another class may introspect" | ""                                                   | ""                                                 | ""                                                                            | null
+        "introspected by another class"              | ""                                                               | ""                                                 | "@io.micronaut.core.annotation.Introspected(classes = Book.class) class BookIntrospection { }" | null
+        "not introspected, with a property of the field's name" | ""                                                  | "public String getLabel() { return title; }"       | ""                                                                            | null
+        "introspected without it, with a property of the field's name" | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | "public String getLabel() { return title; }" | ""                                                                    | null
+        "introspected without it"                    | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | ""                                                 | ""                                                                            | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book does not include the property"
+        "introspected without it, with a property of the field's name that it renames" | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | '@io.micronaut.graphql.annotation.GraphQLName("caption") public String getLabel() { return title; }' | "" | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book names the property label of that name in Java caption, so the field is always null"
+        "introspected without annotation metadata, which keeps a constructor's" | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | "" | ""                                                              | null
+    }
+
+    void "a field of a type that another class may introspect is checked against the getter of its name, or the one renamed for it: label: #fieldType"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: ${fieldType} }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', '''
+            package test;
+
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public java.util.List<String> getTitles() {
+                    return null;
+                }
+
+                public String getLabel() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        fieldType  | message
+        "String"   | null
+        "[String]" | null
+        "Int"      | "The field Book.label"
+    }
+
+    void "a field that a renamed property may be read for compiles with a warning when only another class could introspect its type: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public String getTitle() {
+                    return null;
+                }
+                ${members}
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        warning == null ? warnings().every { !it.contains("Book.label") } : warnings().any { it.contains(warning) }
+
+        where:
+        description                                          | annotation                                   | members                                          | warning
+        "introspected"                                       | "@io.micronaut.core.annotation.Introspected" | ""                                               | null
+        "not introspected"                                   | ""                                           | ""                                               | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and test.Book is not annotated with @Introspected or @Serdeable: unless another class introspects it, with @Introspected(classes = ...), the field is always null"
+        "not introspected, with a getter of the field's name" | ""                                          | "public String getLabel() { return null; }"      | null
+        "not introspected, with a getter of the field's name that does not fit" | ""                        | "public java.util.List<String> getLabel() { return null; }" | "The field Book.label is read as the property title of test.Book, which @GraphQLName names label, only if another class introspects test.Book with @Introspected(classes = ...): otherwise the property label is read, which does not fit the field"
+    }
+
+    void "a name that the #member of an introspection list twice is read once"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            @io.micronaut.core.annotation.Introspected(${member} = {"${property}", "${property}"})
+            class Book {
+                public String getLabel() {
+                    return null;
+                }
+
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        member     | property
+        "includes" | "label"
+        "excludes" | "title"
+    }
+
+    void "a property's empty @GraphQLName keeps its name in Java, whatever its constructor parameter names it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            @io.micronaut.core.annotation.Introspected(excludes = "title")
+            class Book {
+                private final String title;
+                private final String label;
+
+                Book(@GraphQLName("label") String title, @GraphQLName("caption") String label) {
+                    this.title = title;
+                    this.label = label;
+                }
+
+                public String getTitle() {
+                    return title;
+                }
+
+                @GraphQLName("")
+                public String getLabel() {
+                    return label;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "the enum of the getter renamed for a field is bound when the getter of the field's name fits it too"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { status: Status }\nenum Status { UNPUBLISHED PUBLISHED }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum State {
+                @GraphQLName("UNPUBLISHED") DRAFT,
+                PUBLISHED
+            }
+
+            class Book {
+                @GraphQLName("status")
+                public State getState() {
+                    return null;
+                }
+
+                public Object getStatus() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().contains("Status.UNPUBLISHED=DRAFT")
+    }
+
+    void "the enums of both getters a field may be read from must bind its values to the same constants"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { status: Status }\nenum Status { READY PENDING }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum Phase {
+                READY,
+                PENDING
+            }
+
+            enum Stage {
+                @GraphQLName("READY") PENDING,
+                @GraphQLName("PENDING") READY
+            }
+
+            class Book {
+                @GraphQLName("status")
+                public Stage getStage() {
+                    return null;
+                }
+
+                public Phase getStatus() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value READY of the enum Status is bound to Phase.READY and to Stage.PENDING")
+    }
+
+    void "the enum of a getter that does not fit a field leaves no binding behind for the getter renamed for it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { phase: Phase }\nenum Phase { READY DONE }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum OldPhase {
+                @GraphQLName("READY") OLD
+            }
+
+            enum NewPhase {
+                READY,
+                DONE
+            }
+
+            class Book {
+                @GraphQLName("phase")
+                public NewPhase getCurrent() {
+                    return null;
+                }
+
+                public OldPhase getPhase() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().contains("Phase.READY=READY")
+        !module(files).enumValues().contains("Phase.READY=OLD")
+    }
+
+    void "the enum of the getter of a field's name stays bound when the getter renamed for the field does not fit it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { genre: Genre }\nenum Genre { FICTION HISTORY }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum Kind {
+                @GraphQLName("FICTION") NOVEL,
+                HISTORY
+            }
+
+            class Book {
+                public Kind getGenre() {
+                    return null;
+                }
+
+                @GraphQLName("genre")
+                public java.util.List<String> getGenres() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().toList() == ["Genre.FICTION=NOVEL", "Genre.HISTORY=HISTORY"]
+    }
+
+    void "the class of a getter that does not fit a field is not bound to the field's type: #description"() {
+        given:
+        schema("""
+            type Query { book: Book ${field} }
+            type Book { part: Chapter }
+            type Chapter { pages: Int title: String }
+            type Section { pages: Int }
+            """)
+
+        when:
+        GeneratedGraphQLModule module = GeneratedModules.load(newJavaParser().generate('test.Api', """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Part {
+                public Integer getPages() {
+                    return null;
+                }
+            }
+
+            class Opening {
+                public Integer getPages() {
+                    return null;
+                }
+
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            class Book {
+                public Part getPart() {
+                    return null;
+                }
+
+                @GraphQLName("part")
+                public Opening getOpening() {
+                    return null;
+                }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ${method}
+            }
+            """))
+
+        then:
+        module.typeNames().toList() == typeNames
+        module.fieldProperties().findAll { it.startsWith("test.Part#") } == fieldProperties
+
+        where:
+        description               | field              | method                                    | typeNames                                                             | fieldProperties
+        "bound to no other type"  | ""                 | ""                                        | ["test.Book=Book", "test.Opening=Chapter"]                            | []
+        "bound to another type"   | "section: Section" | "@Query Part section() { return null; }"  | ["test.Book=Book", "test.Opening=Chapter", "test.Part=Section"]       | ["test.Part#pages=pages"]
+    }
+
+    void "only the checks that are kept give warnings, each once and in order: #description"() {
+        given:
+        schema("type Query { book: Book } type Book { item: Item } type Item { size: Int title: String }")
+
+        when:
+        newJavaParser().generate('test.Api', renamedItem(partMembers, TITLE, ""))
+
+        then:
+        diagnostics(Diagnostic.Kind.WARNING, Diagnostic.Kind.MANDATORY_WARNING) == expected
+
+        where:
+        description                 | partMembers | expected
+        "only the renamed one fits" | ""          | ["The field Item.size reads the property amount of test.Whole", "The field Book.item is read as the property whole of test.Book"]
+        "both fit"                  | TITLE       | ["The field Item.size reads the property count of test.Part", "The field Item.size reads the property amount of test.Whole"]
+    }
+
+    void "the errors and warnings of a check are given where it is kept: #description"() {
+        given:
+        schema("type Query { book: Book part: Item } type Book { item: Item } type Item { size: Int title: String }")
+
+        when:
+        newJavaParser().generate('test.Api', renamedItem("", wholeMembers, "@Query ${type} part() { return null; }"))
+
+        then:
+        thrown(RuntimeException)
+        diagnostics(Diagnostic.Kind.ERROR).any { it.contains("No resolver method or property resolves the field Item.title: test.Part has no property title") }
+        !diagnostics(Diagnostic.Kind.ERROR).any { it.contains("test.Whole") }
+        diagnostics(Diagnostic.Kind.WARNING, Diagnostic.Kind.MANDATORY_WARNING) == expected
+
+        where:
+        description                                   | wholeMembers | type                            | expected
+        "neither fits"                                | ""           | "java.util.Map<String, Object>" | ["The field Item.size reads the property count of test.Part"]
+        "the one that does not fit is used elsewhere" | TITLE        | "Part"                          | ["The field Item.size reads the property amount of test.Whole", "The field Book.item is read as the property whole of test.Book", "The field Item.size reads the property count of test.Part"]
+    }
+
+    void "a field is read from the getter renamed for it when the getter of its name does not fit it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        List<String> index = moduleIndex("field", '''
+            package test;
+
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public String getTitle() {
+                    return null;
+                }
+
+                public java.util.List<String> getLabel() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then: "as the index decides which of them an introspection that another class declares is read by"
+        index == ["test.Book#label=title"]
+    }
+
+    void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        description                                | annotation                                                              | message
+        "introspected"                             | "@io.micronaut.core.annotation.Introspected"                            | null
+        "introspected without annotation metadata" | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book is generated without annotation metadata"
+    }
+
+    void "a field that a renamed record component names needs an introspection that carries the name: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            record Book(${component} String title) {
+                ${accessor}
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        description                                     | annotation                                                               | component                                                 | accessor                                                                                       | message
+        "a renamed accessor, introspected"              | "@io.micronaut.core.annotation.Introspected"                             | ""                                                        | '@io.micronaut.graphql.annotation.GraphQLName("label") public String title() { return title; }' | null
+        "a renamed component, without metadata"         | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | '@io.micronaut.graphql.annotation.GraphQLName("label")' | ""                                                                                             | null
+        "a renamed accessor, without metadata"          | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | ""                                                        | '@io.micronaut.graphql.annotation.GraphQLName("label") public String title() { return title; }' | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book is generated without annotation metadata"
+    }
+
+    void "the class generated for the module builds the definitions of its SDL files and lists its resolver methods"() {
+        given:
+        String sdl = SCHEMA.replace("author: String!", "author: String!\n            excerpt: String")
+        schema(sdl)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+                @io.micronaut.graphql.annotation.Field
+                @io.micronaut.graphql.annotation.Batched
+                java.util.Map<Book, String> excerpt(@io.micronaut.graphql.annotation.Source java.util.List<Book> books) { return java.util.Map.of(); }
+            }
+            ''')
+        GeneratedGraphQLModule module = GeneratedModules.load(files)
+
+        then: "the definitions are those of the SDL file"
+        module.files() == ["graphql/schema.graphqls"] as String[]
+        module.hashes() == [ModuleWriter.sha256(sdl)] as String[]
+        AstPrinter.printAst(new Document(module.definitions()[0].toList())) == AstPrinter.printAst(new Document(GeneratedModuleWriter.parse(sdl)))
+        module.apis() == ["test.Api"] as String[]
+
+        and: "the resolver methods are listed with the fields they resolve"
+        module.resolvers().collect { [it.beanType(), it.method(), it.parameterTypes().toList(), it.operation(), it.typeName(), it.field(), it.batched()] } == [
+                ["test.Api", "books", ["java.lang.Integer"], "query", null, "books", false],
+                ["test.Api", "book", ["java.lang.String"], "query", null, "book", false],
+                ["test.Api", "addBook", ["test.BookInput"], "mutation", null, "addBook", false],
+                ["test.Api", "author", ["test.Book"], null, "Book", "author", false],
+                ["test.Api", "excerpt", ["java.util.List"], null, "Book", "excerpt", true]]
+    }
+
+    void "a field of a record of whose components only some are bean properties is read from the one that fits it: #description"() {
+        given: "a record whose accessors are properties only if they are annotated"
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        List<String> index = moduleIndex("field", """
+            package test;
+
+            import io.micronaut.context.annotation.BeanProperties;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            @BeanProperties(accessKind = BeanProperties.AccessKind.FIELD)
+            record Book(String title, ${type} label) {
+                @GraphQLName("label")
+                ${titleAnnotation}
+                public String title() {
+                    return title;
+                }
+
+                ${labelAnnotation}
+                public ${type} label() {
+                    return label;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        index == ["test.Book#label=" + read]
+        warnings().any { it.contains("The field Book.label is read as the ") } == (read == "title")
+
+        where:
+        description                                                | type                     | titleAnnotation           | labelAnnotation                                   | read
+        "a property of the field's name"                           | "String"                 | ""                        | '@GraphQLName("caption") @Introspected.Property'  | "label"
+        "a property of the field's name that does not fit"         | "java.util.List<String>" | ""                        | '@GraphQLName("caption") @Introspected.Property'  | "title"
+        "a component of the field's name"                          | "String"                 | "@Introspected.Property"  | ""                                                | "label"
+        "a component of the field's name that does not fit"        | "java.util.List<String>" | "@Introspected.Property"  | ""                                                | "title"
+    }
+
+    void "the class generated for the module lists the object type of each class the schema's object types are bound to"() {
+        given:
+        schema('''
+            type Query {
+                books: [Book!]!
+                search(text: String!): [SearchResult]
+                node(id: ID!): Node
+                shelf: Shelf
+                page: BookPage
+                writers: [Writer]
+            }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! author: Author }
+            type Magazine implements Node { id: ID! issue: String! }
+            union SearchResult = Book | Magazine
+            type Author { name: String! }
+            type Writer { name: String! }
+            type Shelf { label: String! }
+            type BookPage { items: [Book!]! }
+            ''')
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import org.jspecify.annotations.Nullable;
+
+            sealed interface Result permits Book, Mag {}
+
+            @Introspected
+            record Book(String id, String title, @Nullable Penman author) implements Result {}
+
+            @Introspected
+            @GraphQLName("Magazine")
+            record Mag(String id, String issue) implements Result {}
+
+            @Introspected
+            record Penman(String name) {}
+
+            @Introspected
+            record Author(String name) {}
+
+            final class Shelves {
+                @Introspected
+                record Shelf(String label) {}
+            }
+
+            @Introspected
+            record Page<T>(List<T> items) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Book> books() { return List.of(); }
+
+                @Query
+                List<Result> search(String text) { return List.of(); }
+
+                @Query
+                @Nullable Result node(String id) { return null; }
+
+                @Query
+                Shelves.@Nullable Shelf shelf() { return null; }
+
+                @Query
+                @Nullable Page<Book> page() { return null; }
+
+                @Query
+                List<Author> writers() { return List.of(); }
+            }
+            ''')
+        GeneratedGraphQLModule module = GeneratedModules.load(files)
+
+        then: "the classes bound to object types and the permitted subtypes of the sealed type of the interface and the union"
+        module.typeNames().toList() == ["test.Book=Book", "test.Mag=Magazine", "test.Penman=Author", "test.Shelves\$Shelf=Shelf"]
+
+        and: "not a class that its name resolves to another type than the one it is bound to, nor a generic class"
+        module.typeNames().every { !it.startsWith("test.Author=") && !it.startsWith("test.Page=") }
+    }
+
     void "the optional elements of an output list are checked by the type they wrap, and are nullable"() {
         given:
         schema("type Query { names: [String] counts: [$counts] }")
@@ -316,8 +1276,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         String message = null
         try {
             build("""
-                @Query @Nullable String value(io.micronaut.graphql.binding.InputValue<$wrapped> value) { return null; }
-                @Query @Nullable String values(java.util.List<io.micronaut.graphql.binding.InputValue<$wrapped>> values) { return null; }
+                @Query @Nullable String value(io.micronaut.graphql.InputValue<$wrapped> value) { return null; }
+                @Query @Nullable String values(java.util.List<io.micronaut.graphql.InputValue<$wrapped>> values) { return null; }
                 """)
         } catch (RuntimeException e) {
             message = e.message
@@ -430,7 +1390,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         and: "it refers to the library's module, so that Gradle compiles it again when the library's changes"
         module.annotationType() != null
-        moduleClass.declaredFields*.type*.name.contains(Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+        moduleClass.declaredFields*.type*.name.contains(Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().find { it.fileName.toString().startsWith(GraphQLModule.CLASS_PREFIX) }
                 .fileName.toString().replace(".class", "").with { "io.micronaut.graphql.generated." + it })
     }
 
@@ -473,7 +1433,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module(files).bindings() == ["@query.count"] as String[]
 
         when: "the library's class is read"
-        Path classFile = Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+        Path classFile = Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().find { it.fileName.toString().startsWith(GraphQLModule.CLASS_PREFIX) }
         GraphQLModule library = (GraphQLModule) new URLClassLoader([classpath[0].toUri().toURL()] as URL[], GraphQLApiVisitorSpec.classLoader)
                 .loadClass("io.micronaut.graphql.generated." + (classFile.fileName.toString() - ".class"))
                 .getAnnotation(GraphQLModule)
@@ -520,7 +1480,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an unknown mode"                      | ["micronaut.graphql.schema.mode": "sdl"]                                  | "The annotation processor option micronaut.graphql.schema.mode is sdl, which is none of schema-first and code-first"
     }
 
-    void "the index of the module records its mode and the SDL files it was compiled with"() {
+    void "the generated class of the module lists the SDL files it was compiled with, and no index or copy is written"() {
         given:
         schema(SCHEMA)
 
@@ -531,18 +1491,19 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''' + annotated(RESOLVERS) + '''
             }
             ''')
-        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
-        List<String> lines = index.getCharContent(true).toString().readLines()
+        GeneratedGraphQLModule generated = GeneratedModules.load(files)
 
         then:
-        lines.contains("mode schema-first")
-        lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+        generated.files() == ["graphql/schema.graphqls"] as String[]
+        generated.hashes() == [ModuleWriter.sha256(SCHEMA)] as String[]
+        module(files).files() == ["graphql/schema.graphqls"] as String[]
+        files.every { !it.toUri().toString().contains("/META-INF/micronaut/graphql/modules/") }
 
         and: "the schema directory, in which the runtime looks for files added since"
-        lines.contains("root graphql")
+        generated.root() == "graphql"
     }
 
-    void "the index of a module whose schema directory is the root of the classpath records it as /"() {
+    void "the generated class of a module whose schema directory is the root of the classpath gives it as the empty path"() {
         given: "the SDL files in src/main/resources"
         Path resources = Files.createDirectories(schemaDir.resolve("src/main/resources"))
         Files.writeString(resources.resolve("schema.graphqls"), SCHEMA)
@@ -555,12 +1516,11 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''' + annotated(RESOLVERS) + '''
             }
             ''')
-        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
-        List<String> lines = index.getCharContent(true).toString().readLines()
+        GeneratedGraphQLModule generated = GeneratedModules.load(files)
 
-        then:
-        lines.contains("file schema.graphqls " + ModuleWriter.sha256(SCHEMA))
-        lines.contains("root /")
+        then: "the runtime looks for files added since in the whole classpath entry"
+        generated.files() == ["schema.graphqls"] as String[]
+        generated.root() == ""
     }
 
     void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
@@ -594,13 +1554,13 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 String hello() { return "hi"; }
             }
             ''')
-        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        def generated = module(files).files()
 
         then:
-        index.getCharContent(true).toString().readLines().contains("mode code-first")
-        def generated = module(files).files()
         generated.length == 1
         generated[0].startsWith("META-INF/micronaut/graphql/generated/")
+        GeneratedModules.load(files).files() == generated
+        files.any { it.toUri().toString().endsWith("/" + generated[0]) }
     }
 
     void "#description is rejected without a schema"() {
@@ -619,6 +1579,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         description                     | resolvers                                                                  | message
         "a field method with no source" | '@Field String author(Book book) { return ""; }'                           | "A @Field method needs a @Source parameter"
         "a source outside @Field"       | '@Query String author(@Source Book book) { return ""; }'                   | "@Source applies only to parameters of @Field methods"
+        "a default of another type"     | '@Query String count(@io.micronaut.graphql.annotation.Argument(defaultValue = "\\"x\\"") int count) { return ""; }' | "Invalid default value"
         "a batched root method"         | '@Query @Batched String author() { return ""; }'                           | "@Batched applies only to @Field methods"
         "a batched method with a value" | '@Field @Batched String author(@Source java.util.List<Book> books) { return ""; }' | "A @Batched method must return a Map from each object to its value"
         "a batched method argument"     | '@Field @Batched java.util.List<String> author(@Source java.util.List<Book> books, String style) { return null; }' | "A @Batched method takes no field arguments"
@@ -865,7 +1826,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "file: Upload!"     | "CompletedFileUpload file"
         "file: Upload"      | "@Nullable CompletedFileUpload file"
         "file: Upload"      | "java.util.Optional<CompletedFileUpload> file"
-        "file: Upload"      | "io.micronaut.graphql.binding.InputValue<CompletedFileUpload> file"
+        "file: Upload"      | "io.micronaut.graphql.InputValue<CompletedFileUpload> file"
         "files: [Upload!]!" | "java.util.List<CompletedFileUpload> files"
         "files: [Upload!]!" | "CompletedFileUpload[] files"
         "album: AlbumInput" | "Album album"
@@ -1344,10 +2305,102 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a property of a plain type"          | ""                                                         | 'public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }'                               | 'The property code of test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
         "a plain type"                        | ""                                                         | '@io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }'                  | 'test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
         "a property a @Field method resolves" | '@Field(type = "Secret") String code(@Source Secret secret) { return ""; }' | '@io.micronaut.core.annotation.Introspected public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which has no effect, as a @Field method resolves the field Secret.code'
+        "a property another one shadows" | '@Field(type = "Secret") String code(@Source Secret secret) { return ""; }' | '@io.micronaut.core.annotation.Introspected public static class Secret { @io.micronaut.graphql.annotation.GraphQLName("code") public String getDisplayCode() { return ""; } @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which has no effect, as a @Field method resolves the field Secret.code'
+        "the second of two named for it" | '@Field(type = "Secret") String code(@Source Secret secret) { return ""; }' | '@io.micronaut.core.annotation.Introspected public static class Secret { @io.micronaut.graphql.annotation.GraphQLName("code") public String getCode() { return ""; } @io.micronaut.graphql.annotation.GraphQLName("code") @jakarta.annotation.security.RolesAllowed("ADMIN") public String getDisplayCode() { return ""; } public String getNote() { return ""; } }' | 'The property displayCode of test.Api$Secret has an access annotation, which has no effect, as a @Field method resolves the field Secret.code'
         "an introspection without metadata"   | ""                                                         | '@io.micronaut.core.annotation.Introspected(annotationMetadata = false) public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret is generated without annotation metadata'
         "a type, without metadata"            | ""                                                         | '@io.micronaut.core.annotation.Introspected(annotationMetadata = false) @io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }' | 'test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret is generated without annotation metadata'
         "an excluded property"                | ""                                                         | '@io.micronaut.core.annotation.Introspected(excludes = "code") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
         "a property not included"             | ""                                                         | '@io.micronaut.core.annotation.Introspected(includes = "note") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
+    }
+
+    void "a property that a constructor parameter names for a field is checked against it, rather than the property of the field's Java name, #order"() {
+        given:
+        schema("type Query { book: Book } type Book { title: String }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                private final String displayTitle;
+                public Book(@io.micronaut.graphql.annotation.GraphQLName("title") String displayTitle) { this.displayTitle = displayTitle; }
+            ''' + getters + '''
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName == ["book"]
+
+        where:
+        order                    | getters
+        "declared first"         | 'public String getDisplayTitle() { return displayTitle; } public Boolean getTitle() { return true; }'
+        "declared after"         | 'public Boolean getTitle() { return true; } public String getDisplayTitle() { return displayTitle; }'
+    }
+
+    void "two properties that @GraphQLName names for the same field fail the compilation, whichever comes first: #order"() {
+        given:
+        schema("type Query { book: Book } type Book { title: String }")
+
+        when:
+        build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+            ''' + getters + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("are both named title with @GraphQLName, so which of them the field Book.title reads would depend on their order: name only one of them for the field")
+
+        where:
+        order            | getters
+        "title first"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; } @io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; }'
+        "title after"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; } @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }'
+    }
+
+    void "two properties that @GraphQLName names for the same field compile when no field reads them by that name: #when"() {
+        given:
+        schema(sdl)
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            ''' + resolver + '''
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                public String getId() { return "1"; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; }
+            }
+            ''')
+
+        then:
+        definition != null
+
+        where:
+        when                                | sdl                                                                                    | resolver
+        "the schema has no such field"      | "type Query { book: Book } type Book { id: String }"                                   | ""
+        "a @Field method resolves the field" | "type Query { book: Book } type Book { id: String title: String }"                    | '@Field(type = "Book") String title(@Source Book book) { return ""; }'
+    }
+
+    void "a property that @GraphQLName names by its own name is the one checked against its field, as the fetcher reads it"() {
+        given:
+        schema("type Query { book: Book } type Book { title: Boolean }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                public String getDisplayTitle() { return ""; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName == ["book"]
     }
 
     void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {
@@ -1448,9 +2501,12 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 day: Date
                 flag: Date
                 total: Long
+                opens: Time
+                closes(after: String): String
             }
             scalar DateTime
             scalar Date
+            scalar Time
             scalar Long
             ''')
 
@@ -1469,6 +2525,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             @Query String day() { return null; }
             @Query @io.micronaut.graphql.annotation.GraphQLScalar("Date") boolean flag() { return true; }
             @Query int total() { return 1; }
+            @Query java.time.OffsetTime opens() { return null; }
+            @Query java.time.OffsetTime closes(java.time.OffsetTime after) { return after; }
         }
 
         @io.micronaut.graphql.annotation.GraphQLScalar("String")
@@ -1505,7 +2563,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
             import io.micronaut.core.annotation.Introspected;
             import io.micronaut.graphql.annotation.*;
-            import io.micronaut.graphql.binding.InputValue;
+            import io.micronaut.graphql.InputValue;
             import org.jspecify.annotations.*;
 
             $annotation
@@ -1531,6 +2589,26 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an input value"                               | "@NullMarked" | "InputValue<String>"         | ""              | ""
         "a non-null type, with a default value"        | "@NullMarked" | "String"                     | ' = "a"'        | ' = "b"'
         "a type whose null a constraint rejects"       | ""            | "@jakarta.validation.constraints.NotNull String" | "" | ""
+    }
+
+    void "a nullable argument or input field with a default value binds to a primitive"() {
+        given:
+        schema('''
+            type Query { find(filter: FilterInput, limit: Int = 10): String }
+            input FilterInput { limit: Int = 10 }
+            ''')
+
+        when:
+        build('''
+            @Query String find(FilterInput filter, int limit) { return null; }
+        }
+
+        @Introspected
+        record FilterInput(int limit) {
+            ''')
+
+        then:
+        noExceptionThrown()
     }
 
     void "a @Valid of an InputValue, which does not validate the input object in it, fails the compilation: #use"() {
@@ -1593,7 +2671,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
             import io.micronaut.core.annotation.Introspected;
             import io.micronaut.graphql.annotation.*;
-            import io.micronaut.graphql.binding.InputValue;
+            import io.micronaut.graphql.InputValue;
             import jakarta.validation.Valid;
 
             @Introspected
@@ -1652,7 +2730,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
             import io.micronaut.core.annotation.Introspected;
             import io.micronaut.graphql.annotation.*;
-            import io.micronaut.graphql.binding.InputValue;
+            import io.micronaut.graphql.InputValue;
             import jakarta.validation.Valid;
             import java.util.List;
 
@@ -1962,6 +3040,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then: "nothing that the bound has is bound"
         module(files).enumValues().length == 0
+        GeneratedGraphQLModule generated = GeneratedModules.load(files)
+        generated.fieldProperties().length == 0
+        generated.inputProperties().length == 0
 
         where:
         description                                    | sdl                                                                         | method
@@ -2279,6 +3360,121 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     private Class<?> lastModuleClass
 
     /**
+     * @return the bound properties of a kind, {@code field} or {@code input}, that the class the
+     * processor generates for the module that the source compiles to lists
+     */
+    private List<String> moduleIndex(String kind, String source) {
+        GeneratedGraphQLModule generated = GeneratedModules.load(newJavaParser().generate('test.Api', source))
+        return (kind == "field" ? generated.fieldProperties() : generated.inputProperties()).toList()
+    }
+
+    void "the generated module classes do not depend on the order in which the compiler visits the API classes"() {
+        given:
+        schema('''
+            type Query { genre: Genre shelf: Shelf }
+            type Mutation { rename(title: String!): String }
+            enum Genre { NOVEL HISTORY }
+            enum Shelf { TOP BOTTOM }
+            ''')
+        String header = '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            enum JavaGenre { @GraphQLName("NOVEL") FICTION, HISTORY }
+
+            enum JavaShelf { @GraphQLName("TOP") UPPER, BOTTOM }
+            '''
+        String genres = '''
+            @GraphQLApi
+            class GenreApi {
+                @Query
+                JavaGenre genre() { return null; }
+
+                @Mutation
+                String rename(String title) { return title; }
+            }
+            '''
+        String shelves = '''
+            @GraphQLApi
+            class ShelfApi {
+                @Query
+                JavaShelf shelf() { return null; }
+            }
+            '''
+
+        when:
+        Map<String, String> first = generatedModuleClasses(newJavaParser().generate('test.GenreApi', header + genres + shelves))
+        Map<String, String> second = generatedModuleClasses(newJavaParser().generate('test.GenreApi', header + shelves + genres))
+
+        then:
+        !first.isEmpty()
+        first == second
+    }
+
+    void "an annotation of a precompiled generic record is not one of its components: #page"() {
+        given:
+        schema('''
+            type Query { page: BookPage }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = build("""
+            @Query
+            io.micronaut.graphql.processor.NamedPages.${page}<Book> page() { return null; }
+            """)
+
+        then:
+        definition != null
+
+        where:
+        page << ["NamedPage", "NamedPageAndComponent", "NullablePage"]
+    }
+
+    void "a nullable annotation of a @GraphQLApi class does not make the results of its methods nullable"() {
+        given:
+        schema('type Query { count: Int! name: String! }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.Nullable;
+
+            @Nullable
+            @GraphQLApi
+            class Api {
+                @Query
+                int count() { return 0; }
+
+                @Query
+                String name() { return ""; }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
+
+    /**
+     * @return the classes generated for the module of a compilation, by name, as hexadecimal bytes
+     */
+    private static Map<String, String> generatedModuleClasses(Iterable<? extends JavaFileObject> files) {
+        String prefix = "mem:///CLASS_OUTPUT/io/micronaut/graphql/generated/" + GeneratedModuleWriter.CLASS_PREFIX
+        Map<String, String> classes = new TreeMap<>()
+        for (JavaFileObject file : files) {
+            String uri = file.toUri().toString()
+            if (uri.startsWith(prefix) && uri.endsWith(".class")) {
+                classes[uri] = file.openInputStream().withCloseable { it.readAllBytes() }.encodeHex().toString()
+            }
+        }
+        return classes
+    }
+
+    /**
      * @return a module with a resolver method, and types to declare wildcards of
      */
     private static String wildcards(String method) {
@@ -2354,12 +3550,69 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
     }
 
+    /**
+     * @return a module whose field Book.item is read from the getter of its name, of type Part, or
+     * from the getter renamed for it, of type Whole, each of which has a renamed getter to warn about
+     */
+    private static String renamedItem(String partMembers, String wholeMembers, String methods) {
+        return """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Part {
+                @GraphQLName("size")
+                public Integer getCount() { return null; }
+                ${partMembers}
+            }
+
+            class Whole {
+                @GraphQLName("size")
+                public Integer getAmount() { return null; }
+                ${wholeMembers}
+            }
+
+            class Book {
+                public Part getItem() { return null; }
+
+                @GraphQLName("item")
+                public Whole getWhole() { return null; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ${methods}
+            }
+            """
+    }
+
+    /**
+     * @return the diagnostics of some kinds that the last compilation gave, up to their first comma
+     */
+    private List<String> diagnostics(Diagnostic.Kind... kinds) {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind in kinds }
+                .collect { it.getMessage(Locale.ROOT).tokenize(",")[0] }
+    }
+
+    /**
+     * @return the warnings of the last compilation
+     */
+    private List<String> warnings() {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
     @Override
     protected JavaParser newJavaParser() {
         List<Processor> extra = extraProcessors
         Map<String, String> processorOptions = new LinkedHashMap<>(options)
         List<Path> libraries = new ArrayList<>(classpath)
-        return new JavaParser() {
+        lastParser = new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
@@ -2378,6 +3631,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 return processors
             }
         }
+        return lastParser
     }
 
     /**

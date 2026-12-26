@@ -66,7 +66,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
@@ -278,7 +277,7 @@ public class GraphQLWsHandler {
             .takeUntilOther(state.whenClosed())
             .collect(LinkedHashMap<String, Object>::new, Map::putAll)
             .map(map -> (Map<String, Object>) map)
-            .onErrorResume(e -> StreamErrors.signalled(propagated, () -> rejected(unwrap(e), session, state)));
+            .onErrorResume(e -> StreamErrors.signalled(propagated, () -> rejected(StreamErrors.unwrap(e), session, state)));
         return ackPayload.flatMap(entries -> {
             // the initialisation timeout may have closed the connection meanwhile
             if (!state.acknowledge() || !session.isOpen()) {
@@ -469,13 +468,15 @@ public class GraphQLWsHandler {
      * The {@code error} message of an operation that failed. A refusal, an
      * {@link HttpStatusException} that an interceptor throws before the execution gives its
      * result, for example for an unauthenticated request, tells the client the message that HTTP
-     * would, and is not an error of the server. Any other failure, including one of the events of
-     * a subscription, is logged, and the client is told the default message.
+     * would, and is not an error of the server. Any other failure is logged, and the client is told
+     * the default message. A failure of the source of a subscription, other than a
+     * {@link VirtualMachineError}, does not come here: the {@link GraphQLExecutor} gives it as a
+     * last result with its error.
      *
      * @param refusable whether the failure happened before the execution gave its result
      */
     private ErrorMessage failed(String id, WebSocketSession session, Throwable e, boolean refusable) {
-        Throwable cause = unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         if (refusable && cause instanceof HttpStatusException refusal) {
             String message = HttpStatusMessages.message(refusal);
             if (LOG.isDebugEnabled()) {
@@ -489,14 +490,6 @@ public class GraphQLWsHandler {
 
     private static ErrorMessage error(String id, String message) {
         return new ErrorMessage(id, List.of(Map.of("message", message)));
-    }
-
-    private static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 
     /**

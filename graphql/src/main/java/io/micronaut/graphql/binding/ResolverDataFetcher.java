@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQLContext;
+import graphql.execution.DataFetcherResult;
 import graphql.execution.ValuesResolver;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -24,6 +25,7 @@ import graphql.schema.GraphQLArgument;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
@@ -34,8 +36,10 @@ import io.micronaut.http.HttpRequest;
 import org.dataloader.DataLoader;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+
+import java.util.Locale;
 
 /**
  * The data fetcher of a field that a resolver method resolves, one object at a time.
@@ -46,24 +50,36 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
 
     private static final Object[] EMPTY_ARGS = new Object[0];
 
+    /**
+     * The {@code @DefaultValue} of MicroProfile GraphQL, by name: an argument with it takes its
+     * default value for an explicit null as well, as MicroProfile GraphQL binds it.
+     */
+    private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
+
     private final ResolverMethod method;
     private final ParameterBinder[] binders;
     private final boolean subscription;
     private final boolean singleValued;
+    private final @Nullable ConversionService formatter;
 
     /**
-     * @param method       the resolver method
-     * @param converter    converts arguments
-     * @param subscription whether the method resolves a subscription field
+     * @param method         the resolver method
+     * @param converter      converts arguments
+     * @param subscription   whether the method resolves a subscription field
+     * @param sourceArgument whether the {@code @Source} parameter is an argument of the field, for
+     *                       the root field of a method that is also a {@code @Field}
      */
-    ResolverDataFetcher(ResolverMethod method, InputConverter converter, boolean subscription) {
+    ResolverDataFetcher(ResolverMethod method, InputConverter converter, boolean subscription, boolean sourceArgument) {
         this.method = method;
         this.subscription = subscription;
         this.singleValued = method.singleValued();
+        // the value of a method with @Format is formatted into a string, as is each element of a list
+        this.formatter = !subscription && FormattedValues.isFormatted(method.method().getAnnotationMetadata())
+                ? converter.conversionService() : null;
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new ParameterBinder[arguments.length];
         for (int i = 0; i < arguments.length; i++) {
-            binders[i] = binder(arguments[i], converter, InputConverter.nullTakesDefault(method.method().getDeclaringType(), arguments[i]));
+            binders[i] = binder(arguments[i], converter, sourceArgument, method.method().getDeclaringType());
         }
     }
 
@@ -94,16 +110,32 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 : ResolverMethod.ResultAdapter.field(
                         GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
                         singleValued);
-        return method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
+        Object result = method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
+        return formatter == null ? result : format(result);
     }
 
-    /**
-     * @param nullTakesDefault see {@link InputConverter#nullTakesDefault}
-     */
-    private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean nullTakesDefault) {
+    private @Nullable Object format(@Nullable Object result) {
+        AnnotationMetadata annotationMetadata = method.method().getAnnotationMetadata();
+        if (result instanceof CompletionStage<?> stage) {
+            CompletableFuture<?> formatted = stage.thenApply(this::format).toCompletableFuture();
+            // cancelling the formatted value, when the operation is cancelled, cancels the method's
+            formatted.whenComplete((value, error) -> {
+                if (formatted.isCancelled()) {
+                    stage.toCompletableFuture().cancel(true);
+                }
+            });
+            return formatted;
+        }
+        if (result instanceof DataFetcherResult<?> fetcherResult) {
+            return fetcherResult.map(data -> FormattedValues.format(data, annotationMetadata, formatter));
+        }
+        return FormattedValues.format(result, annotationMetadata, formatter);
+    }
+
+    private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean sourceArgument, Class<?> owner) {
         AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
         Class<?> type = argument.getType();
-        if (annotationMetadata.hasAnnotation(Source.class)) {
+        if (annotationMetadata.hasAnnotation(Source.class) && !sourceArgument) {
             return DataFetchingEnvironment::getSource;
         }
         if (annotationMetadata.hasAnnotation(ContextValue.class)) {
@@ -128,14 +160,22 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         String name = annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument.class)
                 .filter(s -> !s.isEmpty())
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
+        // a nullable argument with a default value sent as an explicit null: a primitive and a Kotlin
+        // type that is not nullable, which cannot be null, and an argument with the @DefaultValue of
+        // MicroProfile GraphQL take the default value; any other argument is null, as GraphQL sends it
+        boolean nullTakesDefault = type.isPrimitive() || annotationMetadata.hasAnnotation(MICROPROFILE_DEFAULT_VALUE)
+                || InputConverter.nullTakesDefault(owner, argument);
         return environment -> {
             GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
+            boolean present = environment.containsArgument(name);
             Object value = environment.getArgument(name);
             if (value == null && nullTakesDefault && definition != null && definition.hasSetDefaultValue()) {
-                value = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(), definition.getType(),
-                        environment.getGraphQlContext(), environment.getLocale());
+                // before the conversion, which a null would fail for a primitive or a non-null parameter
+                value = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(),
+                        definition.getType(), environment.getGraphQlContext(), environment.getLocale());
+                present = true;
             }
-            return converter.convertArgument(name, environment.containsArgument(name), value, argument,
+            return converter.convertArgument(name, present, value, argument,
                     definition == null ? null : definition.getType(), environment);
         };
     }

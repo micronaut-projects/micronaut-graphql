@@ -20,7 +20,6 @@ import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.Field;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
@@ -38,8 +37,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Binds a method of a {@code @GraphQLApi} class to the field it resolves, and checks the method on
- * its own, without a schema.
+ * Binds a method of a {@code @GraphQLApi} class to the field that one of its annotations declares it
+ * resolves, and checks the method on its own, without a schema.
  *
  * @since 6.0.0
  */
@@ -52,59 +51,83 @@ final class ResolverMethodBinder {
             Field.class, ResolverBinding.Kind.FIELD);
 
     private final MethodElement method;
+    private final Class<? extends Annotation> annotation;
     private final VisitorContext context;
     private final Reporter reporter;
+    private final ResolverBinding.Kind kind;
+    /**
+     * Whether the method is also a {@code @Field} method, whose {@code @Source} is an argument of
+     * the root field.
+     */
+    private final boolean sourceArgument;
     private final boolean batched;
 
-    /**
-     * @param method   the method
-     * @param context  the visitor context
-     * @param reporter what the problems of the method are reported to
-     */
-    ResolverMethodBinder(MethodElement method, VisitorContext context, Reporter reporter) {
+    private ResolverMethodBinder(MethodElement method, Class<? extends Annotation> annotation, VisitorContext context, Reporter reporter) {
         this.method = method;
+        this.annotation = annotation;
         this.context = context;
         this.reporter = reporter;
-        this.batched = method.hasAnnotation(Batched.class);
+        this.kind = KINDS.get(annotation);
+        this.sourceArgument = kind != ResolverBinding.Kind.FIELD && method.hasStereotype(Field.class);
+        this.batched = method.hasAnnotation(Batched.class) && !sourceArgument;
     }
 
     /**
-     * @return the binding of the method, or {@code null} if it resolves no field, or has a
-     * problem, which was reported
+     * @param method   a method
+     * @param context  the visitor context
+     * @param reporter what the problems of the method are reported to
+     * @return the bindings of the method: none if it resolves no field, or has a problem, which was
+     * reported, one, or, for a {@code @Query} or {@code @Mutation} that is also a {@code @Field}, a
+     * root field that takes the {@code @Source} as an argument and the field of the source's type
      */
-    @Nullable ResolverBinding binding() {
-        List<Class<? extends Annotation>> annotations = new ArrayList<>(1);
-        for (Class<? extends Annotation> candidate : KINDS.keySet()) {
+    static List<ResolverBinding> bindings(MethodElement method, VisitorContext context, Reporter reporter) {
+        List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
+        for (Class<? extends Annotation> candidate : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
             if (method.hasStereotype(candidate)) {
                 annotations.add(candidate);
             }
         }
-        if (annotations.size() > 1) {
-            reporter.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field", method);
-            return null;
-        }
         if (annotations.isEmpty()) {
-            checkNoResolver();
+            checkNoResolver(method, reporter);
+            return List.of();
+        }
+        if (annotations.size() == 2 && annotations.get(1) == Field.class && annotations.get(0) != Subscription.class) {
+            ResolverBinding field = new ResolverMethodBinder(method, Field.class, context, reporter).binding();
+            if (field == null) {
+                return List.of();
+            }
+            ResolverBinding root = new ResolverMethodBinder(method, annotations.get(0), context, reporter).binding();
+            return root == null ? List.of(field) : List.of(root, field);
+        }
+        if (annotations.size() > 1) {
+            reporter.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field, or both @Query or"
+                    + " @Mutation and @Field", method);
+            return List.of();
+        }
+        ResolverBinding binding = new ResolverMethodBinder(method, annotations.get(0), context, reporter).binding();
+        return binding == null ? List.of() : List.of(binding);
+    }
+
+    /**
+     * @return the binding of the method, or {@code null} if it has a problem, which was reported
+     */
+    private @Nullable ResolverBinding binding() {
+        if (!checkMethod()) {
             return null;
         }
-        Class<? extends Annotation> annotation = annotations.get(0);
-        ResolverBinding.Kind kind = KINDS.get(annotation);
-        if (!checkMethod(kind)) {
-            return null;
-        }
-        Parameters parameters = parameters(kind);
+        Parameters parameters = parameters();
         if (parameters == null) {
             return null;
         }
         String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getName());
-        return kind == ResolverBinding.Kind.FIELD ? fieldBinding(fieldName, parameters) : rootBinding(kind, fieldName, parameters);
+        return kind == ResolverBinding.Kind.FIELD ? fieldBinding(fieldName, parameters) : rootBinding(fieldName, parameters);
     }
 
     /**
      * Fails for the annotations of a {@code @Field} method on a method that resolves no field.
      */
-    private void checkNoResolver() {
-        if (batched) {
+    private static void checkNoResolver(MethodElement method, Reporter reporter) {
+        if (method.hasAnnotation(Batched.class)) {
             reporter.fail("@Batched applies only to @Field methods", method);
         }
         for (ParameterElement parameter : method.getParameters()) {
@@ -117,7 +140,7 @@ final class ResolverMethodBinder {
     /**
      * @return whether the method can be a resolver method of the kind, whatever its parameters
      */
-    private boolean checkMethod(ResolverBinding.Kind kind) {
+    private boolean checkMethod() {
         if (method.isPrivate() || method.isStatic()) {
             reporter.fail("A resolver method must be a non-private instance method", method);
             return false;
@@ -146,8 +169,8 @@ final class ResolverMethodBinder {
     }
 
     /**
-     * @return whether the access annotations of the method, and those of its bean, are ones that
-     * resolver methods support, and no other one that their supertypes have is needed
+     * @return whether the access annotations of the method, and those of its class, can be checked, and
+     * no other one that their supertypes have is needed
      */
     private boolean checkAccess() {
         AnnotationMetadata declared = method.getDeclaredMetadata();
@@ -176,20 +199,22 @@ final class ResolverMethodBinder {
     /**
      * @return the parameters of the method, or {@code null} if one is not valid, which was reported
      */
-    private @Nullable Parameters parameters(ResolverBinding.Kind kind) {
+    private @Nullable Parameters parameters() {
         ParameterElement source = null;
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
         ParameterElement[] parameters = method.getParameters();
         for (int i = 0; i < parameters.length; i++) {
             ParameterElement parameter = parameters[i];
-            if (parameter.hasAnnotation(Source.class)) {
-                if (!checkSource(parameter, source, kind)) {
+            boolean isSource = parameter.hasAnnotation(Source.class);
+            if (isSource && !sourceArgument) {
+                if (!checkSource(parameter, source)) {
                     return null;
                 }
                 source = parameter;
             } else if (!checkParameter(parameter)) {
                 return null;
-            } else if (isArgument(parameter)) {
+            } else if (isSource || isArgument(parameter)) {
+                // the source that is an argument of a root field is named as any argument is, as the runtime reads it
                 String name = argumentName(parameter, i);
                 if (name == null) {
                     return null;
@@ -200,7 +225,7 @@ final class ResolverMethodBinder {
         return new Parameters(source, arguments);
     }
 
-    private boolean checkSource(ParameterElement parameter, @Nullable ParameterElement previous, ResolverBinding.Kind kind) {
+    private boolean checkSource(ParameterElement parameter, @Nullable ParameterElement previous) {
         if (kind != ResolverBinding.Kind.FIELD) {
             reporter.fail("@Source applies only to parameters of @Field methods", parameter);
             return false;
@@ -233,12 +258,15 @@ final class ResolverMethodBinder {
     }
 
     /**
-     * @return the name of the argument, or {@code null} if nothing names it, which was reported
+     * @param parameter a parameter that is an argument of a field
+     * @param index     its index
+     * @return the name of the argument: that of {@code @Argument}, else of {@code @GraphQLName}, else the parameter's,
+     * or {@code null} if nothing names it, which was reported
      */
     private @Nullable String argumentName(ParameterElement parameter, int index) {
         String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(null));
-        if (name != null) {
+                .orElseGet(() -> JavaTypes.graphQLName(parameter, ""));
+        if (!name.isEmpty()) {
             return name;
         }
         String nameless = ParameterNames.problem(parameter, index, context);
@@ -250,7 +278,7 @@ final class ResolverMethodBinder {
         return parameter.getName();
     }
 
-    private @Nullable ResolverBinding rootBinding(ResolverBinding.Kind kind, String fieldName, Parameters parameters) {
+    private @Nullable ResolverBinding rootBinding(String fieldName, Parameters parameters) {
         if (kind == ResolverBinding.Kind.SUBSCRIPTION && !JavaTypes.isMulti(method.getGenericReturnType())) {
             reporter.fail("A @Subscription method must return a Publisher, a Flow.Publisher or a Kotlin Flow", method);
             return null;
@@ -280,7 +308,7 @@ final class ResolverMethodBinder {
         if (explicitType == null) {
             method.annotate(Field.class, builder -> builder.member("type", typeName));
         }
-        return new ResolverBinding(ResolverBinding.Kind.FIELD, method.getOwningType(), method, typeName, fieldName, source, sourceType,
+        return new ResolverBinding(kind, method.getOwningType(), method, typeName, fieldName, source, sourceType,
                 batched, parameters.arguments());
     }
 

@@ -8,6 +8,7 @@ import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.io.ResourceResolver;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
@@ -21,6 +22,7 @@ import java.util.Optional;
 import static graphql.schema.idl.TypeRuntimeWiring.newTypeWiring;
 
 @Factory
+@Requires(property = "graal.api.mode", notEquals = "codefirst")
 public class GraphQLFactory {
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLFactory.class);
@@ -40,6 +42,7 @@ public class GraphQLFactory {
             RuntimeWiring runtimeWiring = RuntimeWiring.newRuntimeWiring()
                 .type(newTypeWiring("Query")
                     .dataFetcher("bookById", graphQLDataFetchers.getBookByIdDataFetcher())
+                    .dataFetcher("bookPage", graphQLDataFetchers.getBookPageDataFetcher())
                     .dataFetcher("findBook", graphQLDataFetchers.getFindBookDataFetcher()))
                 .type(newTypeWiring("Book")
                     .dataFetcher("author", graphQLDataFetchers.getAuthorDataFetcher()))

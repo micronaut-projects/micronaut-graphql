@@ -18,7 +18,6 @@ package io.micronaut.graphql.binding;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Nullable;
-import io.micronaut.graphql.annotation.GraphQLModule;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -44,15 +43,16 @@ import java.util.stream.Stream;
 
 /**
  * Checks that the SDL files on the classpath are those that the modules were compiled with. The
- * runtime loads the copies that the annotation processor wrote, so an SDL file that changed, was
- * added or was deleted since the compilation, such as when a build tool or an IDE copies the
- * resources without recompiling the classes, would otherwise be silently ignored.
+ * runtime builds the schema from the classes that the annotation processor generated, so an SDL
+ * file that changed, was added or was deleted since the compilation, such as when a build tool or
+ * an IDE copies the resources without recompiling the classes, would otherwise be silently
+ * ignored.
  *
- * <p>A file at a path that a module indexes is stale when its content is that of no module that
- * indexes the path: a file that another module shadows, as in an application packaged as a single
+ * <p>A file at a path that a module lists is stale when its content is that of no module that
+ * lists the path: a file that another module shadows, as in an application packaged as a single
  * jar, has the content of that module. A file is new when it is in the schema directory of a module,
  * the root of the classpath included, in the classpath entry that holds the module's files, and no
- * module indexes its path: a directory of the same name in another entry, such as that of another
+ * module lists its path: a directory of the same name in another entry, such as that of another
  * module whose schema directory contains it, is not the module's, and when several entries hold
  * as many of the module's files, none is scanned. A file is deleted when no
  * resource has its path, though another file of the same module is on the classpath.</p>
@@ -94,10 +94,10 @@ final class SchemaFilesCheck {
         problems.addAll(added);
         if (!problems.isEmpty()) {
             throw new ConfigurationException("The GraphQL schema files on the classpath are not those that the application was"
-                    + " compiled with, whose copies it would load: " + String.join("; ", problems) + ". Recompile the module (the"
+                    + " compiled with, whose schema it would build: " + String.join("; ", problems) + ". Recompile the module (the"
                     + " annotation processor reads the SDL files, which are no sources: declare the schema directory as an input"
                     + " of the compilation, as the guide shows), or set " + GraphQLSchemaConfiguration.CHECK_FILES_CONFIG
-                    + " to false to load the copies regardless");
+                    + " to false to build the schema it was compiled with regardless");
         }
     }
 
@@ -126,16 +126,15 @@ final class SchemaFilesCheck {
     }
 
     /**
-     * @param indexed the paths of the files of every module
+     * @param listed the paths of the files of every module
      */
-    private static List<String> addedFiles(ClassLoader classLoader, GraphQLModules module, Set<String> indexed) {
+    private static List<String> addedFiles(ClassLoader classLoader, GraphQLModules module, Set<String> listed) {
         List<String> problems = new ArrayList<>();
         List<String> own = module.files().stream().map(GraphQLModules.SchemaFile::path).toList();
         for (String dir : directories(own, module.root())) {
             for (Path root : ownEntries(classLoader, module, dir)) {
                 for (String path : sdlFiles(root, dir)) {
-                    // the copies that the processor wrote are not the module's files
-                    if (!indexed.contains(path) && !path.startsWith(GraphQLModule.RESOURCES)) {
+                    if (!listed.contains(path)) {
                         problems.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
                     }
                 }
@@ -195,8 +194,7 @@ final class SchemaFilesCheck {
 
     /**
      * @return the schema directory of a module, the empty path for the root of the classpath, and
-     * the directories of those of its files outside it, which name the schema directory of an index
-     * that does not record it, none below another
+     * the directories of those of its files outside it, none below another
      */
     private static Set<String> directories(List<String> paths, @Nullable String schemaDirectory) {
         Set<String> parents = new TreeSet<>();

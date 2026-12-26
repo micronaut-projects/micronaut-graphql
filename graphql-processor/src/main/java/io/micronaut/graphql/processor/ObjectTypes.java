@@ -33,10 +33,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Finds the object types of the schema that the values of its interfaces and unions can have, and
- * the Java classes of such values, as the runtime resolves them.
+ * the Java classes of such values, as the runtime resolves them, and records the object types that
+ * each class is bound to.
  *
  * @since 6.0.0
  */
@@ -50,15 +52,78 @@ final class ObjectTypes {
 
     private final VisitorContext context;
     private final TypeDefinitionRegistry registry;
-    private final Map<String, Set<String>> possibleTypes = new HashMap<>();
+    /**
+     * The object types that a value of each interface or union can have, found once, which the
+     * schema alone decides, so that copies share them.
+     */
+    private final Map<String, Set<String>> possibleTypes;
+    /**
+     * The object types that each class is bound to, by binary class name.
+     */
+    private final Map<String, ObjectBinding> objectBindings;
 
     /**
      * @param context  the visitor context
      * @param registry the types of the schema
      */
     ObjectTypes(VisitorContext context, TypeDefinitionRegistry registry) {
+        this(context, registry, new HashMap<>(), new TreeMap<>());
+    }
+
+    private ObjectTypes(VisitorContext context, TypeDefinitionRegistry registry, Map<String, Set<String>> possibleTypes,
+                        Map<String, ObjectBinding> objectBindings) {
         this.context = context;
         this.registry = registry;
+        this.possibleTypes = possibleTypes;
+        this.objectBindings = objectBindings;
+    }
+
+    /**
+     * @return a copy with what has been recorded so far, for checks that may be undone
+     */
+    ObjectTypes copy() {
+        return new ObjectTypes(context, registry, possibleTypes, new TreeMap<>(objectBindings));
+    }
+
+    /**
+     * Records that a class is bound to an object type of the schema, unless the class belongs to
+     * the platform or to a language runtime.
+     *
+     * @param typeName the object type
+     * @param type     the class
+     */
+    void bind(String typeName, ClassElement type) {
+        if (!isPlatformType(type)) {
+            ObjectBinding binding = objectBindings.get(type.getName());
+            objectBindings.put(type.getName(), binding != null ? binding.with(typeName) : new ObjectBinding(objectType(type),
+                    !type.getDeclaredGenericPlaceholders().isEmpty(), Set.of(typeName)));
+        }
+    }
+
+    /**
+     * The object type of each class that the schema's object types are bound to, which the runtime
+     * resolves a value of the class to without reading the class. A class is listed with the type
+     * that the runtime would resolve it to from the names of the class, its superclasses and their
+     * interfaces, when the class is bound to that type, and else with the one type it is bound to.
+     * It is not listed when its names resolve it to a type it is not bound to, or when it is bound
+     * to several types, as a generic class, such as that of a connection, can be: the runtime then
+     * resolves it as it does a class of no module.
+     *
+     * @return the object type of each class, by binary class name
+     */
+    Map<String, String> typeNames() {
+        Map<String, String> names = new TreeMap<>();
+        objectBindings.forEach((className, binding) -> {
+            String resolved = binding.resolved();
+            if (resolved != null) {
+                if (binding.types().contains(resolved)) {
+                    names.put(className, resolved);
+                }
+            } else if (binding.types().size() == 1 && !binding.generic()) {
+                names.put(className, binding.types().iterator().next());
+            }
+        });
+        return names;
     }
 
     /**
@@ -180,5 +245,22 @@ final class ObjectTypes {
             }
         }
         return types;
+    }
+
+    /**
+     * The object types a class is bound to.
+     *
+     * @param resolved the object type that the runtime resolves a value of the class to from its
+     *                 names, if any
+     * @param generic  whether the class declares type parameters
+     * @param types    the object types it is bound to, which are not modified, as copies share them
+     */
+    private record ObjectBinding(@Nullable String resolved, boolean generic, Set<String> types) {
+
+        ObjectBinding with(String typeName) {
+            Set<String> added = new HashSet<>(types);
+            added.add(typeName);
+            return new ObjectBinding(resolved, generic, Set.copyOf(added));
+        }
     }
 }

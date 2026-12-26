@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.RejectedExecutionException;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON;
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8;
@@ -87,7 +88,7 @@ final class GraphQLHttpStatusMapper {
                 return UNPROCESSABLE_ENTITY.getCode();
             }
             if (classification == GraphQLErrorType.TIMEOUT) {
-                return HttpStatus.SERVICE_UNAVAILABLE.getCode();
+                return httpConfiguration.getExecutionTimeoutStatus();
             }
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
@@ -178,13 +179,19 @@ final class GraphQLHttpStatusMapper {
     }
 
     MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
-        Throwable cause = GraphQLErrorMapper.unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         if (cause instanceof GraphQLRequestException requestException) {
             return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
         }
         if (cause instanceof HttpStatusException statusException) {
             // thrown by an interceptor, for example to refuse an unauthenticated request
             return requestError(httpResponse, statusException.getStatus(), message(statusException));
+        }
+        Integer rejectedStatus = httpConfiguration.getExecutionRejectedStatus();
+        if (cause instanceof RejectedExecutionException && rejectedStatus != null) {
+            return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse.status(rejectedStatus))
+                    .contentType(APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8)
+                    .body(graphQLJsonSerializer.serializeToBytes(errors(executionConfiguration.getErrors().getDefaultMessage())));
         }
         LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
         return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
@@ -199,7 +206,7 @@ final class GraphQLHttpStatusMapper {
      * @return the result
      */
     Map<String, Object> failedItem(Throwable e) {
-        Throwable cause = GraphQLErrorMapper.unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         String defaultMessage = executionConfiguration.getErrors().getDefaultMessage();
         if (cause instanceof HttpStatusException statusException) {
             return errors(message(statusException));

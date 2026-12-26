@@ -1,0 +1,62 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.docs;
+
+// tag::imports[]
+import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.Query;
+import io.micronaut.security.authentication.Authentication;
+import org.jspecify.annotations.Nullable;
+
+import java.security.Principal;
+// end::imports[]
+
+/**
+ * The fields of the examples of the user of a request.
+ */
+@GraphQLApi
+public class UserApi {
+
+    private final AccountRepository accountRepository;
+
+    public UserApi(AccountRepository accountRepository) {
+        this.accountRepository = accountRepository;
+    }
+
+    // tag::user[]
+    @Query
+    public Account account(Authentication authentication) { // <1>
+        return accountRepository.findByOwner(authentication.getName());
+    }
+
+    @Query
+    public String greeting(@Nullable Authentication authentication) { // <2>
+        return authentication == null ? "Hello" : "Hello " + authentication.getName();
+    }
+    // end::user[]
+
+    // tag::me[]
+    @Query
+    public String me(Authentication authentication) { // over graphql-ws, the user of the token that TokenInterceptor validated
+        return authentication.getName();
+    }
+    // end::me[]
+
+    @Query
+    public String whoami(Principal principal) {
+        return principal.getName();
+    }
+}

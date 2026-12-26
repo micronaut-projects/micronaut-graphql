@@ -184,6 +184,11 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
 
+        and: "the generated class of the module builds the schema and lists both resolver methods"
+        schemaClass().contains("app.BookApi")
+        schemaClass().contains("app.CountApi")
+        schemaClass().contains("Query")
+
         where:
         tool << ["ksp", "kapt"]
     }
@@ -208,6 +213,66 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         and: "the module still binds the resolvers of the files that did not change"
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
+        schemaClass().contains("app.BookApi")
+        schemaClass().contains("app.CountApi")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, a new SDL field and its resolver are in the generated class of the module"() {
+        given:
+        sample(tool)
+        build("compileKotlin")
+
+        when:
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! count: Int! total: Int! }
+            type Book { title: String! }
+            """)
+        file("src/main/kotlin/app/CountApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class CountApi {
+                @Query open fun count(): Int = 1
+                @Query open fun total(): Int = 2
+            }
+            """)
+        def result = build("compileKotlin", "--info")
+        report(result)
+
+        then:
+        moduleClass().contains("@query.total")
+        schemaClass().contains("total")
+        schemaClass().contains("app.BookApi")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, an SDL file and its resolver removed leave no output of the module as it was"() {
+        given:
+        sample(tool)
+        addExtra("kotlin")
+        build("compileKotlin")
+        String before = moduleId()
+        assert schemaClass().contains("graphql/extra.graphqls")
+        assert schemaClass().contains("app.ExtraApi")
+
+        when:
+        delete("src/main/resources/graphql/extra.graphqls")
+        delete("src/main/kotlin/app/ExtraApi.kt")
+        def result = build("compileKotlin", "--info")
+        report(result)
+
+        then:
+        assertExtraRemoved(before)
+        !schemaClass().contains("extra")
+        !schemaClass().contains("ExtraApi")
+        !moduleClass().contains("extra")
 
         where:
         tool << ["ksp", "kapt"]
@@ -248,6 +313,48 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a resolver class added in another package of a #mode module is bound with those that did not change"() {
+        given:
+        sample(tool)
+        if (mode == "code-first") {
+            Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+            Path buildFile = projectDir.resolve("build.gradle")
+            Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                    ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                    : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        }
+        build("compileKotlin")
+
+        when: "the class resolves a field that the schema has, or adds one to a generated schema"
+        file("src/main/kotlin/other/ExtraApi.kt", """
+            package other
+
+            import app.Book
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class ExtraApi {
+                ${resolver}
+            }
+            """)
+        def result = build("compileKotlin", "--info")
+        report(result)
+        printLogs()
+
+        then:
+        !result.output.contains("require a full rebuild for incremental task ':" + tool + "Kotlin'")
+        schemaClass().contains("other.ExtraApi")
+        schemaClass().contains("app.BookApi")
+        schemaClass().contains("app.CountApi")
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+
+        where:
+        [tool, [mode, resolver]] << [["ksp", "kapt"], [
+                ["schema-first", '@Field(type = "Book") open fun title(@Source book: Book): String = book.title'],
+                ["code-first", '@Query open fun extra(): Int = 3']]].combinations()
+    }
+
     void "with #tool, a change of the compile classpath alone runs the processor again, and the module still binds both resolvers"() {
         given:
         sample(tool, true)
@@ -270,7 +377,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         and: "the module is generated again, and binds every resolver"
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
-        moduleResources() == ["index", "io.micronaut.graphql.annotation.GraphQLModule"]
+        moduleServices() == ["io.micronaut.graphql.binding.GeneratedGraphQLModule"]
 
         where:
         tool << ["ksp", "kapt"]
@@ -336,7 +443,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
             open class Filter(val genres: List<Genre>, val not: List<Filter>?)
 
             @Introspected
-            open class Shelf(val name: String, val genres: MutableList<out Genre>)
+            open class Shelf(val name: String, val genres: MutableList<out Genre>, val former: MutableList<out Genre?>)
 
             @GraphQLApi
             open class BookApi {
@@ -363,21 +470,20 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
-        // Kotlin compiles no nullability annotation onto a type argument, so the elements are nullable
         generatedSchema() == """\
             # Generated by Micronaut GraphQL from the @GraphQLApi beans of this module.
 
             type Query {
-              best: [Shelf]
+              best: [Shelf${mark}]
               count: Int!
-              genres(among: [Genre]!, rows: [[Genre]]!): [Genre]!
-              row(filters: [FilterInput]): [Shelf]
-              shelves(filters: [FilterInput]!): [Shelf]!
+              genres(among: [Genre${mark}]!, rows: [[Genre${mark}]${mark}]!): [Genre${mark}]!
+              row(filters: [FilterInput${mark}]): [Shelf${mark}]
+              shelves(filters: [FilterInput${mark}]!): [Shelf${mark}]!
             }
 
             input FilterInput {
-              genres: [Genre]!
-              not: [FilterInput]
+              genres: [Genre${mark}]!
+              not: [FilterInput${mark}]
             }
 
             enum Genre {
@@ -387,16 +493,19 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
             type Shelf {
               name: String!
-              genres: [Genre]!
-              size: Int
+              genres: [Genre${mark}]!
+              former: [Genre]!
+              size: Int${mark}
             }
             """.stripIndent()
 
         and:
         tool == "ksp" || read("build/tmp/kapt3/stubs/main/app/BookApi.java").contains("java.util.List<? extends app.Genre> among")
 
-        where:
-        tool << ["ksp", "kapt"]
+        where: "KSP gives the nullability of a type argument, and kapt none"
+        tool   | mark
+        "ksp"  | "!"
+        "kapt" | ""
     }
 
     void "with #tool, a resolver removed fails the build"() {
@@ -622,6 +731,20 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
                 ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
                 : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/ShelfApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @io.micronaut.core.annotation.Introspected
+            data class Shelf(val labels: List<String?>, val note: String?)
+
+            @GraphQLApi
+            open class ShelfApi {
+                @Query
+                open fun shelves(): List<Shelf?> = listOf()
+            }
+            """)
         build("compileKotlin")
         String first = generatedSchema()
 
@@ -632,15 +755,19 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         then: "the schema has the root fields of both classes, before and after"
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
-        // Kotlin compiles no nullability annotation onto a type argument, so the elements are nullable
-        first.contains("type Query {\n  books: [Book]!\n  count: Int!\n}")
+        // Kotlin compiles no nullability annotation onto a type argument: KSP gives its nullability,
+        // but with kapt the elements are nullable
+        first.contains("type Query {\n  books: [${element}]!\n  count: Int!\n  shelves: [Shelf]!\n}")
         first.contains("type Book {\n  title: String!\n}")
+        first.contains("type Shelf {\n  labels: [String]!\n  note: String\n}")
         generatedSchema() == first
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
 
         where:
-        tool << ["ksp", "kapt"]
+        tool   | element
+        "ksp"  | "Book!"
+        "kapt" | "Book"
     }
 
     void "with #tool, valid @GraphQLError methods compile, and invalid ones fail the build"() {
@@ -744,13 +871,15 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         String schema = generatedSchema()
 
         then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
-        schema.contains('"""A published book."""\ntype Book {\n  """the title of the book"""\n  title: String!\n}')
-        schema.contains('  """Lists the Books, with `code`."""\n  books("at most this many" first: Int): [Book]!\n')
+        schema.contains('"A published book."\ntype Book {\n  "the title of the book"\n  title: String!\n}')
+        schema.contains("  \"Lists the Books, with `code`.\"\n  books(\n    \"at most this many\"\n    first: Int\n  ): [${element}]!\n")
         // KDoc's @param[name] form
-        schema.contains('  """Finds a Book."""\n  book("the exact title" title: String!): Book\n')
+        schema.contains('  "Finds a Book."\n  book(\n    "the exact title"\n    title: String!\n  ): Book\n')
 
-        where:
-        tool << ["ksp", "kapt"]
+        where: "KSP gives the nullability of a type argument, and kapt none"
+        tool   | element
+        "ksp"  | "Book!"
+        "kapt" | "Book"
     }
 
     void "with #tool, a code-first module declares the result of a suspend function as nullable as #tool gives it"() {
@@ -904,16 +1033,14 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
     }
 
     /**
-     * @return the names of the index of the module and of its service descriptor, that the
-     * processor generated
+     * @return the services whose entries the processor generated for the module
      */
-    List<String> moduleResources() {
+    List<String> moduleServices() {
         return Files.walk(projectDir.resolve("build"))
                 .filter { !it.toString().contains("kspCaches") && Files.isRegularFile(it) }
-                .filter { it.toString().replace('\\', '/').contains("/META-INF/micronaut/graphql/modules/") && it.fileName.toString() == "index"
-                        || it.parent.fileName.toString() == "io.micronaut.graphql.annotation.GraphQLModule" }
+                .filter { it.parent.fileName.toString().startsWith("io.micronaut.graphql.") }
                 .toList()
-                .collect { it.parent.fileName.toString() == "io.micronaut.graphql.annotation.GraphQLModule" ? it.parent.fileName.toString() : it.fileName.toString() }
+                .collect { it.parent.fileName.toString() }
                 .unique()
                 .sort()
     }
@@ -936,6 +1063,19 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         if (Files.isDirectory(logs)) {
             Files.list(logs).each { println("== " + it.fileName + "\n" + Files.readString(it)) }
         }
+    }
+
+    /**
+     * @return the constants of the class that the processor generated for the definitions and
+     * the resolver methods of the module
+     */
+    String schemaClass() {
+        List<Path> classes = Files.walk(projectDir.resolve("build"))
+                .filter { it.fileName.toString().startsWith("GraphQLSchema_") && it.fileName.toString().endsWith(".class") }
+                .filter { !it.toString().contains("kspCaches") }
+                .toList()
+        assert classes.size() == 1: classes
+        return new String(Files.readAllBytes(classes[0]), "ISO-8859-1")
     }
 
     /**

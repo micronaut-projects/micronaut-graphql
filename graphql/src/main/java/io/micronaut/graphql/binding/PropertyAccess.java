@@ -91,26 +91,36 @@ public final class PropertyAccess {
      * an interface, or else on the type, a superclass or an interface, unless the property's own
      * annotation permits everyone. It finds what the introspection of a type may not carry, such as one
      * generated without annotation metadata, or that excludes the property.
+     *
      * <p>It reads the declared methods and fields of the type, and their annotations, by
      * reflection, which a native image may not allow for a type that is not registered for
      * reflection: it then throws a {@link LinkageError}.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
+     * @param checked      a supertype whose access annotations, and those of its supertypes, are
+     *                     checked otherwise, so that only those that the type adds count, or
+     *                     {@code null} if there is none
      * @return whether an access annotation restricts the property
      */
-    public static boolean isRestricted(Class<?> type, String propertyName) {
+    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable Class<?> checked) {
+        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked);
         Access own = Access.NONE;
+        Access added = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
         Set<Class<?>> hierarchy = hierarchy(type);
         for (Class<?> current : hierarchy) {
-            own = own.and(declaredAccess(current, propertyName, accessors));
+            Access declared = declaredAccess(current, propertyName, accessors);
+            own = own.and(declared);
+            if (!checkedTypes.contains(current)) {
+                added = added.and(declared);
+            }
         }
         // the annotation of a property takes precedence over an annotation of the type
-        return own != Access.NONE ? own == Access.RESTRICTED
-                : hierarchy.stream().anyMatch(current -> access(current) == Access.RESTRICTED);
+        return own != Access.NONE ? added == Access.RESTRICTED
+                : hierarchy.stream().anyMatch(current -> !checkedTypes.contains(current) && access(current) == Access.RESTRICTED);
     }
 
     /**
@@ -162,7 +172,8 @@ public final class PropertyAccess {
      */
     static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
-        for (Annotation annotation : element.getAnnotations()) {
+        // not those that a class inherits, which are those of its superclass
+        for (Annotation annotation : element.getDeclaredAnnotations()) {
             access = access.and(access(annotation.annotationType()));
         }
         return access;

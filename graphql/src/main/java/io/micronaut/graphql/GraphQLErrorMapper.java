@@ -18,6 +18,7 @@ package io.micronaut.graphql;
 import graphql.ErrorClassification;
 import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionResult;
+import graphql.GraphQLContext;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
@@ -29,6 +30,7 @@ import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -38,7 +40,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Maps data-fetching exceptions and execution failures into GraphQL errors according to
@@ -81,23 +82,23 @@ final class GraphQLErrorMapper {
     }
 
     /**
-     * @param e the exception that a stage completed with, or that waiting for a future threw
-     * @return the exception that it wraps, or the exception itself
+     * Builds an execution result for an operation that did not execute, adding
+     * {@code extensions.code} when {@code graphql.execution.errors.code-extension} is enabled.
+     *
+     * @param errorType the classification of the error
+     * @param message   the error message
+     * @return the execution result
      */
-    static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
+    ExecutionResult notExecutedResult(GraphQLErrorType errorType, String message) {
+        return withCodeExtension(notExecuted(errorType, message));
     }
 
     ExecutionResult failed(Throwable e) {
         if (e instanceof AbortExecutionException abort && abort.getUnderlyingErrors() != null && !abort.getUnderlyingErrors().isEmpty()) {
-            return ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build();
+            return withCodeExtension(ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build());
         }
         if (e instanceof GraphQLError graphQLError) {
-            return ExecutionResult.newExecutionResult().addError(graphQLError).build();
+            return withCodeExtension(ExecutionResult.newExecutionResult().addError(graphQLError).build());
         }
         if (e instanceof RuntimeException runtimeException) {
             throw runtimeException;
@@ -114,6 +115,39 @@ final class GraphQLErrorMapper {
      */
     boolean needsEnvironments() {
         return errorMethods != null && errorMethods.needsEnvironments();
+    }
+
+    /**
+     * Makes a failure of the source of a subscription the last event of its stream, after the
+     * events that the source gave before: a result without data, whose error
+     * {@link #mapErrors(ExecutionResult, FetchEnvironments)} maps as it does that of any field, and
+     * that each protocol sends as the error that ends the stream. A {@link VirtualMachineError}, and
+     * a failure of GraphQL Java to execute an event, still fail the stream.
+     *
+     * @param result  the result of an execution
+     * @param context the context of the execution
+     * @return the result, or that of a subscription with such a stream
+     */
+    static ExecutionResult sourceFailuresAsEvents(ExecutionResult result, GraphQLContext context) {
+        DataFetchingEnvironment field = context.get(OperationTypeInstrumentation.SUBSCRIPTION_FIELD_KEY);
+        if (field == null || !result.isDataPresent() || !(result.getData() instanceof Publisher<?> events)) {
+            return result;
+        }
+        FetchEnvironments environments = context.get(FetchEnvironments.KEY);
+        // the source completes as it fails, with its failure in the context
+        Flux<Object> mappable = ContextFlux.<Object>inCurrent(events).concatWith(Mono.defer(() -> {
+            Throwable failure = context.get(OperationTypeInstrumentation.SOURCE_FAILURE_KEY);
+            if (failure == null) {
+                return Mono.empty();
+            }
+            GraphQLError error = new ExceptionWhileDataFetching(field.getExecutionStepInfo().getPath(), failure,
+                    field.getField().getSourceLocation());
+            if (environments != null) {
+                environments.record(List.of(error), field);
+            }
+            return Mono.just(ExecutionResult.newExecutionResult().addError(error).build());
+        }));
+        return result.transform(builder -> builder.data(mappable));
     }
 
     ExecutionResult mapErrors(ExecutionResult executionResult) {
@@ -135,6 +169,7 @@ final class GraphQLErrorMapper {
             if (mappedErrors != errors) {
                 mapped = executionResult.transform(builder -> builder.errors(mappedErrors));
             }
+            mapped = withCodeExtension(mapped);
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
             // a subscription: map the errors of each event, on whatever thread gives it, in the
@@ -142,7 +177,9 @@ final class GraphQLErrorMapper {
             // them on a thread of its own
             PropagatedContext context = PropagatedContext.getOrEmpty();
             Flux<ExecutionResult> mappedEvents = ContextFlux.inCurrent(events).map(event -> StreamErrors.signalled(context, () ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)));
+                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)))
+                    // a handler may report no error for a failed source, which then just ends
+                    .filter(event -> event.isDataPresent() || !event.getErrors().isEmpty());
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;
@@ -167,7 +204,7 @@ final class GraphQLErrorMapper {
         List<GraphQLError> mapped = new ArrayList<>(kept.size() + 1);
         for (GraphQLError error : kept) {
             if (error instanceof ExceptionWhileDataFetching fetchError) {
-                mapped.addAll(resolve(unwrap(fetchError.getException()), fetchError,
+                mapped.addAll(resolve(StreamErrors.unwrap(fetchError.getException()), fetchError,
                         environments == null ? null : environments.remove(fetchError)));
             } else {
                 mapped.add(error);
@@ -356,6 +393,61 @@ final class GraphQLErrorMapper {
                 .path(error.getPath())
                 .locations(error.getLocations())
                 .extensions(Map.of(ERROR_ID, log(exception, error)))
+                .build();
+    }
+
+    /**
+     * Adds {@code extensions.code} to the errors of a result that have none, when
+     * {@code graphql.execution.errors.code-extension} is enabled.
+     *
+     * @param result the result
+     * @return the result, whose errors have a code
+     */
+    ExecutionResult withCodeExtension(ExecutionResult result) {
+        if (!errorsConfiguration.isCodeExtension()) {
+            return result;
+        }
+        List<GraphQLError> errors = result.getErrors();
+        if (errors.isEmpty()) {
+            return result;
+        }
+        List<GraphQLError> updated = null;
+        for (int i = 0; i < errors.size(); i++) {
+            GraphQLError error = errors.get(i);
+            GraphQLError aliased = withCodeExtension(error);
+            if (aliased != error) {
+                if (updated == null) {
+                    updated = new ArrayList<>(errors.subList(0, i));
+                }
+                updated.add(aliased);
+            } else if (updated != null) {
+                updated.add(error);
+            }
+        }
+        if (updated == null) {
+            return result;
+        }
+        List<GraphQLError> finalErrors = updated;
+        return result.transform(builder -> builder.errors(finalErrors));
+    }
+
+    private static GraphQLError withCodeExtension(GraphQLError error) {
+        if (error.getErrorType() == null || error.getMessage() == null) {
+            // no classification to mirror, or no message, which the builder requires
+            return error;
+        }
+        Map<String, Object> existing = error.getExtensions();
+        if (existing != null && existing.containsKey("code")) {
+            return error;
+        }
+        Map<String, Object> extensions = existing == null ? new LinkedHashMap<>(2) : new LinkedHashMap<>(existing);
+        extensions.put("code", error.getErrorType().toString());
+        return GraphqlErrorBuilder.newError()
+                .message(error.getMessage())
+                .errorType(error.getErrorType())
+                .locations(error.getLocations())
+                .path(error.getPath())
+                .extensions(extensions)
                 .build();
     }
 

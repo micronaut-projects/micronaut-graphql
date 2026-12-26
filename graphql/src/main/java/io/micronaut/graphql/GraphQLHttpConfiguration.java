@@ -43,10 +43,17 @@ public class GraphQLHttpConfiguration {
      */
     public static final int DEFAULT_PARTIAL_SUCCESS_STATUS = 200;
 
+    /**
+     * The default HTTP status of an operation timeout response.
+     */
+    public static final int DEFAULT_EXECUTION_TIMEOUT_STATUS = 503;
+
     private BatchingConfiguration batching = new BatchingConfiguration();
     private MultipartConfiguration multipart = new MultipartConfiguration();
     private SseConfiguration sse = new SseConfiguration();
     private int partialSuccessStatus = DEFAULT_PARTIAL_SUCCESS_STATUS;
+    private int executionTimeoutStatus = DEFAULT_EXECUTION_TIMEOUT_STATUS;
+    private @Nullable Integer executionRejectedStatus;
     private boolean legacyStatusCodes;
     private boolean legacyContentTypes;
 
@@ -60,12 +67,12 @@ public class GraphQLHttpConfiguration {
     }
 
     /**
-     * Sets whether {@code POST} requests may send the document as an {@code application/graphql}
-     * body, or in the {@code query} query parameter with an {@code application/graphql} content
-     * type. The GraphQL over HTTP specification defines only {@code application/json}, and warns
-     * that other request types can be insecure. Default {@code false}.
+     * Sets whether POST requests may send the document as an application/graphql
+     * body, or in the query parameter named query with an application/graphql content
+     * type. The GraphQL over HTTP specification defines only application/json, and warns
+     * that other request types can be insecure. Default false.
      *
-     * @param legacyContentTypes whether {@code application/graphql} requests are accepted
+     * @param legacyContentTypes whether application/graphql requests are accepted
      * @since 6.0.0
      */
     public void setLegacyContentTypes(boolean legacyContentTypes) {
@@ -82,10 +89,10 @@ public class GraphQLHttpConfiguration {
 
     /**
      * Sets the status of a response that has both data and errors. The GraphQL over HTTP draft
-     * recommends {@code 294}, but clients that predate it may treat an unknown status as an error.
+     * recommends 294, but clients that predate it may treat an unknown status as an error.
      * Default 200.
      *
-     * @param partialSuccessStatus a 2xx status that allows a body, so not {@code 204} or {@code 205}
+     * @param partialSuccessStatus a 2xx status that allows a body, so not 204 or 205
      * @since 6.0.0
      */
     public void setPartialSuccessStatus(int partialSuccessStatus) {
@@ -97,6 +104,58 @@ public class GraphQLHttpConfiguration {
                     + partialSuccessStatus + " does not, so the data and errors of a partial success can be sent");
         }
         this.partialSuccessStatus = partialSuccessStatus;
+    }
+
+    /**
+     * @return the HTTP status code returned when an operation times out
+     * @since 6.0.0
+     */
+    public int getExecutionTimeoutStatus() {
+        return executionTimeoutStatus;
+    }
+
+    /**
+     * Sets the HTTP status code returned when an operation times out (for example {@code 504} or
+     * {@code 200}). Default {@value #DEFAULT_EXECUTION_TIMEOUT_STATUS}.
+     *
+     * @param executionTimeoutStatus an HTTP status in {@code 200..599} that allows a body
+     * @since 6.0.0
+     */
+    public void setExecutionTimeoutStatus(int executionTimeoutStatus) {
+        validateBodyStatus("graphql.http.execution-timeout-status", executionTimeoutStatus);
+        this.executionTimeoutStatus = executionTimeoutStatus;
+    }
+
+    /**
+     * @return the HTTP status code returned when execution is rejected by an executor, or
+     * {@code null} to use the default {@code 500}
+     * @since 6.0.0
+     */
+    public @Nullable Integer getExecutionRejectedStatus() {
+        return executionRejectedStatus;
+    }
+
+    /**
+     * Sets the HTTP status code returned when an executor rejects execution (for example
+     * {@code 503}). When unset, the default {@code 500} status is used.
+     *
+     * @param executionRejectedStatus an HTTP status in {@code 200..599} that allows a body, or {@code null}
+     * @since 6.0.0
+     */
+    public void setExecutionRejectedStatus(@Nullable Integer executionRejectedStatus) {
+        if (executionRejectedStatus != null) {
+            validateBodyStatus("graphql.http.execution-rejected-status", executionRejectedStatus);
+        }
+        this.executionRejectedStatus = executionRejectedStatus;
+    }
+
+    private static void validateBodyStatus(String property, int status) {
+        if (status < 200 || status > 599) {
+            throw new ConfigurationException(property + " must be an HTTP status between 200 and 599, not " + status);
+        }
+        if (status == 204 || status == 205 || status == 304) {
+            throw new ConfigurationException(property + " must allow a response body, which " + status + " does not");
+        }
     }
 
     /**
@@ -220,7 +279,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets whether a request may ask for a stream of server-sent events. Default {@value #DEFAULT_ENABLED}.
+         * Sets whether a request may ask for a stream of server-sent events. Default true.
          *
          * @param enabled whether server-sent events are enabled
          */
@@ -381,7 +440,7 @@ public class GraphQLHttpConfiguration {
 
         /**
          * Sets whether a multipart request must carry one of the preflight headers, with a
-         * non-empty value. {@code multipart/form-data} is a content type that a browser sends
+         * non-empty value. multipart/form-data is a content type that a browser sends
          * cross-origin without a CORS preflight, so without this check a page on another origin
          * can submit a mutation with the user's cookies. A browser sends a custom header only
          * after a preflight that the server's CORS configuration allowed.
@@ -404,14 +463,14 @@ public class GraphQLHttpConfiguration {
 
         /**
          * Sets the headers, any one of which satisfies the preflight requirement. Default
-         * {@code GraphQL-Require-Preflight}, {@code Apollo-Require-Preflight} and
-         * {@code X-Apollo-Operation-Name}.
+         * GraphQL-Require-Preflight, Apollo-Require-Preflight and
+         * X-Apollo-Operation-Name.
          *
-         * <p>Only these three headers are accepted, so this setting can narrow the list but not
+         * Only these three headers are accepted, so this setting can narrow the list but not
          * extend it. Whether a browser, extension or proxy adds some other header to a
          * cross-origin request without a CORS preflight cannot be known in general, and such a
          * header would let a cross-origin form post through. Names are matched without regard to
-         * case or surrounding whitespace and stored in their canonical form.</p>
+         * case or surrounding whitespace and stored in their canonical form.
          *
          * @param preflightHeaders the preflight header names
          * @throws ConfigurationException if the list is empty or names a header other than the

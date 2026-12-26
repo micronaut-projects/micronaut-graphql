@@ -44,7 +44,7 @@ final class ScalarChecks {
      */
     private static final Set<String> TEXT = Set.of(
             "java.io.File", "java.net.URI", "java.net.URL", "java.nio.charset.Charset", "java.nio.file.Path",
-            "java.time.Duration", "java.time.MonthDay", "java.time.OffsetTime", "java.time.Period", "java.time.Year",
+            "java.time.Duration", "java.time.MonthDay", "java.time.Period", "java.time.Year",
             "java.time.YearMonth", "java.time.ZoneId", "java.time.ZoneOffset", "java.util.Currency", "java.util.Locale");
 
     /**
@@ -73,7 +73,7 @@ final class ScalarChecks {
         return accepts(scalar, type) || switch (scalar) {
             case ScalarTypes.INT, ScalarTypes.FLOAT, ScalarTypes.BOOLEAN -> false;
             case ScalarTypes.ID -> isMapped(type, at) || at.hasAnnotation(GraphQLId.class)
-                    || type.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
+                    || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             default -> isMapped(type, at);
         };
     }
@@ -83,7 +83,7 @@ final class ScalarChecks {
      * the mapping says that the type has one value, which a coercer or a type converter knows
      */
     private boolean isMapped(ClassElement type, Element at) {
-        return scalars.customScalarName(at, type) != null || scalars.customScalarName(null, JavaTypes.resolved(type)) != null;
+        return scalars.customScalarName(at, type, false) != null || scalars.customScalarName(null, JavaTypes.resolved(type), false) != null;
     }
 
     /**

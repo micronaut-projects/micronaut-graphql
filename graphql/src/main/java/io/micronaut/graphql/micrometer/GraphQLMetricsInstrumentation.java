@@ -34,11 +34,11 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.GraphQLRequestObserver;
 import io.micronaut.graphql.GraphQLRequestOutcome;
+import io.micronaut.graphql.StreamErrors;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -115,15 +115,11 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
     }
 
     /**
-     * @return the simple name of the class of the exception, unwrapped from a
-     * {@link CompletionException}
+     * @return the simple name of the class of the exception, unwrapped from that of a
+     * stage
      */
     static String errorType(Throwable error) {
-        Throwable cause = error;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause.getClass().getSimpleName();
+        return StreamErrors.unwrap(error).getClass().getSimpleName();
     }
 
     /**

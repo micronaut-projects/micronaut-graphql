@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -76,6 +77,7 @@ final class ScalarTypes {
             entry("java.math.BigDecimal", "BigDecimal"),
             entry("java.time.LocalDate", "Date"),
             entry("java.time.LocalTime", "Time"),
+            entry("java.time.OffsetTime", "Time"),
             entry("java.time.LocalDateTime", "LocalDateTime"),
             entry("java.time.OffsetDateTime", DATE_TIME),
             entry("java.time.ZonedDateTime", DATE_TIME),
@@ -119,23 +121,25 @@ final class ScalarTypes {
     /**
      * @param at   the element that uses the type, if it can name a scalar for it
      * @param type a type
+     * @param id   whether the value is an {@code ID}, which a scalar that the build options map its
+     *             type to does not replace: a {@code long} with {@code @GraphQLId} is an {@code ID}
+     *             whatever scalar {@code long} is mapped to
      * @return the scalar that an annotation, or else the build options, map the type to, or
      * {@code null} for none
      */
-    @Nullable String customScalarName(@Nullable Element at, ClassElement type) {
+    @Nullable String customScalarName(@Nullable Element at, ClassElement type, boolean id) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
-            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
+            return annotatedName(at, type);
         }
-        if (type.getTypeAnnotationMetadata().hasAnnotation(GraphQLScalar.class)) {
-            return type.getTypeAnnotationMetadata().stringValue(GraphQLScalar.class)
-                    .filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
+        if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
+            return annotatedName(JavaTypes.typeAnnotationMetadata(type), type);
         }
         // the wildcard ? super Point has the name and the annotations of Point, but not only its values
         ClassElement mapped = JavaTypes.withoutWildcard(type);
         if (mapped.hasAnnotation(GraphQLScalar.class)) {
-            return mapped.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(mapped));
+            return annotatedName(mapped, mapped);
         }
-        return configuredScalars.get(mapped.getName());
+        return id ? null : configuredScalars.get(mapped.getName());
     }
 
     /**
@@ -160,6 +164,15 @@ final class ScalarTypes {
         if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
             return null;
         }
-        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(declaration));
+        return annotatedName(declaration, declaration);
+    }
+
+    /**
+     * @param annotations the annotations with {@code @GraphQLScalar}
+     * @param type        the type that they map to the scalar
+     * @return the name that {@code @GraphQLScalar} gives the scalar, or else the simple name of the type
+     */
+    private static String annotatedName(AnnotationMetadata annotations, ClassElement type) {
+        return annotations.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElseGet(() -> JavaTypes.simpleName(type));
     }
 }

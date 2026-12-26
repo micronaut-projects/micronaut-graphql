@@ -59,7 +59,7 @@ public class GraphQLTracingConfiguration implements Toggleable {
 
     /**
      * Sets whether spans of operations and data fetchers are recorded, when the application has
-     * an {@code OpenTelemetry} bean. Default {@value #DEFAULT_ENABLED}.
+     * an OpenTelemetry bean. Default true.
      *
      * @param enabled whether spans are recorded
      */

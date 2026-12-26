@@ -22,9 +22,10 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.SequencedSet;
+import java.util.Set;
 
 /**
  * The mismatches found between a module and its schema, reported once the whole module is
@@ -39,11 +40,11 @@ import java.util.SequencedSet;
  */
 final class Problems {
 
+    private final List<Problem> found = new ArrayList<>();
     /**
-     * Without repetitions, like the warnings, as when two uses of a generic class have the same problem.
+     * Without repetitions, as when two uses of a generic class have the same one.
      */
-    private final SequencedSet<Problem> found = new LinkedHashSet<>();
-    private final SequencedSet<Problem> warnings = new LinkedHashSet<>();
+    private final Set<Problem> warnings = new LinkedHashSet<>();
 
     /**
      * Records a mismatch.
@@ -114,9 +115,7 @@ final class Problems {
      * @param size how many of the first mismatches to keep
      */
     void truncate(int size) {
-        while (found.size() > size) {
-            found.removeLast();
-        }
+        found.subList(size, found.size()).clear();
     }
 
     /**
@@ -125,7 +124,8 @@ final class Problems {
      * @param context the visitor context
      */
     void report(VisitorContext context) {
-        for (Problem problem : found) {
+        // each once: two uses of a generic class have the same problem
+        for (Problem problem : new LinkedHashSet<>(found)) {
             context.fail(problem.message(), problem.element());
         }
         for (Problem warning : warnings) {

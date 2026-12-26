@@ -25,7 +25,6 @@ import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLName;
-import io.micronaut.graphql.binding.InputValue;
 import io.micronaut.inject.ExecutableMethod;
 import jakarta.inject.Singleton;
 import jakarta.validation.ConstraintViolation;

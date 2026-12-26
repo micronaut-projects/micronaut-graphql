@@ -18,7 +18,6 @@ package io.micronaut.graphql.processor;
 import graphql.language.EnumTypeDefinition;
 import graphql.language.EnumValueDefinition;
 import graphql.schema.idl.TypeDefinitionRegistry;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
@@ -33,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Checks the Java enums of a module against the enums of the schema, and binds the values of the
@@ -43,7 +43,6 @@ import java.util.Set;
 final class EnumBindings {
 
     private final TypeDefinitionRegistry registry;
-    private final Set<String> externalEnumValues;
     private final Problems problems;
     private final Set<String> checkedEnums;
     /**
@@ -53,9 +52,11 @@ final class EnumBindings {
      */
     private final Set<String> enumValues;
     /**
-     * For each schema enum, the Java constant each of its values is bound to, with what binds it.
+     * The Java constants that each schema enum value, as {@code Enum.VALUE}, is bound to, with what
+     * binds them, starting with those of the Java enums of the modules on the classpath. The lists
+     * are not modified, as copies share them.
      */
-    private final Map<String, Map<String, List<EnumBinding>>> enumConstants;
+    private final Map<String, List<EnumBinding>> enumConstants;
 
     /**
      * @param registry           the types of the schema
@@ -64,13 +65,20 @@ final class EnumBindings {
      * @param problems           where the mismatches are recorded
      */
     EnumBindings(TypeDefinitionRegistry registry, Set<String> externalEnumValues, Problems problems) {
-        this(registry, externalEnumValues, problems, new HashSet<>(), new LinkedHashSet<>(), new HashMap<>());
+        this(registry, problems, new HashSet<>(), new LinkedHashSet<>(), new HashMap<>());
+        for (String line : externalEnumValues) {
+            int equals = line.indexOf('=');
+            if (equals > 0) {
+                String constant = line.substring(equals + 1);
+                // each constant that a dependency binds the value to, not only the first found
+                addConstant(line.substring(0, equals), new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
+            }
+        }
     }
 
-    private EnumBindings(TypeDefinitionRegistry registry, Set<String> externalEnumValues, Problems problems, Set<String> checkedEnums,
-                         Set<String> enumValues, Map<String, Map<String, List<EnumBinding>>> enumConstants) {
+    private EnumBindings(TypeDefinitionRegistry registry, Problems problems, Set<String> checkedEnums, Set<String> enumValues,
+                         Map<String, List<EnumBinding>> enumConstants) {
         this.registry = registry;
-        this.externalEnumValues = externalEnumValues;
         this.problems = problems;
         this.checkedEnums = checkedEnums;
         this.enumValues = enumValues;
@@ -81,13 +89,8 @@ final class EnumBindings {
      * @return a copy with what the checks have recorded so far, for checks that may be undone
      */
     EnumBindings copy() {
-        Map<String, Map<String, List<EnumBinding>>> constants = new HashMap<>();
-        enumConstants.forEach((enumName, bindings) -> {
-            Map<String, List<EnumBinding>> copy = new HashMap<>();
-            bindings.forEach((value, bound) -> copy.put(value, new ArrayList<>(bound)));
-            constants.put(enumName, copy);
-        });
-        return new EnumBindings(registry, externalEnumValues, problems, new HashSet<>(checkedEnums), new LinkedHashSet<>(enumValues), constants);
+        return new EnumBindings(registry, problems, new HashSet<>(checkedEnums), new LinkedHashSet<>(enumValues),
+                new HashMap<>(enumConstants));
     }
 
     /**
@@ -139,10 +142,10 @@ final class EnumBindings {
      */
     private String checkConstant(EnumConstantElement constant, EnumElement type, EnumTypeDefinition enumType,
                                  Map<String, EnumValueDefinition> schemaValues) {
-        String name = constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName());
+        String name = JavaTypes.graphQLName(constant, constant.getName());
         EnumValueDefinition schemaValue = schemaValues.get(name);
         EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
-        EnumBinding conflict = bind(enumType.getName(), name, bound);
+        EnumBinding conflict = bind(enumType.getName() + "." + name, bound);
         if (conflict != null) {
             // the runtime converts an enum value to a single constant name for every Java enum
             problems.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + conflict.boundBy()
@@ -158,44 +161,29 @@ final class EnumBindings {
     }
 
     /**
+     * @param value the enum value, as {@code Enum.VALUE}
      * @return the first binding of the value to another constant, if any
      */
-    private @Nullable EnumBinding bind(String enumName, String value, EnumBinding bound) {
-        List<EnumBinding> bindings = enumConstants(enumName).computeIfAbsent(value, name -> new ArrayList<>());
+    private @Nullable EnumBinding bind(String value, EnumBinding bound) {
         // every binding is checked, those of all the dependencies included, so that the
         // order of the classpath does not decide whether a conflict is found
-        EnumBinding conflict = bindings.stream()
+        EnumBinding conflict = enumConstants.getOrDefault(value, List.of()).stream()
                 .filter(previous -> !previous.constant().equals(bound.constant()))
                 .findFirst()
                 .orElse(null);
-        if (bindings.stream().noneMatch(previous -> previous.constant().equals(bound.constant()))) {
-            bindings.add(bound);
-        }
-        enumValues.add(enumName + "." + value + "=" + bound.constant());
+        addConstant(value, bound);
+        enumValues.add(value + "=" + bound.constant());
         return conflict;
     }
 
     /**
-     * The constants that the values of a schema enum are bound to, starting with those of the
-     * Java enums of the modules on the classpath.
+     * Adds a constant that an enum value is bound to, unless it is known.
      */
-    private Map<String, List<EnumBinding>> enumConstants(String enumName) {
-        return enumConstants.computeIfAbsent(enumName, name -> {
-            Map<String, List<EnumBinding>> constants = new HashMap<>();
-            String prefix = name + ".";
-            for (String line : externalEnumValues) {
-                int equals = line.indexOf('=');
-                if (line.startsWith(prefix) && equals > prefix.length()) {
-                    String constant = line.substring(equals + 1);
-                    List<EnumBinding> bindings = constants.computeIfAbsent(line.substring(prefix.length(), equals), value -> new ArrayList<>());
-                    // each constant that a dependency binds the value to, not only the first found
-                    if (bindings.stream().noneMatch(binding -> binding.constant().equals(constant))) {
-                        bindings.add(new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
-                    }
-                }
-            }
-            return constants;
-        });
+    private void addConstant(String value, EnumBinding bound) {
+        List<EnumBinding> bindings = enumConstants.getOrDefault(value, List.of());
+        if (bindings.stream().noneMatch(previous -> previous.constant().equals(bound.constant()))) {
+            enumConstants.put(value, Stream.concat(bindings.stream(), Stream.of(bound)).toList());
+        }
     }
 
     private List<EnumValueDefinition> enumValues(String typeName) {

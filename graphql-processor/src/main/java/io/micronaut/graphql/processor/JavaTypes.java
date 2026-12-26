@@ -17,6 +17,8 @@ package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
@@ -29,16 +31,17 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.WildcardElement;
-
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 
@@ -54,7 +57,8 @@ final class JavaTypes {
     static final String OPTIONAL_INT = "java.util.OptionalInt";
     static final String OPTIONAL_LONG = "java.util.OptionalLong";
     static final String OPTIONAL_DOUBLE = "java.util.OptionalDouble";
-    static final String INPUT_VALUE = "io.micronaut.graphql.binding.InputValue";
+    static final String INPUT_VALUE = "io.micronaut.graphql.InputValue";
+    static final String DATA_FETCHER_RESULT = "graphql.execution.DataFetcherResult";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     static final String CONTINUATION = "kotlin.coroutines.Continuation";
     static final String NULL_MARKED = "org.jspecify.annotations.NullMarked";
@@ -81,6 +85,16 @@ final class JavaTypes {
 
     private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
 
+    /**
+     * The annotations whose access rules are checked for resolver methods, and for the properties
+     * that the default property fetcher reads through bean introspection.
+     */
+    static final List<String> ACCESS_ANNOTATIONS = List.of(
+            SECURED,
+            ROLES_ALLOWED,
+            PERMIT_ALL,
+            DENY_ALL);
+
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
     /**
@@ -96,15 +110,24 @@ final class JavaTypes {
      */
     private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
 
+    private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
     /**
-     * The annotations whose access rules are checked for resolver methods, and for the properties
-     * that the default property fetcher reads through bean introspection.
+     * The member of {@link GraphQLName} and {@link GraphQLIgnore} for the input type of a class.
      */
-    static final List<String> ACCESS_ANNOTATIONS = List.of(
-            SECURED,
-            ROLES_ALLOWED,
-            PERMIT_ALL,
-            DENY_ALL);
+    private static final String INPUT = "input";
+    /**
+     * The {@code @Name} of MicroProfile GraphQL, by name: the processor does not depend on its API.
+     */
+    private static final String MICROPROFILE_NAME = "org.eclipse.microprofile.graphql.Name";
+
+    /**
+     * Whether the mappers of Micronaut GraphQL for MicroProfile map the annotations of the
+     * compilation: they are with the processor, on the annotation processor path, when its
+     * {@code NameMapper} can be loaded where this class is.
+     */
+    private static final boolean MICROPROFILE_MAPPED = isLoadable("io.micronaut.graphql.microprofile.NameMapper");
+
+    private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
 
     /**
      * Types that give one value later.
@@ -354,17 +377,111 @@ final class JavaTypes {
     }
 
     /**
+     * The bean properties of a class, each with the GraphQL annotations of the primary constructor's
+     * parameter of the same name. Kotlin puts an annotation that a parameter may have, such as
+     * {@code @GraphQLId} on a {@code val} of a data class, on the constructor parameter only, where
+     * the annotations of the property would otherwise miss it.
+     *
+     * @param type a class
+     * @return its bean properties
+     */
+    static List<PropertyElement> beanProperties(ClassElement type) {
+        List<PropertyElement> properties;
+        try {
+            properties = type.getBeanProperties();
+        } catch (IllegalStateException e) {
+            // JavaFieldElement#getGenericType in @NullMarked generic Java types (such as Edge<T>)
+            // can throw when T resolves to a Python ClassElement whose type annotations cannot be mutated.
+            return List.of();
+        }
+        Map<String, ParameterElement> parameters = new HashMap<>();
+        type.getPrimaryConstructor().ifPresent(constructor -> {
+            for (ParameterElement parameter : constructor.getParameters()) {
+                parameters.put(parameter.getName(), parameter);
+            }
+        });
+        if (parameters.isEmpty()) {
+            return properties;
+        }
+        for (PropertyElement property : properties) {
+            ParameterElement parameter = parameters.get(property.getName());
+            if (parameter != null) {
+                annotate(property, parameter);
+            }
+        }
+        return properties;
+    }
+
+    /**
+     * Gives a property the GraphQL annotations of a constructor parameter that it does not have.
+     */
+    private static void annotate(PropertyElement property, ParameterElement parameter) {
+        for (String annotation : parameter.getAnnotationNames()) {
+            if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
+                parameter.findAnnotation(annotation).ifPresent(value -> {
+                    try {
+                        property.annotate(value);
+                    } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                        // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
+                    }
+                });
+            }
+        }
+    }
+
+    /**
      * @param type a class
      * @param name the name of one of its properties or record components
-     * @return whether the property is annotated with {@code @GraphQLIgnore}
+     * @return whether the property is left out of the input type of the class
      */
     static boolean isIgnored(ClassElement type, String name) {
+        // @GraphQLIgnore cannot target a constructor parameter, so the properties themselves have it
         for (PropertyElement property : type.getBeanProperties()) {
             if (property.getName().equals(name)) {
-                return property.hasAnnotation("io.micronaut.graphql.annotation.GraphQLIgnore");
+                return isIgnoredInput(property);
             }
         }
         return false;
+    }
+
+    /**
+     * @param property a property
+     * @return whether {@code @GraphQLIgnore} leaves it out of the input type of its class
+     */
+    static boolean isIgnoredInput(Element property) {
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, INPUT).orElse(true);
+    }
+
+    /**
+     * @param element the constructor parameter or the property of an input field
+     * @return the default value, as a constant GraphQL value, that Micronaut GraphQL for
+     * MicroProfile gives an input field with a JSON object or list, or another default that
+     * {@code @Bindable} cannot carry, as the {@code @DefaultValue} of MicroProfile GraphQL, or
+     * {@code null} for none
+     * @see BindableDefaults
+     */
+    static @Nullable String inputDefaultValue(Element element) {
+        return element.stringValue(GraphQLInputDefault.class).orElse(null);
+    }
+
+    /**
+     * @param property a property
+     * @return whether {@code @GraphQLIgnore} leaves it out of the object type of its class
+     */
+    static boolean isIgnoredOutput(Element property) {
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "output").orElse(true);
+    }
+
+    /**
+     * @param type a class used as an input type
+     * @return the name of its input type: {@code @GraphQLName(input = ...)}, or else its GraphQL
+     * name with {@code Input} appended, unless the name already ends with {@code Input}
+     */
+    static String inputName(ClassElement type) {
+        return type.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).orElseGet(() -> {
+            String name = graphQLName(type);
+            return name.endsWith("Input") ? name : name + "Input";
+        });
     }
 
     /**
@@ -439,7 +556,7 @@ final class JavaTypes {
      * {@code Optional} of one
      */
     private static boolean isPrincipal(ClassElement type) {
-        if (type.getName().equals(OPTIONAL)) {
+        if (isNamed(type, OPTIONAL)) {
             return type.getFirstTypeArgument().filter(argument -> argument.isAssignable(PRINCIPAL)).isPresent();
         }
         return type.isAssignable(PRINCIPAL);
@@ -537,17 +654,6 @@ final class JavaTypes {
     }
 
     /**
-     * @param method a method
-     * @return the method with its own annotations, and those of the methods it overrides, only: the
-     * annotations of a {@link MethodElement} otherwise include those of its class
-     */
-    static MethodElement withoutClassAnnotations(MethodElement method) {
-        // only a hierarchy replaces the annotations of the class too
-        return method.withAnnotationMetadata(
-                new AnnotationMetadataHierarchy(AnnotationMetadata.EMPTY_METADATA, method.getMethodAnnotationMetadata()));
-    }
-
-    /**
      * @param type a wildcard, or a type variable or an optional value that is given one
      * @return the type that its values have, such as the {@code Book} of {@code ? extends Book}, or
      * {@code null} if nothing tells it: for {@code ?}, and for {@code ? super Book}, whose values
@@ -569,6 +675,29 @@ final class JavaTypes {
             return bound == null || bound == type ? null : bound(bound);
         }
         return type.getName().equals(OBJECT) ? null : type;
+    }
+
+    /**
+     * @param method a method
+     * @return the method with its own annotations, and those of the methods it overrides, only: the
+     * annotations of a {@link MethodElement} otherwise include those of its class
+     */
+    static MethodElement withoutClassAnnotations(MethodElement method) {
+        // only a hierarchy replaces the annotations of the class too
+        return method.withAnnotationMetadata(
+                new AnnotationMetadataHierarchy(AnnotationMetadata.EMPTY_METADATA, method.getMethodAnnotationMetadata()));
+    }
+
+    /**
+     * @param type a type
+     * @return the type annotation metadata, or {@link AnnotationMetadata#EMPTY_METADATA} when the backend (e.g. Python) does not support type-use annotations
+     */
+    static AnnotationMetadata typeAnnotationMetadata(ClassElement type) {
+        try {
+            return type.getTypeAnnotationMetadata();
+        } catch (UnsupportedOperationException | IllegalStateException e) {
+            return AnnotationMetadata.EMPTY_METADATA;
+        }
     }
 
     /**
@@ -647,7 +776,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the element or its type
      */
     static boolean isNullable(Element element, ClassElement type) {
-        return isNullable(element.getAnnotationMetadata()) || isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(element.getAnnotationMetadata()) || isNullable(typeAnnotationMetadata(type));
     }
 
     /**
@@ -673,7 +802,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the type
      */
     static boolean isNullableType(ClassElement type) {
-        return isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(typeAnnotationMetadata(type)) || "NULLABLE".equals(kotlinNullability(type));
     }
 
     /**
@@ -683,7 +812,7 @@ final class JavaTypes {
      * without a {@code @Nullable} annotation
      */
     static boolean isNonNull(Element element, ClassElement type) {
-        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(type.getTypeAnnotationMetadata())) {
+        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(typeAnnotationMetadata(type))) {
             return true;
         }
         if (isNullable(element, type)) {
@@ -697,7 +826,44 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return hasNonNullAnnotation(type.getTypeAnnotationMetadata());
+        return hasNonNullAnnotation(typeAnnotationMetadata(type)) || isKotlinNonNull(type);
+    }
+
+    private static boolean isKotlinNonNull(ClassElement type) {
+        return "NOT_NULL".equals(kotlinNullability(type));
+    }
+
+    /**
+     * The nullability that a Kotlin type declares, when KSP compiles it. Kotlin compiles no
+     * nullability annotation onto a type argument, such as the {@code Book} of {@code List<Book>},
+     * but KSP gives its type, whose nullability Micronaut's element of it does not expose. A type
+     * that Java declares has the platform nullability, which says nothing, as a Java type without
+     * annotations does.
+     *
+     * @param type a type
+     * @return {@code NULLABLE}, {@code NOT_NULL} or {@code PLATFORM} for a type that KSP compiles,
+     * otherwise {@code null}
+     */
+    private static @Nullable String kotlinNullability(ClassElement type) {
+        if (!isKotlinClassElement(type.getClass())) {
+            return null;
+        }
+        try {
+            Object kotlinType = type.getClass().getMethod("getKotlinType").invoke(type);
+            Object nullability = KspSources.method(kotlinType, "getNullability").invoke(kotlinType);
+            return nullability == null ? null : nullability.toString();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean isKotlinClassElement(Class<?> type) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (current.getName().equals(KOTLIN_CLASS_ELEMENT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -748,10 +914,10 @@ final class JavaTypes {
         if (isNullableType(type) || !nested && isNullable(at.getAnnotationMetadata())) {
             return false;
         }
-        return hasNonNullAnnotation(type.getTypeAnnotationMetadata(), false)
+        return hasNonNullAnnotation(typeAnnotationMetadata(type), false)
                 || !nested && hasNonNullAnnotation(at.getAnnotationMetadata(), false)
                 // whether the value of a type variable is nullable depends on its type argument
-                || !(type instanceof GenericPlaceholderElement) && isNullMarked(at);
+                || !(type instanceof GenericPlaceholderElement) && (isNullMarked(at) || isKotlinNonNull(type));
     }
 
     /**
@@ -815,20 +981,119 @@ final class JavaTypes {
 
     /**
      * @param type a type
-     * @return its own simple name, without the names of the classes it is nested in, as
-     * {@link Class#getSimpleName()} gives it to the runtime
+     * @return its simple name as {@link Class#getSimpleName()} gives it at runtime: without the
+     * names of the classes that enclose a nested class
      */
     static String simpleName(ClassElement type) {
         String name = type.getSimpleName();
-        return name.substring(name.lastIndexOf('$') + 1);
+        if (type.isInner()) {
+            int nested = name.lastIndexOf('$');
+            if (nested >= 0) {
+                return name.substring(nested + 1);
+            }
+        }
+        return name;
     }
 
     /**
-     * @param element a parameter or property
+     * The GraphQL name of a parameter, a property or an enum constant: its {@link GraphQLName},
+     * else its Java name. When the mappers of MicroProfile GraphQL are with the processor, its
+     * {@code @Name} takes precedence.
+     *
+     * <p>Micronaut GraphQL for MicroProfile maps both {@code @Name} and the {@code @JsonbProperty}
+     * of JSON-B onto {@link GraphQLName}, and the annotation metadata keeps the value of the one
+     * the element declares first. MicroProfile GraphQL gives {@code @Name} the precedence, as its
+     * visitor does for the classes of the compilation: so does this, for the classes of the
+     * classpath, which the visitor does not see. Without the mappers, {@code @Name} names nothing,
+     * since the runtime does not read it either: an element with a {@link GraphQLName} and a
+     * {@code @Name} is named by its {@link GraphQLName}.</p>
+     *
+     * @param element a parameter, a property or an enum constant
      * @param name    its Java name
      * @return its GraphQL name
      */
     static String graphQLName(Element element, String name) {
-        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
+        Optional<String> graphQLName = Optional.empty();
+        if (MICROPROFILE_MAPPED) {
+            if (element instanceof PropertyElement property) {
+                graphQLName = property.getReadMethod().flatMap(JavaTypes::declaredMicroProfileName)
+                        .or(() -> property.getField().flatMap(JavaTypes::declaredMicroProfileName));
+            } else {
+                graphQLName = declaredMicroProfileName(element);
+            }
+        }
+        return graphQLName
+                .or(() -> element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                .orElse(name);
+    }
+
+    private static Optional<String> declaredMicroProfileName(Element element) {
+        return element.findDeclaredAnnotation(MICROPROFILE_NAME)
+                .flatMap(a -> a.stringValue())
+                .filter(s -> !s.isEmpty());
+    }
+
+    /**
+     * @return whether the mappers of Micronaut GraphQL for MicroProfile are on the annotation processor path
+     */
+    static boolean isMicroProfileMapped() {
+        return MICROPROFILE_MAPPED;
+    }
+
+    private static boolean isLoadable(String className) {
+        try {
+            Class.forName(className, false, JavaTypes.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /**
+     * @param element a constructor parameter or property of an input class
+     * @param name    its Java name
+     * @return its name as a field of the input type: {@code @GraphQLName(input = ...)}, or else its GraphQL name
+     */
+    static String inputName(Element element, String name) {
+        if (MICROPROFILE_MAPPED && element instanceof PropertyElement property) {
+            Optional<String> mpInput = property.getWriteMethod().flatMap(JavaTypes::declaredMicroProfileName)
+                    .or(() -> property.getField().flatMap(JavaTypes::declaredMicroProfileName));
+            if (mpInput.isPresent()) {
+                return mpInput.get();
+            }
+            Optional<String> explicitInput = property.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty());
+            if (explicitInput.isPresent()) {
+                return explicitInput.get();
+            }
+            if (property.getReadMethod().flatMap(JavaTypes::declaredMicroProfileName).isPresent()) {
+                return name;
+            }
+        }
+        return element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty())
+                .orElseGet(() -> graphQLName(element, name));
+    }
+
+    /**
+     * @param type      a class used as an input type
+     * @param parameter a parameter of its primary constructor
+     * @return the parameter's name as a field of the input type: by its own {@code @GraphQLName}, or else
+     * as the property of the same name is named in the input type, so that a property has one input name
+     * whether it is set through the constructor or through its setter
+     */
+    static String inputName(ClassElement type, ParameterElement parameter) {
+        if (hasName(parameter)) {
+            return inputName(parameter, parameter.getName());
+        }
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (property.getName().equals(parameter.getName())) {
+                return inputName(property, property.getName());
+            }
+        }
+        return parameter.getName();
+    }
+
+    private static boolean hasName(Element element) {
+        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+                || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent();
     }
 }

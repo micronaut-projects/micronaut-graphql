@@ -15,16 +15,24 @@
  */
 package io.micronaut.graphql.processor;
 
+import graphql.language.Argument;
+import graphql.language.Definition;
+import graphql.language.Description;
+import graphql.language.Directive;
+import graphql.language.ScalarTypeDefinition;
+import graphql.language.StringValue;
+import graphql.parser.Parser;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.GraphQLDeprecated;
 import io.micronaut.graphql.annotation.GraphQLDirective;
 import io.micronaut.inject.ast.Element;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Renders GraphQL SDL descriptions, deprecation directives, and custom schema directives for
+ * Builds GraphQL AST descriptions, deprecation directives, and custom schema directives for
  * {@link SchemaGenerator}.
  *
  * @since 6.0.0
@@ -32,100 +40,104 @@ import java.util.List;
 final class SchemaFormatting {
 
     private static final String KOTLIN_DEPRECATED = "kotlin.Deprecated";
-    private static final String BLOCK_QUOTES = "\"\"\"";
 
     private SchemaFormatting() {
     }
 
     /**
-     * @param description the description, if any
-     * @param indent      the indentation of the definition it describes
-     * @return the description as a block string on lines of its own, before the definition: on
-     * one line if it has one, and otherwise with each of its lines indented as the definition
+     * A description, see {@link Descriptions}. One of a single line is printed as an escaped
+     * string, and one of several lines as a block string, which {@link SchemaPrinter} writes on
+     * lines of its own, escaped, so that no text can end it early.
+     *
+     * @param text the text of the description, if any
+     * @return the description, if any
      */
-    static String description(@Nullable String description, String indent) {
-        if (description == null) {
-            return "";
-        }
-        String text = description.replace(BLOCK_QUOTES, "\\" + BLOCK_QUOTES);
-        // a description that ends with a quote would run into the closing quotes on its line, and
-        // one that ends with a backslash would escape them
-        if (!text.contains("\n") && !text.endsWith("\"") && !text.endsWith("\\")) {
-            return indent + BLOCK_QUOTES + text + BLOCK_QUOTES + "\n";
-        }
-        StringBuilder block = new StringBuilder(indent).append(BLOCK_QUOTES).append('\n');
-        text.lines().forEach(line -> block.append(line.isBlank() ? "" : indent + line).append('\n'));
-        return block.append(indent).append(BLOCK_QUOTES).append('\n').toString();
+    static @Nullable Description description(@Nullable String text) {
+        return text == null ? null : new Description(text, null, text.contains("\n"));
     }
 
     /**
-     * @param description the description, if any
-     * @return the description as a string before the definition of an argument or input field, on
-     * its line
+     * The directives of a field, an argument, an input field or an enum value: those that
+     * {@code @GraphQLDirective} names, and {@code @deprecated} for an element that is deprecated.
      */
-    static String inlineDescription(@Nullable String description) {
-        return description == null ? "" : quote(description) + " ";
+    static List<Directive> directives(Element element, InvalidDirectives invalid) {
+        return directives(element, invalid, null);
     }
 
-    static String quote(String text) {
-        StringBuilder quoted = new StringBuilder("\"");
-        for (char c : text.toCharArray()) {
-            switch (c) {
-                case '"' -> quoted.append("\\\"");
-                case '\\' -> quoted.append("\\\\");
-                case '\n' -> quoted.append("\\n");
-                case '\r' -> quoted.append("\\r");
-                case '\t' -> quoted.append("\\t");
-                default -> quoted.append(c);
+    /**
+     * @param element       an element of the schema
+     * @param invalid       reports the directives that are invalid
+     * @param javadocReason the reason that the {@code @deprecated} tag of its documentation comment
+     *                      gives, which {@link Deprecated} has none of its own for, if any
+     * @return the directives of the element, as {@link #directives(Element, InvalidDirectives)}
+     */
+    static List<Directive> directives(Element element, InvalidDirectives invalid, @Nullable String javadocReason) {
+        List<Directive> directives = new ArrayList<>();
+        Directive deprecated = deprecatedDirective(element, javadocReason);
+        if (deprecated != null) {
+            directives.add(deprecated);
+        }
+        directives.addAll(declaredDirectives(element, invalid));
+        return directives;
+    }
+
+    /**
+     * The directives of a type: those that {@code @GraphQLDirective} names. A deprecated Java
+     * type gives no {@code @deprecated}, which GraphQL allows only on fields, arguments, input
+     * fields and enum values.
+     */
+    static List<Directive> typeDirectives(Element type, InvalidDirectives invalid) {
+        return declaredDirectives(type, invalid);
+    }
+
+    /**
+     * @param directive a directive
+     * @return its text, without the white space around it
+     */
+    static String text(AnnotationValue<GraphQLDirective> directive) {
+        return directive.stringValue().orElse("").trim();
+    }
+
+    private static List<Directive> declaredDirectives(Element element, InvalidDirectives invalid) {
+        List<Directive> directives = new ArrayList<>();
+        for (AnnotationValue<GraphQLDirective> value : element.getAnnotationValuesByType(GraphQLDirective.class)) {
+            String text = text(value);
+            if (text.isEmpty()) {
+                continue;
             }
+            String normalized = text.startsWith("@") ? text : "@" + text;
+            List<Definition> definitions;
+            try {
+                definitions = Parser.parse("scalar _ " + normalized).getDefinitions();
+            } catch (RuntimeException e) {
+                invalid.report(text, e.getMessage(), element);
+                continue;
+            }
+            if (definitions.size() != 1 || !(definitions.get(0) instanceof ScalarTypeDefinition scalar)) {
+                // text after the directives, such as "tag scalar Extra", parses as further definitions
+                invalid.report(text, "it may contain only directives", element);
+                continue;
+            }
+            directives.addAll(scalar.getDirectives());
         }
-        return quoted.append('"').toString();
+        return directives;
     }
 
-    /**
-     * @param element         an element of the schema
-     * @param javadocReason   the reason that the {@code @deprecated} tag of its documentation comment
-     *                        gives, which {@link Deprecated} has none of its own for, if any
-     * @return the {@code @deprecated} directive of the element, with the reason of
-     * {@code @GraphQLDeprecated} or of Kotlin's {@code @Deprecated}, if it is deprecated
-     */
-    static String deprecated(Element element, @Nullable String javadocReason) {
+    private static @Nullable Directive deprecatedDirective(Element element, @Nullable String javadocReason) {
+        String reason = null;
         if (element.hasAnnotation(GraphQLDeprecated.class)) {
-            return deprecated(element.stringValue(GraphQLDeprecated.class).map(String::trim).filter(s -> !s.isEmpty()).orElse(null));
+            reason = element.stringValue(GraphQLDeprecated.class).orElse("").trim();
+        } else if (element.hasAnnotation(KOTLIN_DEPRECATED)) {
+            reason = element.stringValue(KOTLIN_DEPRECATED, "message").orElse("").trim();
+        } else if (element.hasAnnotation(Deprecated.class)) {
+            reason = javadocReason;
+        } else {
+            return null;
         }
-        if (element.hasAnnotation(KOTLIN_DEPRECATED)) {
-            return deprecated(element.stringValue(KOTLIN_DEPRECATED, "message").map(String::trim).filter(s -> !s.isEmpty()).orElse(null));
+        Directive.Builder builder = Directive.newDirective().name("deprecated");
+        if (reason != null && !reason.isEmpty()) {
+            builder.argument(Argument.newArgument("reason", StringValue.newStringValue(reason).build()).build());
         }
-        return element.hasAnnotation(Deprecated.class) ? deprecated(javadocReason) : "";
-    }
-
-    private static String deprecated(@Nullable String reason) {
-        return reason == null ? " @deprecated" : " @deprecated(reason: " + quote(reason) + ")";
-    }
-
-    static String directives(Element element) {
-        List<AnnotationValue<GraphQLDirective>> values = element.getAnnotationValuesByType(GraphQLDirective.class);
-        if (values.isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (AnnotationValue<GraphQLDirective> value : values) {
-            String text = value.stringValue().orElse("").trim();
-            if (!text.isEmpty()) {
-                sb.append(' ').append(text.startsWith("@") ? text : "@" + text);
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * @param header the start of a definition, such as {@code type Book}
-     * @param lines  its fields, each with the indentation and the description it has
-     * @return the definition of the header with the fields as its body, and a line break after it
-     */
-    static String block(String header, Iterable<String> lines) {
-        StringBuilder sdl = new StringBuilder(header).append(" {\n");
-        lines.forEach(line -> sdl.append(line).append('\n'));
-        return sdl.append("}\n").toString();
+        return builder.build();
     }
 }

@@ -35,11 +35,28 @@ include "graphql-annotations"
 include "graphql-processor"
 include "graphql-bom"
 include "graphql-test"
+include "graphql-microprofile"
 
 include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'
 include 'docs-examples:hello-world-kotlin'
 include 'docs-examples:hello-world-python'
+include 'docs-examples:guide-java'
+include 'docs-examples:code-first-java'
+include 'docs-examples:security-java'
+include 'docs-examples:microprofile-java'
+include 'docs-examples:guide-kotlin'
+include 'docs-examples:code-first-kotlin'
+include 'docs-examples:security-kotlin'
+include 'docs-examples:microprofile-kotlin'
+include 'docs-examples:guide-groovy'
+include 'docs-examples:code-first-groovy'
+include 'docs-examples:security-groovy'
+include 'docs-examples:microprofile-groovy'
+include 'docs-examples:guide-python'
+include 'docs-examples:code-first-python'
+include 'docs-examples:security-python'
+include 'docs-examples:microprofile-python'
 
 [
         "chat",
@@ -61,6 +78,8 @@ include 'test-suite-binding-kotlin'
 include 'test-suite-codefirst'
 include 'test-suite-security'
 include 'test-suite-observability'
+include 'test-suite-microprofile'
+include 'test-suite-microprofile-tck'
 include 'test-suite-binding-ksp'
 include 'test-suite-incremental'
 include 'test-suite-http-conformance'

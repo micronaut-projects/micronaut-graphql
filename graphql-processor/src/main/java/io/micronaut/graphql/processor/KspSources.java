@@ -153,6 +153,14 @@ final class KspSources {
     }
 
     /**
+     * @return a public method without parameters of an interface of the object, which its class,
+     * internal to KSP, may not give access to
+     */
+    static Method method(Object object, String name) throws NoSuchMethodException {
+        return method(object, name, 0);
+    }
+
+    /**
      * @return a public method of an interface of the object, which its class, internal to KSP,
      * may not give access to
      */

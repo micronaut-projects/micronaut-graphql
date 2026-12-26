@@ -1,0 +1,179 @@
+A `@GraphQLApi` annotated with https://microprofile.io/specifications/microprofile-graphql/[MicroProfile GraphQL] compiles directly to Micronaut GraphQL bindings. `micronaut-graphql-microprofile` translates MicroProfile GraphQL annotations at compile time, and `micronaut-graphql-processor` binds, validates, and generates schemas with zero runtime reflection. At runtime, the module maps MicroProfile GraphQL's configuration and exceptions (see <<microprofile-runtime, Runtime behavior>>).
+
+Add `micronaut-graphql-microprofile` alongside the annotation processor and to the classpath, and include the MicroProfile GraphQL API:
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
+
+dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="annotationProcessor"]
+
+dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="implementation"]
+
+dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",scope="implementation"]
+
+Annotate domain and input classes with `@Serdeable` or `@Introspected` so the processor and runtime can read and instantiate them without reflection. A model class compiled by another module of the application is named, and its fields left out, as its annotations say, but compile that module with `micronaut-graphql-microprofile` on its annotation processor path too, so its bean introspection reads the same names:
+
+snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprofile", tags="clazz"]
+<1> The query `allHeroes`, named by the annotation value, `@Name`, or method name without `get`, `set` (mutations only), or `is` (`boolean` queries/fields only).
+<2> A `@Source` parameter turns a method into a `@Field` resolver; `List<Hero>` makes it `@Batched`. Pairing `@Source` with `@Query` or `@Mutation` exposes it as both a root field (accepting the source or list as an argument) and an object field.
+<3> Argument `@DefaultValue` supports string literals, numbers, booleans, enum constants, temporal/UUID values, and JSON arrays or objects for lists and input types. The argument's declared type picks the parsing, so a `String` default such as `"[draft]"` is the string itself. As in MicroProfile GraphQL, an argument with a default value is nullable, even a primitive or `@NonNull` one: a client may omit it or send `null` for the default.
+
+== Annotation mapping
+
+|===
+|MicroProfile GraphQL |Micronaut GraphQL
+
+|`@GraphQLApi`
+|`@GraphQLApi` singleton bean
+
+|CDI `@ApplicationScoped`, `@RequestScoped`, `@Dependent`
+|`@Singleton`, `@RequestScope`, `@Prototype`; a `@Dependent` `@GraphQLApi` class is a `@Singleton`, as MicroProfile GraphQL treats it, so its state lasts from one call to the next
+
+|`@Query`, `@Mutation`, and the `@Subscription` of MicroProfile GraphQL 2.1 or SmallRye GraphQL
+|`@Query`, `@Mutation`, `@Subscription`
+
+|Method with `@Source` parameter
+|`@Field` (plus `@Batched` for `List<T>` source)
+
+|`@Name`, and names on `@Type`, `@Interface`, `@Enum`, which take precedence over `@Name`
+|`@GraphQLName`
+
+|`@Input`, or `@Name`, or `<SimpleName>Input`
+|`@GraphQLName(input = ...)`
+
+|`@Name` on field, getter, or setter, and `@Query` with a name on a getter of a model class
+|Renamed property in object type, input type, or both; `@Query` renames it in the object type, unless `@Name` is on the getter too
+
+|`@Description`
+|`@GraphQLDescription`, which wins over a documentation comment. As in code-first, an element without one takes its description from its Javadoc or KDoc, unless `micronaut.graphql.schema.descriptions` is `none` (see <<code-first, Code-first Schemas>>)
+
+|`@Id` on a `String`, an integer type (`byte`, `short`, `int`, `long`, `BigInteger`, or their wrappers) or a `UUID`, or an array, collection or `Optional` of them
+|`@GraphQLId`
+
+|`@Ignore` on field, getter, or setter
+|`@GraphQLIgnore`
+
+|The `@JsonbProperty` and `@JsonbTransient` of JSON-B, which MicroProfile GraphQL reads as `@Name` and `@Ignore`; with Micronaut Serialization, the `@JsonIgnore` of Jackson too
+|`@GraphQLName`, `@GraphQLIgnore`
+
+|`@NonNull`
+|Non-null GraphQL type. A primitive is non-null too, and so is every type of a class or package that JSpecify's `@NullMarked` marks, unless it is `@Nullable`; any other type is nullable
+
+|`@DefaultValue` on argument
+|`@Argument(defaultValue = ...)`, and a nullable argument
+
+|`@DefaultValue` on the field, setter, or setter's parameter of an input type
+|The default value of the input field in the generated schema, and a nullable input field
+
+|`@DateFormat`, `@NumberFormat` on a method, parameter, field, getter, setter or its parameter, or on their types or element types
+|A `String` described by the format, formatted and parsed by Micronaut's `@Format` in the locale of `@GraphQLFormatLocale`
+
+|The `@JsonbDateFormat` and `@JsonbNumberFormat` of JSON-B on a method, parameter, field, getter, setter or its parameter, which MicroProfile GraphQL reads as `@DateFormat` and `@NumberFormat`; with Micronaut Serialization, the `@JsonFormat` of Jackson too
+|The same, unless `@DateFormat` or `@NumberFormat` formats the value, which takes precedence
+|===
+
+A value with `@DateFormat` or `@NumberFormat` is a `String` in the schema, whose description is followed by the format's pattern and locale, as in MicroProfile GraphQL: `@DateFormat(value = "dd MMM yyyy", locale = "en-GB")` on a `LocalDate` gives `"16 Aug 2016"`, and parses an argument or input field from that format. `@DateFormat` formats a `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `OffsetTime`, `ZonedDateTime` or `Date` with a pattern; `@NumberFormat` formats a number with a `java.text.DecimalFormat` pattern, or with its locale's number format when it has no pattern. The format of a list applies to each element. `@JsonbDateFormat` and `@JsonbNumberFormat` format a value the same way, unless it has `@DateFormat` or `@NumberFormat` too; a `@JsonbDateFormat` without a pattern, or in milliseconds, leaves the value as it is. A `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `OffsetTime`, `ZonedDateTime` or `Instant` without a format keeps its scalar, which formats it in ISO-8601, and its description is followed by `ISO-8601`, as in MicroProfile GraphQL: `"ISO-8601"`, or `"The patrol (ISO-8601)"` with `@Description("The patrol")`.
+
+When Micronaut Serialization's annotation processor (`micronaut-serde-processor`) is on the annotation processor path, its mapping of these annotations is read, so a value is formatted in GraphQL as in JSON: the pattern and locale it maps from `@JsonbDateFormat`, `@JsonbNumberFormat` and the `@JsonFormat` of Jackson format a date or a number by the value's type, and the properties it ignores for `@JsonbTransient` and `@JsonIgnore` are left out. A format of JSON-B or Jackson on another type, such as an `Instant`, is left to Micronaut Serialization: the value keeps its GraphQL type, and the compiler warns of it when the value belongs to a `@GraphQLApi` or one of its models. Micronaut Serialization gives a number format of JSON-B without a locale the `en-US` locale, which then follows the pattern in the description. Without it, as in an application that uses Jackson Databind, the annotations of JSON-B are read themselves, and those of Jackson are not.
+
+An input field with `@DefaultValue` on its field, its setter, or its setter's parameter (or on its constructor parameter or record component) has that default value in the input type, converted as the default of an argument is: `@DefaultValue("false")` on a `boolean` gives `supernatural: Boolean = false`, and a JSON object gives an input object. As in MicroProfile GraphQL, the input field is nullable, even a primitive or `@NonNull` one, so a client may omit it, or send `null`, for the default; this holds for an input object that is itself the default of an argument, whose missing fields take their defaults. A `@NonNull` on the field or getter still makes the field non-null in the object type, and a `@NonNull` on the setter, which applies to the input type only, changes nothing. When an SDL file declares the input type, the schema validator checks that it gives the field the same default value. A simple default, such as a string, a number, an enum constant or a date, is carried as Micronaut's `@Bindable(defaultValue = ...)`, so Micronaut Serialization gives a property missing from JSON the default too; a JSON object or list is a default in GraphQL only, since Micronaut Serialization cannot convert it from text. A `@Bindable(defaultValue = ...)` of your own gives an input field a default value as in a <<input-field-defaults, code-first schema>>, where an explicit `null` stays `null`.
+
+`@Id` on another type, a date or number format of MicroProfile GraphQL on a type it does not format, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), a `@DefaultValue` that its Java type cannot have, such as `300` for a `byte` or a date that does not parse with its `@DateFormat`, and `@DefaultValue` on a method of a model class other than a setter, such as a getter, fail compilation, since ignoring them would change the schema. A default value that a custom scalar reads, or whose format depends on the default locale of the application, such as `d MMMM yyyy` without a locale, is not checked until the application runs. Other CDI parts of MicroProfile, such as `javax` `@Inject`, are not mapped: use Jakarta Inject (`jakarta.inject.*`). The `@Subscription` of MicroProfile GraphQL, which version 2.0 of its API does not have, and that of SmallRye GraphQL make a method that returns a `Publisher` or a `Flow.Publisher` a subscription.
+
+== Feature support matrix
+
+The table below summarizes what is supported and how it differs from a full CDI/MicroProfile runtime:
+
+[cols="1,1,2"]
+|===
+|Feature |Status |Notes
+
+|Queries, mutations, `@Source` / `@Batched`, and `@Subscription`
+|Supported
+|Compiled into `@GraphQLApi` resolvers with zero runtime reflection
+
+|Naming (`@Name`, `@Type`, `@Input`, `@Interface`, `@Enum`, `@JsonbProperty`, method `get`/`set`/`boolean is` prefixes)
+|Supported
+|Separate object and input type names; `@Name` takes precedence over `@JsonbProperty`
+
+|`@Ignore`, `@JsonbTransient`, `@Description`, `@Id`, `@NonNull`
+|Supported
+|Supports field-, getter-, and setter-level placement; nested classes omit enclosing names
+
+|`@DefaultValue` on resolver arguments and input object fields
+|Supported
+|Strings, numbers, booleans, enums, temporal/UUID scalars, and JSON arrays/objects; an input field with a default value is nullable in the input type
+
+|`@DateFormat`, `@NumberFormat`, `@JsonbDateFormat`, `@JsonbNumberFormat`
+|Supported
+|Mapped to Micronaut's `@Format`; the value is a `String` in the schema
+
+|CDI `@ApplicationScoped`, `@RequestScoped`, `@Dependent`
+|Supported
+|Mapped to Micronaut scopes; other CDI features, such as `javax` `@Inject`, are not
+
+|Interfaces, enums, schema printer (`/graphql/schema.graphql`)
+|Supported
+|Requires `@Introspected` or `@Serdeable` on domain/input types and `sealed` interfaces
+
+|`GraphQLException` partial results, error messages, `META-INF/microprofile-config.properties`
+|Supported
+|See <<microprofile-runtime, Runtime behavior>>
+
+|`long` and `LocalDateTime` scalars
+|Micronaut GraphQL scalars, or opt-in
+|Mapped to `Long` and `LocalDateTime` scalars (rather than `BigInteger` and `DateTime`) by default; `micronaut.graphql.microprofile.scalars=microprofile` maps them as MicroProfile GraphQL does (see below)
+
+|Separate getter/setter nullability
+|Limited / differs
+|A getter and a setter cannot give a property a different nullability in the object type and the input type
+
+|Separate getter/setter formats
+|Limited / differs
+|A property has one format: a `@DateFormat` or `@NumberFormat` on its getter is that of the input type too, even if its setter has another
+
+|Arrays of primitives
+|Limited / differs
+|The elements of an array of primitives are non-null: an `int[]` is `[Int!]`, where MicroProfile GraphQL gives `[Int]`
+
+|`LocalTime` and `OffsetTime`
+|Supported
+|Both have the `Time` scalar, as in MicroProfile GraphQL; a value that is sent for an `OffsetTime` needs an offset, such as `10:15:30Z`, and one for a `LocalTime` must not have one
+|===
+
+=== MicroProfile GraphQL scalars
+
+Micronaut GraphQL maps `long` and `Long` to its `Long` scalar, and `LocalDateTime` to its `LocalDateTime` scalar. MicroProfile GraphQL maps them to `BigInteger` and `DateTime`. To map them as MicroProfile GraphQL does, pass the annotation processor option `micronaut.graphql.microprofile.scalars` with the value `microprofile` (the default is `micronaut`):
+
+[source,groovy]
+----
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += "-Amicronaut.graphql.microprofile.scalars=microprofile"
+}
+----
+
+A generated schema then gives `long`, `Long` and `OptionalLong` the `BigInteger` scalar and `LocalDateTime` the `DateTime` scalar, in lists and input types too; an `@Id` stays an `ID`, and the scalars that `micronaut.graphql.schema.scalars` maps take precedence (see <<code-first, Code-first Schemas>>). At runtime, the `DateTime` scalar then takes and gives a `LocalDateTime` as an ISO-8601 date and time without an offset, such as `2020-01-12T10:00:00`, as well as an `OffsetDateTime`, `ZonedDateTime` or `Instant` with one, and a `BigInteger` value bound to a `long` or `Long` that does not fit in 64 bits is an error rather than cut. The option needs `micronaut-graphql-microprofile` on the annotation processor path, and the module on the classpath at runtime, whose `DateTime` scalar is wired when a module was compiled with the option. Set it on each module that has `@GraphQLApi` classes, as a schema that one module generates without it keeps the scalars of Micronaut GraphQL.
+
+[[microprofile-runtime]]
+== Runtime behavior
+
+At runtime, the module configures Micronaut GraphQL to behave as MicroProfile GraphQL does:
+
+* A response to a client that accepts `application/json` has status `200` even when the request fails (`graphql.http.legacy-status-codes`), and the schema is served at `/graphql/schema.graphql` as well as `/graphql/schema` (`graphql.schema.printer.enabled`). The application's configuration can turn either off.
+* A checked exception's message is the message of its error; an unchecked exception's is hidden behind the default message, unless configured otherwise. An exception that a future wraps, such as the `ExecutionException` that `Future.get()` throws, is taken for the one the future failed with, and an exception that implements `GraphQLError` keeps its classification and extensions. `mp.graphql.defaultErrorMessage` sets the default message (`Server Error`), `mp.graphql.exceptionsWhiteList` (or `mp.graphql.showErrorMessage`) the exceptions whose messages are shown, and `mp.graphql.exceptionsBlackList` (or `mp.graphql.hideErrorMessage`) those whose messages are hidden, as comma-separated names of the exceptions or their superclasses. They are added to the <<errors, error configuration>> of Micronaut GraphQL, whose `graphql.execution.errors.*` properties take precedence.
++
+NOTE: These rules apply to every data fetcher of the application, not only to those of MicroProfile GraphQL's `@GraphQLApi` classes. With this module on the runtime classpath, the message of a checked exception that a resolver of Micronaut GraphQL's own `@GraphQLApi` throws is sent to the client too. To hide it, list the exception or a superclass in `mp.graphql.exceptionsBlackList` or `graphql.execution.errors.hide-messages-for`.
+
+* The partial results of a `GraphQLException` are the value of the field that threw it, with the exception's error. Those of a method with a `List<T>` source are a list with the value of each source, in their order, which gives each object its own, and the error is reported once, for the first of them. If the list does not have a value for each source, it is left out, and each object reports the error.
+* A `java.lang.Error`, such as an `OutOfMemoryError`, that a resolver throws or completes its result with fails the whole request, as in MicroProfile GraphQL, rather than only its field: the request is answered with status `500` and `graphql.execution.errors.default-message`, even with legacy status codes.
+* The properties of `META-INF/microprofile-config.properties` configure the application, behind its own configuration files. Every such file on the classpath is read, those of dependencies included, in a native image as well; a property that several files set has the value of the one with the highest `config_ordinal` (`100` by default).
+
+An argument value that does not parse as a date or a time, such as one that does not match its `@DateFormat`, is an error whose message names the argument: `Invalid value for date: Text 'Today' could not be parsed at index 0`. Set `graphql.microprofile.legacy-date-parse-errors` to `true` (it is `false` by default) to report it instead as graphql-java reports an exception of a data fetcher, with the path of the field, as the MicroProfile GraphQL TCK expects: `Exception while fetching data (/checkIn) : Text 'Today' could not be parsed at index 0`. The error keeps its classification and extensions, and other values that do not parse keep their messages.
+
+A request that fails validation, such as one that selects a field that is not defined or gives an argument a literal of the wrong type, is answered with the messages of graphql-java and without a `data` entry, as the GraphQL over HTTP specification requires: `Validation error (FieldUndefined@[allHeroes/weaknesses]) : Field 'weaknesses' in type 'SuperHero' is undefined`. Set `graphql.microprofile.legacy-validation-errors` to `true` (it is `false` by default) to answer it instead as the MicroProfile GraphQL TCK expects, with the messages of an older graphql-java and a `data` entry:
+
+* a message reads `Validation error of type FieldUndefined: Field 'weaknesses' in type 'SuperHero' is undefined @ 'allHeroes/weaknesses'`;
+* a literal that is not a valid value of a scalar is reported without the scalar's explanation, as `... is not a valid 'Int' @ 'updateItemPowerLevel'`, and `data` gives its root field as `null`: `{"updateItemPowerLevel": null}`;
+* an enum literal that is not a value of the enum is explained as the older graphql-java did: `... is not a valid 'ShirtSize' - Expected enum literal value not in allowable values -  'EnumValue{name='XLTall'}'.`;
+* for any other error, `data` is `null`.
+
+This departs from the GraphQL over HTTP specification, whose response to a request that fails validation has no `data` entry, so enable it only for clients that expect the older format. Only the response body changes: the status of the response, and the outcome that metrics and tracing record, are those of a request that fails validation, and a request that validates is answered as without the property. The property is apart from `graphql.microprofile.legacy-date-parse-errors`, which concerns a value that validates but does not parse when the field is fetched.

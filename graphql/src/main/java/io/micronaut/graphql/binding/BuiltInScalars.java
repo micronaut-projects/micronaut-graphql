@@ -37,9 +37,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
 import java.util.Locale;
 import java.util.Map;
@@ -50,7 +53,8 @@ import java.util.function.Function;
  * not cover, among them {@link GraphQLUploadScalar#UPLOAD} for the files of multipart requests.
  * Each is wired when the schema declares a scalar of its name, unless a
  * {@link RuntimeWiringConfigurer} wires its own. Numbers are written as JSON numbers, and dates
- * and times as ISO-8601 strings.
+ * and times as ISO-8601 strings, as their {@code toString} writes them, but with the seconds also
+ * when they are zero, which RFC 3339 requires of a date and time with an offset.
  *
  * @since 6.0.0
  */
@@ -65,7 +69,8 @@ final class BuiltInScalars {
             "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger, false),
             "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal, true),
             "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse, LocalDate.class),
-            "Time", temporal("Time", "An ISO-8601 local time, such as 10:15:30", LocalTime::parse, LocalTime.class),
+            "Time", temporal("Time", "An ISO-8601 time, with an offset, such as 10:15:30Z, or without one, such as 10:15:30",
+                    text -> DateTimeFormatter.ISO_TIME.parseBest(text, OffsetTime::from, LocalTime::from), LocalTime.class, OffsetTime.class),
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
                     LocalDateTime::parse, LocalDateTime.class),
             "DateTime", temporal("DateTime", "An ISO-8601 date and time with an offset, such as 2026-12-11T10:15:30Z",
@@ -77,6 +82,11 @@ final class BuiltInScalars {
      * not take time or memory out of proportion to the request.
      */
     static final int MAX_DIGITS = 1000;
+
+    /**
+     * The most characters the text of a number may have: its digits, sign, decimal point and exponent.
+     */
+    static final int MAX_LENGTH = MAX_DIGITS + 16;
 
     private static final int MAX_DESCRIBED = 64;
 
@@ -141,8 +151,13 @@ final class BuiltInScalars {
         return (long) decimal.precision() - decimal.scale();
     }
 
-    private static @Nullable BigDecimal toBigDecimal(Object value) {
-        if (value instanceof String string && string.length() > MAX_DIGITS + 16) {
+    /**
+     * @param value a number, or its text
+     * @return the decimal number that it is, or null if it is not one, or has more digits or a
+     * larger scale than {@link #MAX_DIGITS}
+     */
+    static @Nullable BigDecimal toBigDecimal(Object value) {
+        if (value instanceof String string && string.length() > MAX_LENGTH) {
             return null;
         }
         BigDecimal decimal = decimal(value);
@@ -253,10 +268,10 @@ final class BuiltInScalars {
         public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             if (isTemporal(dataFetcherResult)) {
                 Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
-                return value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime().toString() : value.toString();
+                return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
-                return parse(string, CoercingSerializeException::new).toString();
+                return write(parse(string, CoercingSerializeException::new));
             }
             throw new CoercingSerializeException(expected(name, dataFetcherResult));
         }
@@ -283,6 +298,17 @@ final class BuiltInScalars {
         @Override
         public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
             return new StringValue(serialize(input, context, locale));
+        }
+
+        /**
+         * {@code toString} leaves out seconds and a fraction that are both zero.
+         */
+        private static String write(TemporalAccessor value) {
+            if (value.isSupported(ChronoField.SECOND_OF_MINUTE) && value.get(ChronoField.SECOND_OF_MINUTE) == 0
+                    && value.get(ChronoField.NANO_OF_SECOND) == 0) {
+                return (value.isSupported(ChronoField.YEAR) ? DateTimeFormatter.ISO_DATE_TIME : DateTimeFormatter.ISO_TIME).format(value);
+            }
+            return value.toString();
         }
 
         /**

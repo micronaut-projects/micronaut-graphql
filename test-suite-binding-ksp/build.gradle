@@ -13,6 +13,13 @@ micronaut {
     testRuntime("junit5")
 }
 
+graalvmNative {
+    binaries.configureEach {
+        // a native image has the data of the default locale only, and the suite formats a number in German
+        buildArgs.add("-H:IncludeLocales=de")
+    }
+}
+
 // the sources, schema and tests of the kapt suite
 def kotlinSuite = rootProject.file("test-suite-binding-kotlin")
 sourceSets {
@@ -28,7 +35,9 @@ sourceSets {
 
 dependencies {
     ksp(projects.micronautGraphqlProcessor)
+    ksp(mnValidation.micronaut.validation.processor)
     implementation(projects.micronautGraphql)
+    implementation(mnValidation.micronaut.validation)
     implementation(mn.kotlinx.coroutines.core)
     implementation(mn.kotlinx.coroutines.reactive)
     implementation(mnSerde.micronaut.serde.jackson)

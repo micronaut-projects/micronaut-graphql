@@ -1,0 +1,41 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "MicroProfile GraphQL for Micronaut GraphQL: maps its annotations onto those of the module when the application compiles, and its configuration and exceptions when it runs"
+
+dependencies {
+    api(projects.micronautGraphqlAnnotations)
+    // the mappers and visitors run on the annotation processor path, next to the processor, which brings it
+    compileOnly(mn.micronaut.core.processor)
+    // only to read the options of the annotation processor when it runs in javac
+    compileOnly(mn.micronaut.inject.java)
+    // the runtime support runs in the application, which has them
+    compileOnly(projects.micronautGraphql)
+    compileOnly(libs.managed.microprofile.graphql.api)
+
+    testImplementation(mn.micronaut.core.processor)
+    testImplementation(mn.micronaut.inject.java.test)
+    testImplementation(projects.micronautGraphqlProcessor)
+    testImplementation(libs.managed.microprofile.graphql.api)
+    testImplementation(libs.jakarta.json.bind.api)
+    // its transformers replace the annotations of JSON-B, as they do in an application that uses it
+    testImplementation(mnSerde.micronaut.serde.processor)
+    testImplementation(mnSerde.micronaut.serde.api)
+    // the scopes of CDI, which are mapped by name
+    testImplementation(libs.jakarta.cdi.api)
+    // runs the schemas and resolvers that the tests compile, including a resolver compiled against a model compiled apart
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    // the access annotations of the APIs and the model classes
+    testImplementation(mnSecurity.micronaut.security.annotations)
+    // the Continuation of the stubs that kapt writes for suspend functions
+    testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
+}
+
+tasks.withType(Test).configureEach {
+    // The processor of Micronaut GraphQL reads the compiler's classpath through javac internals
+    jvmArgs("--add-opens", "jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+            "--add-opens", "jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+            "--add-opens", "jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED")
+}

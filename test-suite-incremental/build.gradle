@@ -29,9 +29,12 @@ dependencies {
     sampleProcessor(mn.micronaut.inject.java)
     sampleKsp(projects.micronautGraphqlProcessor)
     sampleKsp(mn.micronaut.inject.kotlin)
+    // the mappers and visitors of MicroProfile GraphQL, for the samples that use its annotations
+    sampleKsp(projects.micronautGraphqlMicroprofile)
     sampleCompile(projects.micronautGraphqlAnnotations)
     // the types of graphql-java that @GraphQLError methods take and return
     sampleCompile(libs.managed.graphql.java)
+    sampleCompile(libs.managed.microprofile.graphql.api)
     sampleRuntime(projects.micronautGraphql)
     sampleRuntime(mn.kotlinx.coroutines.core)
     sampleRuntime(mn.kotlinx.coroutines.reactive)

@@ -11,9 +11,18 @@ micronaut {
     testRuntime("junit5")
 }
 
+graalvmNative {
+    binaries.configureEach {
+        // a native image has the data of the default locale only, and the suite formats a number in German
+        buildArgs.add("-H:IncludeLocales=de")
+    }
+}
+
 dependencies {
     kapt(projects.micronautGraphqlProcessor)
+    kapt(mnValidation.micronaut.validation.processor)
     implementation(projects.micronautGraphql)
+    implementation(mnValidation.micronaut.validation)
     implementation(mn.kotlinx.coroutines.core)
     implementation(mn.kotlinx.coroutines.reactive)
     implementation(mnSerde.micronaut.serde.jackson)
