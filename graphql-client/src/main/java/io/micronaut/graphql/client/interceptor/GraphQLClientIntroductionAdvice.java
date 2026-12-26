@@ -85,6 +85,7 @@ import java.util.function.Supplier;
 @Internal
 public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<Object, Object>, AutoCloseable {
 
+    private static final String KOTLIN_FLOW = "kotlinx.coroutines.flow.Flow";
     private static final String WEBSOCKET_CLIENT = "io.micronaut.websocket.WebSocketClient";
     private static final String SERDE_OBJECT_MAPPER = "io.micronaut.serde.ObjectMapper";
     private static final @Nullable Class<?> NETTY_EVENT_LOOP_THREAD = ClassUtils
@@ -324,6 +325,12 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     private Operation prepare(MethodInvocationContext<Object, Object> context) {
+        Class<?> returned = context.getReturnType().getType();
+        // without the converters of the Kotlin runtime, a Flow would be read as a value of the response
+        if (KOTLIN_FLOW.equals(returned.getName()) && !conversionService.canConvert(Publisher.class, returned)) {
+            throw new ConfigurationException("The method " + describe(context) + " returns a Kotlin Flow, which needs"
+                + " io.micronaut.kotlin:micronaut-kotlin-runtime on the classpath. Add it, or return a Publisher");
+        }
         AnnotationMetadata metadata = context.getAnnotationMetadata();
         String id = metadata.stringValue(GraphQLClient.class).filter(s -> !s.isBlank())
             .or(() -> metadata.stringValue(GraphQLClient.class, "id").filter(s -> !s.isBlank()))
