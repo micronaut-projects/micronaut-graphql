@@ -23,6 +23,8 @@ dependencies {
     testImplementation(mn.micronaut.websocket)
     testImplementation(mn.kotlinx.coroutines.core)
     testImplementation(mn.kotlinx.coroutines.reactive)
+    // converts between Publisher and Flow
+    testImplementation(mnKotlin.micronaut.kotlin.runtime)
 }
 
 // kapt registers its tasks once the project is evaluated

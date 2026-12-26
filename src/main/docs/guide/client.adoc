@@ -191,6 +191,14 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="subscription"]
 
+In Kotlin, a query or a subscription may also return a `Flow`:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="flow", language="kotlin"]
+
+A `Flow` needs the Kotlin runtime of Micronaut, which converts a `Publisher` to it. Without this dependency, the build passes and the call fails:
+
+dependency:micronaut-kotlin-runtime[groupId="io.micronaut.kotlin"]
+
 By default, subscriptions run over WebSockets using the `graphql-transport-ws` protocol at `webSocketPath` (`/graphql-ws` by default):
 
 * **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. A subscription whose `subscribe` message cannot be written, such as one with a variable that the `JsonMapper` cannot serialize, fails alone; the others on its connection go on. When no active operations remain, the idle connection closes cleanly.
