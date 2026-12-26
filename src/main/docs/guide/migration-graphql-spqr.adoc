@@ -2,15 +2,7 @@ This page moves a schema built with https://github.com/leangen/graphql-spqr[Grap
 
 == Save the old schema
 
-Before you change anything, write the SPQR schema to `graphql/schema-baseline.graphqls`:
-
-[source,java]
-----
-var options = graphql.schema.idl.SchemaPrinter.Options.defaultOptions().includeDirectives(false);
-Files.createDirectories(Path.of("graphql"));
-Files.writeString(Path.of("graphql/schema-baseline.graphqls"),
-    new graphql.schema.idl.SchemaPrinter(options).print(graphQLSchema));
-----
+Before you change anything, print the SPQR schema with GraphQL Java's `SchemaPrinter`, for example in a test, and save the text as `graphql/schema-baseline.graphqls`. `new SchemaPrinter().print(graphQLSchema)` returns it. Keep the default options: `includeDirectives(false)` would leave out the directives that your annotations apply.
 
 == Set up the build
 
@@ -86,7 +78,7 @@ In `ToDo`, replace `@GraphQLQuery` and `@GraphQLNonNull` on the getters with `@N
 
 == Compare the schemas
 
-Apply the <<build-plugins, Gradle plugin>>, set `graphql { codeFirst() }` and run `./gradlew graphqlDiff`. It compares the generated schema with the baseline. Look for these differences:
+Apply the <<build-plugins, Gradle plugin>>, set `graphql { codeFirst() }` and run `./gradlew graphqlDiff`. It compares the generated schema with the baseline, but not the directives that the two apply: compare those by hand. Look for these differences:
 
 * A top-level `getBook()` is `book` in SPQR and `getBook` here.
 * A public field without a getter is no longer in the schema.
