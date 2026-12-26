@@ -100,6 +100,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     static final String STRICT_NEAR = NEAR.replace("@Nullable Named other", "@Nullable Strict near")
 
+    // a book whose near is a book too, of which only the class of the inner one is told by the type name
+    static final String NARROWED = SEALED + """@Serdeable record Shelf(@Nullable Inner near) {}
+        @Serdeable record Inner(@Nullable String title, @Nullable Named near) {}"""
+
     static final String LENIENT = NEAR.replace("@Nullable Named other", "@Nullable Plain near") + "@Serdeable record Plain(String id) {}"
 
     // paper is no type of the schema
@@ -432,7 +436,13 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
                 "{ node { __typename ... on Book { ... on Node { near { __typename near { __typename } } } } near { near { id } } } }"],
             ["Node!", "Named", STRICT_NEAR,
                 'query ($a: Boolean!) { node { ... @include(if: $a) { near { id } } } }',
-                'query ($a: Boolean!) { node { __typename ... @include(if: $a) { ... on Book { ... on Node { near { __typename } } } near { id } } } }']
+                'query ($a: Boolean!) { node { __typename ... @include(if: $a) { ... on Book { ... on Node { near { __typename } } } near { id } } } }'],
+            ["Book", "Shelf", NARROWED,
+                "query A { book { near { title } ...F } } query B { book { ...F } } fragment F on Node { near { near { id } } }",
+                "query A { book { ... on Node { near { near { __typename } } } near { title } ...F } } query B { book { ...F } } fragment F on Node { near { near { id } } }"],
+            ["Book", "Shelf", NARROWED.replace("Named near", "SB near"),
+                "{ book { ...F near { title } } } fragment F on Node { near { near { id } } }",
+                "{ book { ...F near { title } } } fragment F on Node { near { near { id } } }"]
         ]
     }
 

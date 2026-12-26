@@ -604,7 +604,9 @@ final class ClientSelectionChecker {
         TypeName condition = fragment.spot().typeCondition();
         GraphQLCompositeType fragmentType = condition == null ? parentType : compositeType(condition.getName(), parentType);
         if (!exact) {
-            gather(fragmentType, new Occurrence(withTypeCondition(fragment.conditions(), fragmentType, parentType, depth), fragment.spot()),
+            // an object type may narrow the type of a field of its interfaces
+            GraphQLCompositeType type = parentType instanceof GraphQLObjectType && covers(fragmentType, parentType) ? parentType : fragmentType;
+            gather(type, new Occurrence(withTypeCondition(fragment.conditions(), fragmentType, parentType, depth), fragment.spot()),
                 depth, fields, visited, false);
         } else if (covers(fragmentType, parentType)) {
             gather(parentType, fragment, depth, fields, visited, true);
