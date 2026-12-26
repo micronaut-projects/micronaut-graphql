@@ -2,7 +2,7 @@ Micronaut 5.3.1 or above is required. Add the `micronaut-graphql` dependency to 
 
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
-The module transitively includes `com.graphql-java:graphql-java` and exposes the `/graphql` endpoint through `GraphQLController`.
+The module transitively includes `com.graphql-java:graphql-java` and exposes the `/graphql` endpoint through `GraphQLController`. GraphQL Java 26.1 or above is required. A Maven build whose dependency management has an older version, such as the 26.0 of Micronaut Platform 5.2.11, uses that one: declare 26.1 or above in the `dependencyManagement` of your own POM.
 
 Optional modules add build-time resolver binding, MicroProfile GraphQL compatibility, a GraphQL client, and testing support:
 

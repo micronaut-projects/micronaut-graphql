@@ -1,0 +1,105 @@
+name: GraphQL Java versions
+# Runs the tests of the modules that use GraphQL Java against another version of it than the one in
+# gradle/libs.versions.toml, which Java CI tests: the lowest supported version on pull requests, and
+# the newest release once a week, so that a new release cannot fail an unrelated pull request.
+on:
+  pull_request:
+    # pull requests to any branch, so those of a stack too, that change what the tests below run
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'graphql/**'
+      - 'graphql-annotations/**'
+      - 'graphql-client/**'
+      - 'graphql-generator/**'
+      - 'graphql-microprofile/**'
+      - 'graphql-processor/**'
+      - 'graphql-test/**'
+      - 'test-suite-binding/**'
+      - 'test-suite-codefirst/**'
+      - 'buildSrc/**'
+      - 'gradle/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/graphql-java.yml'
+      - '!**/*.md'
+  schedule:
+    # Mondays at 05:30 UTC, with the newest release
+    - cron: '30 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'A version of GraphQL Java, or newest for the newest release'
+        default: newest
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  test:
+    name: "GraphQL Java ${{ github.event_name == 'pull_request' && 'lowest' || inputs.version || 'newest' }}"
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The lowest supported version, which src/main/docs/guide/setup.adoc states too
+      LOWEST: '26.1'
+      VERSION: ${{ github.event_name != 'pull_request' && (inputs.version || 'newest') || '' }}
+    steps:
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: "🔧 Setup JDK"
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: "❓ Choose the version"
+        shell: bash # with pipefail, so that a failed download fails the step
+        run: |
+          version="${VERSION:-$LOWEST}"
+          if [[ "$version" == newest ]]; then
+            # Maven Central also has betas, and versions named after a date
+            version=$(curl -fsSL --retry 3 https://repo1.maven.org/maven2/com/graphql-java/graphql-java/maven-metadata.xml \
+              | sed -nE 's/.*<version>([0-9]{1,3}(\.[0-9]+){1,2})<.*/\1/p' | sort -V | tail -n 1)
+          fi
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::Not a version of GraphQL Java: '$version'"; exit 1; }
+          echo "GraphQL Java $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "GRAPHQL_JAVA=$version" >> "$GITHUB_ENV"
+
+      # The Micronaut Build settings plugin reads the property override.libs.<name> as the version
+      # <name> of gradle/libs.versions.toml. If it stopped to, the tests would run with the usual version.
+      - name: "🔎 Check that the build uses the version"
+        shell: bash
+        run: |
+          ./gradlew -q --no-daemon "-Poverride.libs.managed-graphql-java=$GRAPHQL_JAVA" \
+            :test-suite-binding:dependencyInsight \
+            --configuration testRuntimeClasspath --dependency com.graphql-java:graphql-java | tee insight.txt
+          grep -qE "^com\.graphql-java:graphql-java:${GRAPHQL_JAVA//./\\.}( \(|$)" insight.txt
+
+      - name: "🛠 Test"
+        run: >-
+          ./gradlew --no-daemon --continue "-Poverride.libs.managed-graphql-java=$GRAPHQL_JAVA"
+          :micronaut-graphql:test
+          :micronaut-graphql:scopedValueTest
+          :micronaut-graphql-generator:test
+          :micronaut-graphql-microprofile:test
+          :micronaut-graphql-processor:test
+          :micronaut-graphql-test:test
+          :test-suite-binding:test
+          :test-suite-codefirst:test
+
+      - name: "📜 Upload the test reports"
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: graphql-java-test-reports
+          path: '**/build/reports/tests/'
+          if-no-files-found: ignore
