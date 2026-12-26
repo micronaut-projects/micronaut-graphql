@@ -130,7 +130,7 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
         build("compileJava")
 
         expect:
-        resolvers() == "Query.books = app.BookApi#books() @Secured[ADMIN] @ExecuteOn(io)\nQuery.count = app.CountApi#count()\n"
+        resolvers() == 'Query.books = app.BookApi#books() @Secured["ADMIN"] @ExecuteOn("io")\nQuery.count = app.CountApi#count()\n'
 
         when:
         file("src/main/java/app/CountApi.java", """
@@ -149,7 +149,7 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
 
         then:
         isIncremental(result)
-        resolvers() == "Query.books = app.BookApi#books() @Secured[ADMIN] @ExecuteOn(io)\nQuery.count = app.CountApi#count() @RolesAllowed[USER]\n"
+        resolvers() == 'Query.books = app.BookApi#books() @Secured["ADMIN"] @ExecuteOn("io")\nQuery.count = app.CountApi#count() @RolesAllowed["USER"]\n'
 
         when: "the last resolvers are removed"
         delete("src/main/java/app/BookApi.java")

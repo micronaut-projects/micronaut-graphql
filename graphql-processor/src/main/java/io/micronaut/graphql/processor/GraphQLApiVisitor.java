@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Binds the resolver methods of {@link GraphQLApi} classes to the schema when the application
@@ -581,7 +582,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
         /**
          * @return the resolver method and what decides who may call it, and how it runs, as
-         * {@code example.BookApi#author(java.util.List) @Batched(50) @Secured[ADMIN] @ExecuteOn(io)}
+         * {@code example.BookApi#author(java.util.List) @Batched(50) @Secured["ADMIN"] @ExecuteOn("io")}
          */
         String line() {
             MethodElement method = binding.method();
@@ -590,8 +591,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 // without the Continuation
                 types = types.subList(0, types.size() - 1);
             }
-            StringBuilder line = new StringBuilder(beanType).append('#').append(method.getName())
-                    .append('(').append(String.join(", ", types)).append(')');
+            StringBuilder line = new StringBuilder(LineText.name(beanType)).append('#').append(LineText.name(method.getName()))
+                    .append(types.stream().map(LineText::name).collect(Collectors.joining(", ", "(", ")")));
             if (binding.batched()) {
                 int size = method.intValue(Batched.class, "maxBatchSize").orElse(0);
                 line.append(size > 0 ? " @Batched(" + size + ")" : " @Batched");
@@ -605,7 +606,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 Object executor = executeOn.getValues().get(AnnotationMetadata.VALUE_MEMBER);
                 // an expression has the text of the source
                 line.append(" @ExecuteOn(")
-                        .append(executor instanceof EvaluatedExpressionReference expression ? expression.annotationValue() : executor)
+                        .append(LineText.quote(String.valueOf(executor instanceof EvaluatedExpressionReference expression ? expression.annotationValue() : executor)))
                         .append(')');
             }
             return line.toString();

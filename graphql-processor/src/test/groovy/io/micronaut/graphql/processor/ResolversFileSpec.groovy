@@ -47,13 +47,13 @@ class ResolversFileSpec extends Specification {
      * The lines of the API below. KotlinIncrementalSpec has the lines that need Kotlin.
      */
     static final String LINES = '''\
-        Book.author = app.BookApi#author(java.util.List) @Batched(50) @Secured[ADMIN, ${app.editor-role}] @ExecuteOn(io)
-        Book.reviews = app.BookApi#reviews(java.util.Set) @Batched @Secured[isAuthenticated()]
+        Book.author = app.BookApi#author(java.util.List) @Batched(50) @Secured["ADMIN", "${app.editor-role}"] @ExecuteOn("io")
+        Book.reviews = app.BookApi#reviews(java.util.Set) @Batched @Secured["isAuthenticated()"]
         Mutation.rename = app.BookApi#rename(java.lang.String) @DenyAll
         Part.pages = app.PartApi#pages(app.Book$Part)
-        Query.book = app.BookApi#find(java.lang.String) @Secured[isAuthenticated()]
-        Query.books = app.BookApi#books(java.lang.Integer, java.util.List) @RolesAllowed[ADMIN, EDITOR]
-        Query.later = app.BookApi#later(java.lang.String) @Secured[isAuthenticated()]
+        Query.book = app.BookApi#find(java.lang.String) @Secured["isAuthenticated()"]
+        Query.books = app.BookApi#books(java.lang.Integer, java.util.List) @RolesAllowed["ADMIN", "EDITOR"]
+        Query.later = app.BookApi#later(java.lang.String) @Secured["isAuthenticated()"]
         Query.matrix = app.BookApi#matrix(java.lang.String[], int[], int) @PermitAll
         Query.part = app.PartApi#part()
         '''.stripIndent()
@@ -170,8 +170,8 @@ class ResolversFileSpec extends Specification {
         Path after = compile(IMPORTS + "@GraphQLApi class First { $other } @GraphQLApi class Second { $method }")
 
         then:
-        lines(before) == ["Query.a = app.First#a()", "Query.b = app.First#b() @Secured[ADMIN]"]
-        lines(after) == ["Query.a = app.First#a()", "Query.b = app.Second#b() @Secured[ADMIN]"]
+        lines(before) == ["Query.a = app.First#a()", 'Query.b = app.First#b() @Secured["ADMIN"]']
+        lines(after) == ["Query.a = app.First#a()", 'Query.b = app.Second#b() @Secured["ADMIN"]']
         Files.readString(before.resolve(ModuleWriter.generatedSchema("test"))) == Files.readString(after.resolve(ModuleWriter.generatedSchema("test")))
     }
 
@@ -182,19 +182,76 @@ class ResolversFileSpec extends Specification {
         where:
         description                                    | expected                                                                 | source
         "the rule of the method, not of its class"     | ["Query.a = app.Api#a() @PermitAll"]                                     | '@GraphQLApi @DenyAll class Api { @Query @PermitAll String a() { return null; } }'
-        "two annotations of the same roles"            | ["Query.a = app.Api#a() @RolesAllowed[ADMIN]"]                           | '@GraphQLApi class Api { @Query @Secured("ADMIN") @RolesAllowed("ADMIN") String a() { return null; } }'
-        "the one of two that the runtime takes"        | ["Query.a = app.Api#a() @Secured[ADMIN]"]                                | '@GraphQLApi class Api { @Query @PermitAll @Secured("ADMIN") String a() { return null; } }'
+        "two annotations of the same roles"            | ['Query.a = app.Api#a() @RolesAllowed["ADMIN"]']                         | '@GraphQLApi class Api { @Query @Secured("ADMIN") @RolesAllowed("ADMIN") String a() { return null; } }'
+        "the one of two that the runtime takes"        | ['Query.a = app.Api#a() @Secured["ADMIN"]']                              | '@GraphQLApi class Api { @Query @PermitAll @Secured("ADMIN") String a() { return null; } }'
         "@DenyAll before any other"                    | ["Query.a = app.Api#a() @DenyAll"]                                       | '@GraphQLApi class Api { @Query @Secured("ADMIN") @DenyAll String a() { return null; } }'
         "no roles"                                     | ["Query.a = app.Api#a() @RolesAllowed[]"]                                | '@GraphQLApi class Api { @Query @RolesAllowed({}) String a() { return null; } }'
-        "the rule of an annotation of the application" | ["Query.a = app.Api#a() @RolesAllowed[ADMIN]"]                           | '@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @RolesAllowed("ADMIN") @interface AdminOnly {} @GraphQLApi class Api { @Query @AdminOnly String a() { return null; } }'
-        "an inherited rule of an overridden method"    | ["Query.a = app.Api#a() @Secured[ADMIN]"]                                | 'interface Base { @Secured("ADMIN") String a(); } @GraphQLApi @Secured("USER") class Api implements Base { @Query public String a() { return null; } }'
-        "an inherited rule of a superclass"            | ["Query.a = app.Api#a() @Secured[ADMIN]"]                                | '@Secured("ADMIN") class Base { } @GraphQLApi class Api extends Base { @Query String a() { return null; } }'
-        "the executor of the class"                    | ["Query.a = app.Api#a() @ExecuteOn(io)"]                                 | '@GraphQLApi @ExecuteOn("io") class Api { @Query String a() { return null; } }'
-        "the text of an expression"                    | ["Query.a = app.Api#a() @ExecuteOn(#{ 'io' })"]                          | '@GraphQLApi class Api { @Query @ExecuteOn("#{ \'io\' }") String a() { return null; } }'
-        "the executor of an annotation"                | ["Query.a = app.Api#a() @ExecuteOn(io)"]                                 | '@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @ExecuteOn("io") @interface Slow {} @GraphQLApi class Api { @Query @Slow String a() { return null; } }'
-        "the class of the bean of a default method"    | ["Query.a = app.Api#a() @Secured[ADMIN]"]                                | 'interface Base { @Query @Secured("ADMIN") default String a() { return null; } } @GraphQLApi class Api implements Base { }'
+        "the rule of an annotation of the application" | ['Query.a = app.Api#a() @RolesAllowed["ADMIN"]']                         | '@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @RolesAllowed("ADMIN") @interface AdminOnly {} @GraphQLApi class Api { @Query @AdminOnly String a() { return null; } }'
+        "an inherited rule of an overridden method"    | ['Query.a = app.Api#a() @Secured["ADMIN"]']                              | 'interface Base { @Secured("ADMIN") String a(); } @GraphQLApi @Secured("USER") class Api implements Base { @Query public String a() { return null; } }'
+        "an inherited rule of a superclass"            | ['Query.a = app.Api#a() @Secured["ADMIN"]']                              | '@Secured("ADMIN") class Base { } @GraphQLApi class Api extends Base { @Query String a() { return null; } }'
+        "the executor of the class"                    | ['Query.a = app.Api#a() @ExecuteOn("io")']                               | '@GraphQLApi @ExecuteOn("io") class Api { @Query String a() { return null; } }'
+        "the text of an expression"                    | ["Query.a = app.Api#a() @ExecuteOn(\"#{ 'io' }\")"]                      | '@GraphQLApi class Api { @Query @ExecuteOn("#{ \'io\' }") String a() { return null; } }'
+        "the executor of an annotation"                | ['Query.a = app.Api#a() @ExecuteOn("io")']                               | '@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @ExecuteOn("io") @interface Slow {} @GraphQLApi class Api { @Query @Slow String a() { return null; } }'
+        "the class of the bean of a default method"    | ['Query.a = app.Api#a() @Secured["ADMIN"]']                              | 'interface Base { @Query @Secured("ADMIN") default String a() { return null; } } @GraphQLApi class Api implements Base { }'
         "the erased types of an inherited method"      | ["Query.a = app.Api#a(java.lang.Object, java.util.List)"]                | 'abstract class Base<T> { @Query String a(T of, List<T> all) { return null; } } @GraphQLApi class Api extends Base<String> { }'
         "both fields of a method"                      | ["Book.a = app.Api#a(app.Book)", "Query.a = app.Api#a(app.Book)"]        | '@Introspected class Book { public Book(String b) { } public String getB() { return null; } } @GraphQLApi class Api { @Query @Field String a(@Source Book book) { return null; } }'
+    }
+
+    void "rules that differ have lines that differ: #first and #second"() {
+        expect:
+        lines(compile(IMPORTS + "@GraphQLApi class Api { @Query $first String a() { return null; } }")) !=
+                lines(compile(IMPORTS + "@GraphQLApi class Api { @Query $second String a() { return null; } }"))
+
+        where:
+        first                                    | second
+        '@RolesAllowed("A, B")'                  | '@RolesAllowed({"A", "B"})'
+        '@Secured("A, B")'                       | '@Secured({"A", "B"})'
+        '@RolesAllowed("A\\", \\"B")'            | '@RolesAllowed({"A", "B"})'
+        '@RolesAllowed("A\\\\\\", \\"B")'        | '@RolesAllowed({"A\\\\", "B"})'
+        '@RolesAllowed("")'                      | '@RolesAllowed({})'
+        '@RolesAllowed("A\\nB")'                 | '@RolesAllowed("A\\\\nB")'
+        '@RolesAllowed("\\uD800")'               | '@RolesAllowed("?")'
+        '@RolesAllowed("A] @ExecuteOn(io")'      | '@RolesAllowed("A") @ExecuteOn("io")'
+        '@ExecuteOn("io) @ExecuteOn(io")'        | '@ExecuteOn("io")'
+        '@ExecuteOn("a\\rb")'                    | '@ExecuteOn("a\\\\rb")'
+    }
+
+    void "a value with characters that end a line, or that no one sees, has them escaped in its one line: #annotation"() {
+        given:
+        // the text of a Java literal, with the characters that Java can have in one as they are
+        String value = '\\"q\\" b\\\\ n\\n r\\r t\\t f\\f nul\\0 nel\u0085 ls\u2028 ps\u2029 nbsp\u00a0 zw\u200b rtl\u202e tag\udb40\udc41 é 日本 \ud83d\ude00'
+        String text = '\\"q\\" b\\\\ n\\n r\\r t\\t f\\u000c nul\\u0000 nel\\u0085 ls\\u2028 ps\\u2029 nbsp\\u00a0 zw\\u200b rtl\\u202e tag\\udb40\\udc41 é 日本 \ud83d\ude00'
+
+        when:
+        String list = Files.readString(compile(IMPORTS + "@GraphQLApi class Api { @Query ${annotation.replace("VALUE", value)} String a() { return null; } }")
+                .resolve(ModuleWriter.resolvers("test")))
+
+        then:
+        list == "Query.a = app.Api#a() ${line.replace("VALUE", text)}\n"
+
+        where:
+        annotation                       | line
+        '@RolesAllowed("VALUE")'         | '@RolesAllowed["VALUE"]'
+        '@Secured({"A", "VALUE"})'       | '@Secured["A", "VALUE"]'
+        '@ExecuteOn("VALUE")'            | '@ExecuteOn("VALUE")'
+        '@ExecuteOn("#{ \'VALUE\' }")'   | '@ExecuteOn("#{ \'VALUE\' }")'
+    }
+
+    void "a name that is none of Java is quoted, and the values of Groovy are those of Java"() {
+        given:
+        String source = IMPORTS + """
+            @GraphQLApi
+            class Api {
+                @Query("a")
+                @RolesAllowed(["A, B", "C\\nD", 'É\\u2028'])
+                @ExecuteOn("i\\ro")
+                String "a() = app.Api#b\\n"(String of) { return null; }
+            }
+            """
+
+        expect:
+        Files.readString(compileGroovy(source, "type Query { a(of: String): String }").resolve(ModuleWriter.resolvers("test"))) ==
+                'Query.a = app.Api#"a() = app.Api#b\\n"(java.lang.String) @RolesAllowed["A, B", "C\\nD", "É\\u2028"] @ExecuteOn("i\\ro")\n'
     }
 
     void "a line has the root type that the schema names"() {

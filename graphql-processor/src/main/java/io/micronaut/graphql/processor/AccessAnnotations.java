@@ -156,7 +156,7 @@ final class AccessAnnotations {
     /**
      * @param method a resolver method
      * @return the access annotation that decides who may read its field, its own or else that of its
-     * bean, as {@code @Secured[ADMIN]}, or {@code null} if it has none
+     * bean, as {@code @Secured["ADMIN"]}, or {@code null} if it has none
      */
     static @Nullable String rule(MethodElement method) {
         AnnotationMetadata own = method.getMethodAnnotationMetadata();
@@ -164,10 +164,14 @@ final class AccessAnnotations {
         for (String annotation : JavaTypes.ACCESS_ANNOTATIONS) {
             if (access.hasStereotype(annotation)) {
                 boolean hasValues = annotation.equals(JavaTypes.SECURED) || annotation.equals(JavaTypes.ROLES_ALLOWED);
-                return "@" + NameUtils.getSimpleName(annotation) + (hasValues ? Arrays.toString(access.stringValues(annotation)) : "");
+                return "@" + NameUtils.getSimpleName(annotation) + (hasValues ? values(access.stringValues(annotation)) : "");
             }
         }
         return null;
+    }
+
+    private static String values(String[] values) {
+        return Stream.of(values).map(LineText::quote).collect(Collectors.joining(", ", "[", "]"));
     }
 
     static boolean isMixed(AnnotationMetadata metadata) {

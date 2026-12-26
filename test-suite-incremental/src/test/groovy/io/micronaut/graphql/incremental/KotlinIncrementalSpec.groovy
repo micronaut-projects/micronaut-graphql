@@ -1004,7 +1004,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
                 open suspend fun later(id: String): Book? = null
 
                 @Query
-                @Secured("ADMIN", "\\\${app.editor-role}")
+                @Secured("ADMIN", "\\\${app.editor-role}", "A, \\"B\\"", "É\\n\\u2028")
                 open fun matrix(pages: IntArray): Int? = null
 
                 @Field
@@ -1019,12 +1019,12 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
             }
             """)
         String expected = '''\
-            Book.author = app.BookApi#author(java.util.List) @Batched(50) @Secured[isAuthenticated()] @ExecuteOn(io)
-            Book.part = app.BookApi#part(app.Book, java.lang.Integer) @Secured[isAuthenticated()] @ExecuteOn(io)
-            Part.size = app.BookApi#size(app.BookApi$Part) @Secured[isAuthenticated()] @ExecuteOn(io)
+            Book.author = app.BookApi#author(java.util.List) @Batched(50) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Book.part = app.BookApi#part(app.Book, java.lang.Integer) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Part.size = app.BookApi#size(app.BookApi$Part) @Secured["isAuthenticated()"] @ExecuteOn("io")
             Query.count = app.CountApi#count()
-            Query.later = app.BookApi#later(java.lang.String) @Secured[isAuthenticated()] @ExecuteOn(io)
-            Query.matrix = app.BookApi#matrix(int[]) @Secured[ADMIN, ${app.editor-role}] @ExecuteOn(io)
+            Query.later = app.BookApi#later(java.lang.String) @Secured["isAuthenticated()"] @ExecuteOn("io")
+            Query.matrix = app.BookApi#matrix(int[]) @Secured["ADMIN", "${app.editor-role}", "A, \\"B\\"", "É\\n\\u2028"] @ExecuteOn("io")
             '''.stripIndent()
 
         when:
@@ -1043,6 +1043,31 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         where:
         tool << ["ksp", "kapt"]
+    }
+
+    void "with KSP, the name of a function that is none of Java is quoted in the list of resolver methods"() {
+        given: "kapt leaves such a function out of its stubs"
+        sample("ksp")
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { spaced: Int! count: Int! }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                @Query("spaced")
+                open fun `a = b, c`(): Int = 1
+            }
+            """)
+
+        when:
+        report(build("compileKotlin"))
+
+        then:
+        resolvers() == 'Query.count = app.CountApi#count()\nQuery.spaced = app.BookApi#"a = b, c"()\n'
     }
 
     /**
