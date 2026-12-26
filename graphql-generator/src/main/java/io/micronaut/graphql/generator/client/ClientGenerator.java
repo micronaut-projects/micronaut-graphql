@@ -836,12 +836,16 @@ public final class ClientGenerator {
     }
 
     private List<GraphQLObjectType> possibleObjects(GraphQLNamedType type) {
-        return switch (type) {
-            case GraphQLObjectType object -> List.of(object);
-            case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
-            case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-            default -> List.of();
-        };
+        if (type instanceof GraphQLObjectType object) {
+            return List.of(object);
+        }
+        if (type instanceof GraphQLInterfaceType anInterface) {
+            return schema.getImplementations(anInterface);
+        }
+        if (type instanceof GraphQLUnionType union) {
+            return union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+        }
+        return List.of();
     }
 
     private GraphQLFieldDefinition fieldDefinition(GraphQLNamedType parentType, String fieldName) {
