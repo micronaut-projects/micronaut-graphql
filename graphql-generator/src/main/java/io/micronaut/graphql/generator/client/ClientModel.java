@@ -96,14 +96,14 @@ public record ClientModel(
      * @param javaName    a Java name for the type that no record around it or next to it has
      * @param graphQLName the GraphQL name of the object type, which is its {@code __typename}
      * @param components  the components of the merged record that an object of this type has, those of fragments on
-     *                    its interfaces included. They are nullable only if the field of this object type is or a
-     *                    directive can leave it out. The object types share the nested records of the
+     *                    its interfaces included. They are nullable only if the field of this object type is, a
+     *                    directive can leave it out, or one of several selections with the same key does not have it. The object types share the nested records of the
      *                    merged record, where a field that only some of them select is nullable. A scalar has the
-     *                    Java type that the field of this object type is mapped to, or else that of the first
-     *                    interface by name that has a mapping and that it is selected on, also where the merged record
-     *                    has another one. It is {@code Object} if different fields of this object type have the key and
-     *                    are mapped to different Java types, and if there is no mapping: only a component of the
-     *                    merged record without one is reported
+     *                    Java type that the field of this object type is mapped to, also where the merged record has
+     *                    that of a mapping of the interface for all of them, or else the type of the merged record. It
+     *                    is {@code Object} if different fields of this object type have the key and their Java types
+     *                    differ, or one of them has no mapping, which is not reported. The description and the
+     *                    deprecation reason are then those of the first one selected
      */
     public record PossibleTypeModel(
         String javaName,

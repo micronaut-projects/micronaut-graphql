@@ -644,32 +644,165 @@ class ClientGeneratorTest {
         Fixtures.write(dir, "schema.graphqls", """
             type Query { item: Item, priced: Priced }
             interface Priced { price: Money }
-            interface Costed { price: Money }
-            type Item implements Priced & Costed { price: Money }
+            type Item implements Priced { price: Money }
+            type Service implements Priced { price: Money }
             scalar Money
             """);
         Fixtures.write(dir, "ops/ops.graphql", """
-            query PricedFirst { item { ... on Priced { price } ... on Costed { price } price } }
-            query CostedFirst { item { price ... on Costed { price } ... on Priced { price } } }
+            query PricedFirst { item { ... on Priced { price } price } }
+            query ItemFirst { item { price ... on Priced { price } } }
             query InterfaceFirst { priced { price ... on Item { price } } }
             query ObjectFirst { priced { ... on Item { price } price } }
             """);
 
-        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal")));
 
         Path pkg = dir.resolve("out/example/client");
-        // of two interfaces, the first by its name
-        for (String operation : List.of("PricedFirst", "CostedFirst")) {
+        for (String operation : List.of("PricedFirst", "ItemFirst", "InterfaceFirst", "ObjectFirst")) {
             String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
-            assertTrue(source.contains("@Nullable Long price"), source);
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
         }
 
         ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", "java.lang.Long")));
-        // the type of the field that the record is for, which other objects may be of too
+        // a mapping of the interface is for the values of all its objects
         for (String operation : List.of("InterfaceFirst", "ObjectFirst")) {
             String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
             assertTrue(source.contains("@Nullable BigDecimal price"), source);
         }
+    }
+
+    @Test
+    void fieldMappingsThatDifferBetweenTheObjectsOfASelectionFailTheGeneration() {
+        writePublications("""
+            query InterfaceFirst { publication { published ... on Book { published } } }
+            query ObjectFirst { publication { ... on Book { published } published } }
+            query InterfaceOnly { publication { published } }
+            query Objects { publication { ... on Magazine { published } ... on Book { published } } }
+            query Union { any { ... on Book { on: published } ... on Film { on: released } } }
+            """);
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config(false,
+            Map.of("Date", "java.time.LocalDate", "Book.published", "java.time.Instant"))));
+
+        assertEquals(5, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("ops.graphql:1:38: The field published of Publication has one Java type in the generated record,"
+            + " but is mapped to java.time.Instant for Book, java.time.LocalDate for Magazine. Give it an alias in a fragment on each of"
+            + " these types, or map Publication.published to a type that suits them all"), e.getMessage());
+        assertTrue(e.getMessage().contains("The field on of Any has one Java type in the generated record, but is mapped to java.time.Instant"
+            + " for Book, java.time.LocalDate for Film. Give it an alias in a fragment on each of these types"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("out/example/client")));
+    }
+
+    @Test
+    void fieldMappingsOfTheObjectsOfASelectionThatAgreeOrHaveAnAliasApply() {
+        writePublications("""
+            query Aliases { publication { ... on Book { instant: published } ... on Magazine { published } } }
+            query OfOne { publication { ... on Book { published ... on Publication { published } } } }
+            query OfOneInAnInterface { publication { ... on Book { ... on Publication { published } } } }
+            query OfNone { any { ... on Film { released } ... on Magazine { published } } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Date", "java.time.LocalDate", "Book.published", "java.time.Instant")));
+
+        Path pkg = dir.resolve("out/example/client");
+        String aliases = Fixtures.read(pkg.resolve("AliasesQuery.java"));
+        assertTrue(aliases.contains("@Nullable Instant instant"), aliases);
+        assertTrue(aliases.contains("@Nullable LocalDate published"), aliases);
+        for (String operation : List.of("OfOne", "OfOneInAnInterface")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable Instant published"), source);
+        }
+
+        writePublications("query InterfaceFirst { publication { published ... on Book { published } } }");
+        // the same type, written differently, and a mapping for all objects of the interface
+        for (Map<String, String> scalars : List.of(Map.of("Date", "Integer", "Book.published", "int"),
+                Map.of("Date", "java.time.LocalDate", "Book.published", "java.time.Instant", "Publication.published", "java.lang.Integer"))) {
+            ClientGenerator.generate(config(false, scalars));
+            String source = Fixtures.read(pkg.resolve("InterfaceFirstQuery.java"));
+            assertTrue(source.contains("@Nullable Integer published"), source);
+        }
+    }
+
+    @Test
+    void fieldMappingsOfTwoInterfacesThatDifferFailTheGeneration() {
+        writePriced("""
+            query OfAnObject { item { ... on Priced { price } ... on Costed { price } } }
+            query OfAUnion { any { ... on Costed { price } ... on Priced { price } } }
+            """);
+        Map<String, String> scalars = Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long");
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config(false, scalars)));
+
+        assertEquals(2, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The field price of Item has one Java type in the generated record, but is mapped to"
+            + " java.lang.Long for Costed, java.math.BigDecimal for Priced. Map it to the same type for each, or give it an alias in one of"
+            + " the fragments, or map Item.price"), e.getMessage());
+        assertTrue(e.getMessage().contains("The field price of Any has one Java type"), e.getMessage());
+
+        writePriced("query OfAnObject { item { ... on Priced { price } ... on Costed { price } } }");
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long",
+            "Item.price", "java.lang.String")));
+        String source = Fixtures.read(dir.resolve("out/example/client/OfAnObjectQuery.java"));
+        assertTrue(source.contains("@Nullable String price"), source);
+    }
+
+    private void writePriced(String operations) {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { priced: Priced, any: Any, item: Item }
+            interface Priced { price: Money }
+            interface Costed { price: Money }
+            type Item implements Priced & Costed { price: Money }
+            type Service implements Priced & Costed { price: Money }
+            union Any = Item | Service
+            scalar Money
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", operations);
+    }
+
+    @Test
+    void aFragmentOnAnotherInterfaceKeepsTheMappingOfTheInterfaceAroundIt() {
+        writePriced("""
+            query Alone { priced { price } }
+            query Around { priced { price ... on Costed { price } } }
+            query FragmentFirst { priced { ... on Costed { price } ... on Priced { price } } }
+            query Nested { any { ... on Priced { ... on Costed { price } price } } }
+            query OfAnObject { any { ... on Item { ... on Priced { price ... on Costed { price } } } } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
+
+        for (String operation : List.of("Alone", "Around", "FragmentFirst", "Nested", "OfAnObject")) {
+            String source = Fixtures.read(dir.resolve("out/example/client/" + operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
+    }
+
+    @Test
+    void aScalarWithoutMappingIsReportedIfAnotherObjectOfTheSelectionHasOneToObject() {
+        writePublications("query Publication { publication { published } }");
+        Map<String, String> scalars = Map.of("Book.published", "java.lang.Object");
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, scalars));
+        assertEquals(List.of("The scalar Date has no Java type mapping and is generated as Object"), result.warnings());
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(new ClientGeneratorConfig(
+            List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")), dir.resolve("out"), "example.client", false, scalars, dir,
+            NullabilityMode.JSPECIFY, true, ClientGeneratorConfig.DEFAULT_STYLE)));
+        assertEquals(1, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The scalar Date has no Java type mapping"), e.getMessage());
+    }
+
+    private void writePublications(String operations) {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { publication: Publication, any: Any }
+            interface Publication { published: Date }
+            type Book implements Publication { published: Date }
+            type Magazine implements Publication { published: Date }
+            type Film { released: Date }
+            union Any = Book | Magazine | Film
+            scalar Date
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", operations);
     }
 
     @Test

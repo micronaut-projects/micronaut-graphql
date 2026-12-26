@@ -90,6 +90,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
@@ -172,6 +173,8 @@ public final class ClientGenerator {
     private final Set<String> warnings = new TreeSet<>();
     private final List<Problem> unmappedScalars = new ArrayList<>();
     private final Set<String> reportedUnmappedScalars = new HashSet<>();
+    // a fragment has the same problem in each operation that uses it
+    private final Set<Problem> differentMappings = new LinkedHashSet<>();
     private final List<Problem> uploads = new ArrayList<>();
     // the records whose canonical constructor would take more parameter slots than the JVM allows
     private final List<Problem> oversized = new ArrayList<>();
@@ -339,6 +342,7 @@ public final class ClientGenerator {
         }
         failOnProblems(uploads);
         failOnProblems(unmappedScalars);
+        failOnProblems(List.copyOf(differentMappings));
         failOnProblems(oversized);
 
         Set<String> packageTypeNames = new TreeSet<>();
@@ -564,7 +568,7 @@ public final class ClientGenerator {
         String kind = operation.getOperation().name().toLowerCase(Locale.ROOT);
         String fqn = config.packageName() + "." + className;
         MutableRecord model = lowerRecord(className, fqn, rootType,
-            List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), Set.of(rootType), Set.of(), Set.of())), "",
+            List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), scope(null, rootType, rootType), Set.of(rootType), Set.of(), Set.of())), "",
             new ArrayDeque<>(), Set.of(VARIABLES), OPERATION_CONSTANTS);
         model.javadoc = "The data of the {@code " + operation.getName() + "} " + kind + ".";
         model.constants.add(new ConstantModel("OPERATION_NAME", "The name of the operation.", operation.getName()));
@@ -644,7 +648,8 @@ public final class ClientGenerator {
                     enclosing, Set.of(), Set.of()));
             }
             GraphQLType componentType = group.conditional ? GraphQLTypeUtil.unwrapNonNull(group.type) : group.type;
-            FieldCoordinates mapped = mappedField(type, group.fields);
+            FieldCoordinates mapped = mappedField(type, group);
+            group.mapped = mapped;
             TypeRef typeRef = schemaTypeRef(componentType, nestedFqn, mapped.getTypeName(), mapped.getFieldName(), false, false, true);
             model.components.add(new ComponentModel(
                 componentName(group.key, componentNames, reservedComponents),
@@ -680,33 +685,51 @@ public final class ClientGenerator {
         Iterator<ComponentModel> merged = mergedComponents.iterator();
         for (FieldGroup group : groups) {
             ComponentModel component = merged.next();
-            List<SelectedField> selected = group.byObject.get(objectType);
+            List<ObjectField> selected = group.byObject.get(objectType);
             if (selected != null) {
-                components.add(possibleTypeComponent(objectType, ownSelectionSets, selected, component));
+                components.add(possibleTypeComponent(objectType, ownSelectionSets, group, selected, component));
             }
         }
         return components;
     }
 
     private ComponentModel possibleTypeComponent(GraphQLObjectType objectType, Collection<TypedSelectionSet> selectionSets,
-                                                 List<SelectedField> selected, ComponentModel merged) {
-        boolean conditional = isConditional(selectionSets, selected.stream().map(SelectedField::conditions).collect(Collectors.toSet()));
+                                                 FieldGroup group, List<ObjectField> selected, ComponentModel merged) {
+        boolean conditional = isConditional(selectionSets, selected.stream().map(ObjectField::conditions).collect(Collectors.toSet()));
         TypeRef.ClassRef value = valueClass(merged.type());
-        Map<String, Set<FieldCoordinates>> fields = new LinkedHashMap<>();
-        selected.forEach(field -> fields.computeIfAbsent(field.coordinates().getFieldName(), name -> new LinkedHashSet<>())
-            .add(field.coordinates()));
+        Map<String, List<SelectedField>> fields = new LinkedHashMap<>();
+        selected.forEach(field -> fields.computeIfAbsent(field.selected().field().getFieldName(), name -> new ArrayList<>()).add(field.selected()));
         TypeRef type = null;
-        for (Set<FieldCoordinates> field : fields.values()) {
-            FieldCoordinates mapped = mappedField(objectType, field);
-            GraphQLType fieldType = fieldDefinition(objectType, mapped.getFieldName()).getType();
+        for (Map.Entry<String, List<SelectedField>> field : fields.entrySet()) {
+            GraphQLType fieldType = fieldDefinition(objectType, field.getKey()).getType();
+            FieldCoordinates mapped = mappedField(objectType, field.getKey(), field.getValue(), group.mapped);
             // the merged record decides whether a scalar without a mapping is reported
             TypeRef own = schemaTypeRef(conditional ? GraphQLTypeUtil.unwrapNonNull(fieldType) : fieldType,
                 value.nested() ? value.qualifiedName() : null, mapped.getTypeName(), mapped.getFieldName(), false, false, false);
             type = type == null ? own : common(type, own);
         }
-        GraphQLFieldDefinition definition = fieldDefinition(objectType, selected.getFirst().coordinates().getFieldName());
+        GraphQLFieldDefinition definition = fieldDefinition(objectType, fields.keySet().iterator().next());
         return new ComponentModel(merged.javaName(), merged.graphQLName(), type, definition.getDescription(), false, false,
             definition.getDeprecationReason());
+    }
+
+    /**
+     * @param object   the object type
+     * @param name     the name of its field
+     * @param selected the selections of the field that the object type has
+     * @param merged   the field whose mapping the merged record has
+     * @return the field whose {@code Type.field} mapping the object type has: its own, or else that of the interface which
+     * gives the merged record its type, or else that of the interface that a fragment on the object type selects it on
+     */
+    private FieldCoordinates mappedField(GraphQLObjectType object, String name, List<SelectedField> selected, FieldCoordinates merged) {
+        FieldCoordinates own = FieldCoordinates.coordinates(object.getName(), name);
+        if (hasMapping(own)) {
+            return own;
+        }
+        if (merged.getFieldName().equals(name) && hasMapping(merged) && !(schema.getType(merged.getTypeName()) instanceof GraphQLObjectType)) {
+            return merged;
+        }
+        return nearestMappings(selected).values().stream().findFirst().orElse(own);
     }
 
     /**
@@ -759,14 +782,15 @@ public final class ClientGenerator {
                 Set<String> fieldConditions = with(selectionSet.conditions(), field.getDirectives(), null, path);
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
                     key -> new FieldGroup(key, definition.getType(), definition.getDescription(), definition.getDeprecationReason()));
-                FieldCoordinates coordinates = FieldCoordinates.coordinates(parentType.getName(), definition.getName());
-                group.fields.add(coordinates);
+                SelectedField selected = new SelectedField(FieldCoordinates.coordinates(parentType.getName(), definition.getName()),
+                    selectionSet.scope(), field.getSourceLocation());
+                group.fields.add(selected);
                 group.occurrences.add(fieldConditions);
-                SelectedField selected = new SelectedField(coordinates, with(selectionSet.objectConditions(), field.getDirectives(), null, path));
-                selectionSet.objects().forEach(object -> group.byObject.computeIfAbsent(object, key -> new ArrayList<>()).add(selected));
+                ObjectField objectField = new ObjectField(selected, with(selectionSet.objectConditions(), field.getDirectives(), null, path));
+                selectionSet.objects().forEach(object -> group.byObject.computeIfAbsent(object, key -> new ArrayList<>()).add(objectField));
                 if (field.getSelectionSet() != null) {
-                    group.selectionSets.add(new TypedSelectionSet(
-                        (GraphQLNamedType) GraphQLTypeUtil.unwrapAll(definition.getType()), field.getSelectionSet(),
+                    GraphQLNamedType fieldType = (GraphQLNamedType) GraphQLTypeUtil.unwrapAll(definition.getType());
+                    group.selectionSets.add(new TypedSelectionSet(fieldType, field.getSelectionSet(), scope(null, fieldType, fieldType),
                         returnedObjects(selectionSet.objects(), field.getName()), fieldConditions, fieldConditions));
                 }
             } else if (selection instanceof InlineFragment inline) {
@@ -788,10 +812,10 @@ public final class ClientGenerator {
                                        List<Directive> directives, GraphQLNamedType recordType, String path) {
         Set<GraphQLObjectType> objects = around.objects();
         if (condition != around.type()) {
-            Set<GraphQLObjectType> matching = new HashSet<>(objectTypes(condition));
+            Set<GraphQLObjectType> matching = new HashSet<>(possibleObjects(condition));
             objects = objects.stream().filter(matching::contains).collect(Collectors.toCollection(LinkedHashSet::new));
         }
-        return new TypedSelectionSet(condition, selectionSet, objects,
+        return new TypedSelectionSet(condition, selectionSet, scope(around.scope(), around.type(), condition), objects,
             fragmentConditions(around.conditions(), directives, condition, recordType, path),
             with(around.objectConditions(), directives, null, path));
     }
@@ -804,23 +828,111 @@ public final class ClientGenerator {
         Set<GraphQLNamedType> types = new LinkedHashSet<>();
         parents.forEach(parent -> types.add((GraphQLNamedType) GraphQLTypeUtil.unwrapAll(fieldDefinition(parent, fieldName).getType())));
         Set<GraphQLObjectType> objects = new LinkedHashSet<>();
-        types.forEach(type -> objects.addAll(objectTypes(type)));
+        types.forEach(type -> objects.addAll(possibleObjects(type)));
         return objects;
     }
 
     /**
-     * @param recordType the type of the selection
-     * @param fields     the field, on each of the types that it is selected on
-     * @return the field whose {@code Type.field} mapping applies: that of the type of the selection, also when a fragment on
-     * an interface of an object type selects the field, or else that of the first type by name that has a mapping
+     * @param around     the scope around a selection set, or {@code null} for the selection set of a field
+     * @param aroundType the type of the selection set around
+     * @param type       the type of the selection set
+     * @return the objects that the selection set is for: those of the type, and of the types around it
      */
-    private FieldCoordinates mappedField(GraphQLNamedType recordType, Set<FieldCoordinates> fields) {
-        FieldCoordinates first = fields.iterator().next();
-        FieldCoordinates own = FieldCoordinates.coordinates(recordType.getName(), first.getFieldName());
-        if (hasMapping(own) && (recordType instanceof GraphQLObjectType || fields.contains(own))) {
-            return own;
+    private Scope scope(@Nullable Scope around, GraphQLNamedType aroundType, GraphQLNamedType type) {
+        if (around != null && aroundType.getName().equals(type.getName())) {
+            return around;
         }
-        return fields.stream().filter(this::hasMapping).min(Comparator.comparing(FieldCoordinates::getTypeName)).orElse(first);
+        Set<String> objects = new TreeSet<>();
+        possibleObjects(type).forEach(object -> objects.add(object.getName()));
+        if (around == null) {
+            return new Scope(objects, type instanceof GraphQLObjectType, 0);
+        }
+        objects.retainAll(around.objects());
+        return new Scope(objects, type instanceof GraphQLObjectType || around.ofObject(), around.depth() + 1);
+    }
+
+    /**
+     * Finds the field whose {@code Type.field} mapping a component has. An interface that has a mapping gives it to the
+     * values of all objects that are selected through it. Otherwise each object has its own mapping, or else that of the
+     * interface that a fragment on it selects the field on, or else the one of the scalar. As the component holds the
+     * values of all these objects, their Java types must be the same.
+     *
+     * @param recordType the type of the selection
+     * @param group      the selections of the field
+     * @return the field
+     */
+    private FieldCoordinates mappedField(GraphQLNamedType recordType, FieldGroup group) {
+        FieldCoordinates first = group.fields.getFirst().field();
+        if (!(GraphQLTypeUtil.unwrapAll(group.type) instanceof GraphQLScalarType scalar)) {
+            return first;
+        }
+        Set<String> objects = new TreeSet<>();
+        group.fields.forEach(selected -> objects.addAll(selected.scope().objects()));
+        List<SelectedField> ofAll = group.fields.stream()
+            .filter(selected -> !selected.scope().ofObject() && selected.scope().objects().containsAll(objects)).toList();
+        Optional<FieldCoordinates> ofInterface = nearestMapping(recordType, group, ofAll, scalar);
+        if (ofInterface.isPresent()) {
+            return ofInterface.get();
+        }
+        Map<String, FieldCoordinates> ofObjects = new TreeMap<>();
+        for (String object : objects) {
+            List<SelectedField> onObject = group.fields.stream().filter(selected -> selected.scope().objects().contains(object)).toList();
+            FieldCoordinates own = FieldCoordinates.coordinates(object, onObject.getFirst().field().getFieldName());
+            ofObjects.put(object, hasMapping(own) ? own : nearestMapping(recordType, group, onObject, scalar).orElse(own));
+        }
+        checkJavaTypes(recordType, group, ofObjects, scalar, "Give it an alias in a fragment on each of these types"
+            + (ofAll.isEmpty() ? "" : ", or map " + ofAll.getFirst().field().getTypeName() + "." + ofAll.getFirst().field().getFieldName()
+                + " to a type that suits them all"));
+        return ofObjects.isEmpty() ? first : ofObjects.values().iterator().next();
+    }
+
+    /**
+     * @return the field that has a mapping and is selected with the fewest type conditions around it, so that a fragment
+     * within the selection of an interface does not change the type that the mapping of the interface gives
+     */
+    private Optional<FieldCoordinates> nearestMapping(GraphQLNamedType recordType, FieldGroup group, List<SelectedField> fields,
+                                                      GraphQLScalarType scalar) {
+        Map<String, FieldCoordinates> nearest = nearestMappings(fields);
+        checkJavaTypes(recordType, group, nearest, scalar, "Map it to the same type for each, or give it an alias in one of the fragments"
+            + (recordType instanceof GraphQLObjectType ? ", or map " + recordType.getName() + "." + group.fields.getFirst().field().getFieldName() : ""));
+        return nearest.values().stream().findFirst();
+    }
+
+    /**
+     * @return the mapped fields that are selected with the fewest type conditions around them, by the name of their type
+     */
+    private Map<String, FieldCoordinates> nearestMappings(List<SelectedField> fields) {
+        List<SelectedField> mapped = fields.stream().filter(selected -> hasMapping(selected.field())).toList();
+        int depth = mapped.stream().mapToInt(selected -> selected.scope().depth()).min().orElse(0);
+        Map<String, FieldCoordinates> nearest = new TreeMap<>();
+        mapped.stream().filter(selected -> selected.scope().depth() == depth)
+            .forEach(selected -> nearest.put(selected.field().getTypeName(), selected.field()));
+        return nearest;
+    }
+
+    private void checkJavaTypes(GraphQLNamedType recordType, FieldGroup group, Map<String, FieldCoordinates> fields,
+                                GraphQLScalarType scalar, String advice) {
+        Map<String, String> javaTypes = new TreeMap<>();
+        fields.forEach((type, field) -> javaTypes.put(type, javaTypeOf(field, scalar)));
+        if (Set.copyOf(javaTypes.values()).size() > 1) {
+            differentMappings.add(Problem.of(group.fields.getFirst().location(), null, "The field " + group.key + " of "
+                + recordType.getName() + " has one Java type in the generated record, but is mapped to "
+                + javaTypes.entrySet().stream().map(type -> type.getValue() + " for " + type.getKey()).collect(Collectors.joining(", "))
+                + ". " + advice));
+        }
+    }
+
+    private String javaTypeOf(FieldCoordinates field, GraphQLScalarType scalar) {
+        String javaType = config.javaTypeOfFieldScalar(field.getTypeName(), field.getFieldName(), scalar.getName(), classpathScalars);
+        if (javaType == null) {
+            reportUnmapped(scalar.getName());
+            return "java.lang.Object";
+        }
+        return BOXES.getOrDefault(javaType, qualify(javaType));
+    }
+
+    private static String qualify(String javaType) {
+        return LANG_TYPES.contains(javaType) ? "java.lang." + javaType : javaType;
     }
 
     private boolean hasMapping(FieldCoordinates field) {
@@ -868,17 +980,17 @@ public final class ClientGenerator {
         if (condition.getName().equals(type.getName())) {
             return true;
         }
-        return objectTypes(type).stream().allMatch(object -> condition instanceof GraphQLObjectType
+        return type instanceof GraphQLCompositeType && possibleObjects(type).stream().allMatch(object -> condition instanceof GraphQLObjectType
             ? condition.getName().equals(object.getName())
             : schema.isPossibleType(condition, object));
     }
 
-    private List<GraphQLObjectType> objectTypes(GraphQLNamedType type) {
+    private List<GraphQLObjectType> possibleObjects(GraphQLNamedType type) {
         return switch (type) {
             case GraphQLObjectType object -> List.of(object);
             case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
             case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-            default -> throw new IllegalStateException(type.getName() + " has no selection");
+            default -> List.of();
         };
     }
 
@@ -1014,20 +1126,24 @@ public final class ClientGenerator {
         return schemaTypeRef(schemaType, null, null, null, nonNull, inTypeArgument, true);
     }
 
+    private void reportUnmapped(String scalar) {
+        if (!config.failOnUnmappedScalars()) {
+            warnings.add("The scalar " + scalar + " has no Java type mapping and is generated as Object");
+        } else if (reportedUnmappedScalars.add(scalar)) {
+            unmappedScalars.add(new Problem(null, 0, 0,
+                "The scalar " + scalar + " has no Java type mapping. Configure it in scalars or add it to "
+                    + ClientGeneratorConfig.SCALARS_RESOURCE));
+        }
+    }
+
     private TypeRef scalarTypeRef(String scalar, @Nullable String parentTypeName, @Nullable String fieldName,
                                   boolean nullable, boolean inTypeArgument, boolean report) {
         String javaType = (parentTypeName != null && fieldName != null)
             ? config.javaTypeOfFieldScalar(parentTypeName, fieldName, scalar, classpathScalars)
             : config.javaTypeOfScalar(scalar, classpathScalars);
         if (javaType == null) {
-            if (report && config.failOnUnmappedScalars()) {
-                if (reportedUnmappedScalars.add(scalar)) {
-                    unmappedScalars.add(new Problem(null, 0, 0,
-                        "The scalar " + scalar + " has no Java type mapping. Configure it in scalars or add it to "
-                            + ClientGeneratorConfig.SCALARS_RESOURCE));
-                }
-            } else if (report) {
-                warnings.add("The scalar " + scalar + " has no Java type mapping and is generated as Object");
+            if (report) {
+                reportUnmapped(scalar);
             }
             return new TypeRef.ClassRef("java.lang.Object", false, false, nullable);
         }
@@ -1037,8 +1153,7 @@ public final class ClientGenerator {
             }
             return new TypeRef.Primitive(javaType);
         }
-        String qualified = LANG_TYPES.contains(javaType) ? "java.lang." + javaType : javaType;
-        return new TypeRef.ClassRef(qualified, false, false, nullable);
+        return new TypeRef.ClassRef(qualify(javaType), false, false, nullable);
     }
 
     private String nestedName(String candidate, Deque<String> enclosing, Set<String> siblings) {
@@ -1108,21 +1223,43 @@ public final class ClientGenerator {
      *
      * @param type             the type that the selection set is on
      * @param selectionSet     the selection set
+     * @param scope            the objects that it is for, as the mapping of the merged record sees them: of all types that the
+     *                         field around the record is declared to return
      * @param objects          the object types that can get here, given the parents and fragments around the selection set
      * @param conditions       the conditions that its fields are in the merged record on
      * @param objectConditions the same without the types of the fragments of the record, which each of the objects matches
      */
-    private record TypedSelectionSet(GraphQLNamedType type, SelectionSet selectionSet, Set<GraphQLObjectType> objects,
+    private record TypedSelectionSet(GraphQLNamedType type, SelectionSet selectionSet, Scope scope, Set<GraphQLObjectType> objects,
                                      Set<String> conditions, Set<String> objectConditions) {
     }
 
     /**
      * A field that an object type has, as one selection set selects it.
      *
-     * @param coordinates the field, on the type that it is selected on
-     * @param conditions  the conditions that it is in the object on
+     * @param selected   the selection
+     * @param conditions the conditions that it is in the object on
      */
-    private record SelectedField(FieldCoordinates coordinates, Set<String> conditions) {
+    private record ObjectField(SelectedField selected, Set<String> conditions) {
+    }
+
+    /**
+     * The objects that a selection set is for.
+     *
+     * @param objects  the names of the object types
+     * @param ofObject whether it is within a selection on an object type
+     * @param depth    how many type conditions are around it that differ from the type around them
+     */
+    private record Scope(Set<String> objects, boolean ofObject, int depth) {
+    }
+
+    /**
+     * A field that a selection set selects.
+     *
+     * @param field    the field of the type of the selection set
+     * @param scope    what the selection set is for
+     * @param location where the operation selects it
+     */
+    private record SelectedField(FieldCoordinates field, Scope scope, @Nullable SourceLocation location) {
     }
 
     private static final class FieldGroup {
@@ -1130,13 +1267,14 @@ public final class ClientGenerator {
         private final GraphQLType type;
         private final @Nullable String description;
         private final @Nullable String deprecationReason;
-        private final Set<FieldCoordinates> fields = new LinkedHashSet<>();
+        private final List<SelectedField> fields = new ArrayList<>();
         // for each object type that can be there, the fields that it has
-        private final Map<GraphQLObjectType, List<SelectedField>> byObject = new LinkedHashMap<>();
+        private final Map<GraphQLObjectType, List<ObjectField>> byObject = new LinkedHashMap<>();
         // sets, since fragments that are spread more than once select the same again
         private final Set<TypedSelectionSet> selectionSets = new LinkedHashSet<>();
         private final Set<Set<String>> occurrences = new HashSet<>();
         private boolean conditional;
+        private @Nullable FieldCoordinates mapped;
 
         private FieldGroup(String key, GraphQLType type, @Nullable String description, @Nullable String deprecationReason) {
             this.key = key;

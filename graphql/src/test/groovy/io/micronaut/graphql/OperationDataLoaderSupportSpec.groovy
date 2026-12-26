@@ -17,8 +17,12 @@ package io.micronaut.graphql
 
 import graphql.ExecutionInput
 import io.micronaut.context.BeanContext
+import org.dataloader.BatchLoader
+import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
+import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
+import org.dataloader.DelegatingDataLoader
 import org.dataloader.instrumentation.DataLoaderInstrumentation
 import spock.lang.Specification
 
@@ -60,5 +64,82 @@ class OperationDataLoaderSupportSpec extends Specification {
 
         then:
         1 * instrumentation.beginBatchLoader(_, ["a"], _)
+    }
+
+    void "the data loader that registerAndGet returns is the one that the request dispatches: #count instrumentations"() {
+        given:
+        BeanContext beanContext = Stub(BeanContext) {
+            getBeansOfType(DataLoaderInstrumentation) >> (0..<count).collect { new DataLoaderInstrumentation() { } }
+        }
+        List<List<String>> batches = []
+        DataLoader<String, String> kept = null
+        DataLoaderRegistrar registrar = { DataLoaderRegistry registry, GraphQLRequest req ->
+            kept = registry.registerAndGet("names", DataLoaderFactory.newDataLoader { List<String> keys -> batches << keys; CompletableFuture.completedFuture(keys) })
+            kept.prime("primed", "before")
+        }
+
+        when:
+        DataLoaderRegistry registry = registry(beanContext, registrar)
+        CompletableFuture<String> loaded = kept.load("key")
+        CompletableFuture<String> primed = kept.load("primed")
+        registry.dispatchAll()
+
+        then:
+        loaded.getNow(null) == "key"
+        primed.getNow(null) == "before"
+        batches == [["key"]]
+
+        where:
+        count << [0, 1, 2]
+    }
+
+    void "a DelegatingDataLoader around a data loader with the name and the instrumentation of the registry is registered itself: #count instrumentations"() {
+        given:
+        BeanContext beanContext = Stub(BeanContext) {
+            getBeansOfType(DataLoaderInstrumentation) >> (0..<count).collect { new DataLoaderInstrumentation() { } }
+        }
+        DataLoader<String, String> delegating = null
+        DataLoaderRegistrar registrar = { DataLoaderRegistry registry, GraphQLRequest req ->
+            DataLoaderOptions.Builder options = DataLoaderOptions.newOptions()
+            if (registry.instrumentation != null) {
+                options.setInstrumentation(registry.instrumentation)
+            }
+            delegating = new UpperCaseDataLoader(DataLoaderFactory.newDataLoader("names", { List<String> keys -> CompletableFuture.completedFuture(keys) } as BatchLoader, options.build()))
+            registry.register("names", delegating)
+        }
+
+        when:
+        DataLoaderRegistry registry = registry(beanContext, registrar)
+        CompletableFuture<String> loaded = registry.getDataLoader("names").load("key")
+        registry.dispatchAll()
+
+        then:
+        registry.getDataLoader("names").is(delegating)
+        loaded.getNow(null) == "KEY"
+
+        where:
+        count << [0, 1, 2]
+    }
+
+    private static DataLoaderRegistry registry(BeanContext beanContext, DataLoaderRegistrar registrar) {
+        ExecutionInput.Builder builder = ExecutionInput.newExecutionInput().query("{ hello }")
+        new OperationDataLoaderSupport(beanContext, null, [registrar]).configure(builder, GraphQLRequest.builder("{ hello }").build())
+        builder.build().dataLoaderRegistry
+    }
+
+    static class UpperCaseDataLoader extends DelegatingDataLoader<String, String> {
+        UpperCaseDataLoader(DataLoader<String, String> delegate) {
+            super(delegate)
+        }
+
+        @Override
+        CompletableFuture<String> load(String key, Object context) {
+            super.load(key.toUpperCase(), context)
+        }
+
+        @Override
+        CompletableFuture<String> load(String key) {
+            super.load(key.toUpperCase())
+        }
     }
 }

@@ -178,75 +178,43 @@ class ClientModelTest {
 
     private static final String DATES = """
         type Query { any: [Any!]!, dated: Dated }
-        type Mutation { any: Any }
-        type Subscription { any: Any }
         scalar Date
-        union Any = Book | Shop
+        union Any = Book | Shop | Tape
         interface Dated { created: Date }
-        type Book implements Dated { created: Date, published: Date!, sold: [Date!]!, first: Person }
-        type Shop implements Dated { created: Date, opened: Date!, visited: [Date!]!, second: Person }
-        type Person implements Life { born: Date!, died: Date!, start: Date!, end: Date }
-        interface Life { start: Date, end: Date }
+        interface Stamped { created: Date }
+        type Book implements Dated & Stamped { created: Date, first: Person }
+        type Shop implements Dated { created: Date, second: Person }
+        type Tape implements Stamped { created: Date }
+        type Person { born: Date!, died: Date! }
         """;
-    private static final Map<String, String> DATE_TYPES = Map.of("Date", "java.lang.String", "Book.published", "java.time.Instant",
-        "Shop.opened", "java.time.LocalDate", "Book.sold", "long", "Shop.visited", "int", "Book.created", "java.time.Instant",
-        "Person.born", "java.time.LocalDate");
 
     @Test
-    void differentFieldsWithOneKeyHaveTheirOwnJavaTypesInAnyOrder() throws Exception {
-        String book = " ... on Book { date: published dates: sold created } ";
-        String shop = " ...ShopDates ";
-        for (String operation : List.of("query", "mutation", "subscription")) {
-            for (String selection : List.of(book + shop, shop + book)) {
-                RecordModel any = nested(lower(DATES, operation + " Dates { any {" + selection + "} }"
-                    + " fragment ShopDates on Shop { date: opened dates: visited created }", DATE_TYPES).operations().getFirst(), "Any");
+    void anObjectTypeHasTheMappingOfItsOwnFieldOrElseThatOfTheMergedRecord() throws Exception {
+        Map<String, String> scalars = Map.of("Dated.created", "java.lang.String", "Stamped.created", "java.lang.Long",
+            "Shop.created", "java.time.Instant");
+        for (String selection : List.of("created ... on Stamped { created }", "... on Stamped { created } created",
+                "... on Stamped { created } ... on Dated { created }")) {
+            RecordModel dated = nested(lower(DATES, "query Dates { dated { " + selection + " } }", scalars, true)
+                .operations().getFirst(), "Dated");
 
-                assertEquals(List.of("Instant? date", "[Long]? dates", "Instant? created"), describe(any.components()));
-                assertEquals(Map.of("Book", List.of("Instant date", "[Long] dates", "Instant? created"),
-                    "Shop", List.of("LocalDate date", "[Integer] dates", "String? created")), possibleTypes(any));
-            }
+            assertEquals(List.of("String? created"), describe(dated.components()));
+            assertEquals(Map.of("Book", List.of("String? created"), "Shop", List.of("Instant? created")), possibleTypes(dated));
         }
     }
 
     @Test
-    void theFieldOfAnObjectHasItsOwnJavaTypeAlsoInAFragmentOnAnInterface() throws Exception {
-        for (String selection : List.of("created ... on Shop { opened }", "... on Shop { opened } ... on Dated { created }")) {
-            RecordModel dated = nested(lower(DATES, "query Dates { dated { " + selection + " } }", DATE_TYPES).operations().getFirst(), "Dated");
+    void theMappingOfAnInterfaceAppliesToTheObjectTypesThatAFragmentSelectsThroughIt() throws Exception {
+        Map<String, String> stamped = Map.of("Stamped.created", "java.time.Instant", "Shop.created", "java.time.Instant");
+        Map<String, String> stampedAndBook = Map.of("Stamped.created", "java.time.Instant", "Shop.created", "java.time.Instant",
+            "Book.created", "java.time.Instant");
+        for (Map<String, String> scalars : List.of(stamped, stampedAndBook)) {
+            RecordModel any = nested(lower(DATES, "query Dates { any { ... on Stamped { created } ... on Shop { created } } }", scalars, true)
+                .operations().getFirst(), "Any");
 
-            assertTrue(describe(dated.components()).contains("String? created"));
-            assertTrue(possibleTypes(dated).get("Book").contains("Instant? created"));
-            assertTrue(possibleTypes(dated).get("Shop").contains("String? created"));
+            assertEquals(List.of("Instant? created"), describe(any.components()));
+            List<String> created = List.of("Instant? created");
+            assertEquals(Map.of("Book", created, "Shop", created, "Tape", created), possibleTypes(any));
         }
-        RecordModel book = nested(lower(DATES, "query Dates { dated { ... on Book { ... on Dated { created } } } }", DATE_TYPES)
-            .operations().getFirst(), "Dated");
-        assertEquals(Map.of("Book", List.of("Instant? created"), "Shop", List.of()), possibleTypes(book));
-    }
-
-    @Test
-    void anObjectTypeWithoutAMappingHasThatOfTheFirstInterfaceByNameInAnyOrder() throws Exception {
-        String schema = """
-            type Query { priced: Priced }
-            interface Priced { price: Money }
-            interface Costed { price: Money }
-            type Item implements Priced & Costed { price: Money }
-            type Gift implements Priced { price: Money }
-            scalar Money
-            """;
-        Map<String, String> scalars = Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long");
-        for (String selection : List.of("price ... on Costed { price }", "... on Costed { price } price")) {
-            RecordModel priced = nested(lower(schema, "query Get { priced { " + selection + " } }", scalars).operations().getFirst(), "Priced");
-
-            assertEquals(Map.of("Item", List.of("Long? price"), "Gift", List.of("BigDecimal? price")), possibleTypes(priced));
-        }
-    }
-
-    @Test
-    void anObjectTypeWithoutAMappingDoesNotFailTheGenerationOfAMergedRecordThatHasOne() throws Exception {
-        RecordModel any = nested(lower(DATES, "query Dates { any { ... on Book { date: published } ... on Shop { date: opened } } }",
-            Map.of("Book.published", "java.time.Instant"), true).operations().getFirst(), "Any");
-
-        assertEquals(List.of("Instant? date"), describe(any.components()));
-        assertEquals(Map.of("Book", List.of("Instant date"), "Shop", List.of("Object date")), possibleTypes(any));
     }
 
     @Test
@@ -261,7 +229,8 @@ class ClientModelTest {
             type Tree implements Life { start: Date, end: Date }
             scalar Date
             """;
-        Map<String, String> scalars = Map.of("Date", "java.lang.String", "Person.start", "java.time.Instant");
+        Map<String, String> scalars = Map.of("Date", "java.lang.String", "Life.start", "java.lang.String", "Life.end", "java.lang.String",
+            "Person.start", "java.time.Instant");
         String book = " ... on Book { who: first { at: start } } ";
         String shop = " ... on Shop { who: second { at: end } } ";
         for (String selection : List.of(book + shop, shop + book)) {
@@ -269,17 +238,22 @@ class ClientModelTest {
 
             assertEquals(Map.of("Person", List.of("Object? at"), "Tree", List.of("String? at")), possibleTypes(who));
         }
+        // the merged record has a type, so a possible type does not report the scalar that has none
+        RecordModel who = nested(nested(lower(schema, "query At { any {" + book + shop + "} }", Map.of("Life.start", "java.time.Instant"), true)
+            .operations().getFirst(), "Any"), "Who");
+        assertEquals(List.of("Instant? at"), describe(who.components()));
+        assertEquals(Map.of("Person", List.of("Object? at"), "Tree", List.of("Object? at")), possibleTypes(who));
     }
 
     @Test
     void theRecordOfOneObjectTypeHasNoPossibleTypesAlsoWithDifferentFieldsBelowOneKey() throws Exception {
-        String book = " ... on Book { who: first { date: born ... on Life { at: start } } } ";
-        String shop = " ... on Shop { who: second { date: died ... on Life { at: end } } } ";
+        String book = " ... on Book { who: first { date: born } } ";
+        String shop = " ... on Shop { who: second { date: died } } ";
         for (String selection : List.of(book + shop, shop + book)) {
-            RecordModel who = nested(nested(lower(DATES, "query Dates { any {" + selection + "} }", DATE_TYPES)
+            RecordModel who = nested(nested(lower(DATES, "query Dates { any {" + selection + "} }", Map.of("Date", "java.lang.String"))
                 .operations().getFirst(), "Any"), "Who");
 
-            assertEquals(List.of("LocalDate date", "String? at"), describe(who.components()));
+            assertEquals(List.of("String date"), describe(who.components()));
             assertEquals(List.of(), who.possibleTypes());
         }
     }
