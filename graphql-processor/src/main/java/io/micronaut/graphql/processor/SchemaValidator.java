@@ -584,7 +584,7 @@ final class SchemaValidator {
     private boolean checkNoCollection(@Nullable TypeDefinition<?> typeDefinition, ClassElement type, Usage usage) {
         if (!JavaTypes.isCollection(type)
                 || typeDefinition instanceof ScalarTypeDefinition scalar
-                && (!BUILT_IN_SCALARS.contains(scalar.getName()) || scalarTypes.collectionScalarName(type) != null)) {
+                && (!BUILT_IN_SCALARS.contains(scalar.getName()) || scalarTypes.collectionScalar(type) != null)) {
             return true;
         }
         problems.fail(usage, " is not a list in the schema, but " + type.getName() + " is a collection");
@@ -1199,7 +1199,7 @@ final class SchemaValidator {
             }
             annotation = BindableDefaults.annotation(element);
             try {
-                expected = BindableDefaults.toGraphQLValue(bindable, target.type(), field.getType());
+                expected = BindableDefaults.toGraphQLValue(bindable, element, target.type(), field.getType(), scalarTypes);
             } catch (IllegalArgumentException e) {
                 problems.fail(BindableDefaults.invalid(bindable, element, coordinate, field.getType(), e), element, field);
                 return;
@@ -1292,7 +1292,7 @@ final class SchemaValidator {
      * application maps the type to a scalar of its own with that name.
      */
     private void checkUpload(ClassElement type, Usage usage) {
-        if (ScalarTypes.UPLOAD.equals(scalarTypes.customScalarName(usage.at(), type, false))) {
+        if (scalarTypes.maps(ScalarTypes.UPLOAD, usage.at(), type)) {
             return;
         }
         String upload = " has the type Upload in the schema, a file of a multipart request, which ";

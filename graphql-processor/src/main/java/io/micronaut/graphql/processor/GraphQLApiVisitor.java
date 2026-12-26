@@ -315,12 +315,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * are picked, and {@link #SCALARS_OPTION} map Java types to, of which the last takes precedence
      */
     private static ScalarTypes scalarTypes(ScalarNames names, VisitorContext context, ClassElement fallback) {
-        Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, fallback));
+        Map<String, String> configured = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback);
+        ScalarDescriptors.Discovered discovered = ScalarDescriptors.load(context, fallback, configured.keySet());
+        Map<String, String> scalars = new LinkedHashMap<>(discovered.scalars());
         if (names == ScalarNames.MICROPROFILE) {
             MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
         }
-        scalars.putAll(configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback));
-        return new ScalarTypes(context, scalars);
+        scalars.putAll(configured);
+        return new ScalarTypes(context, scalars, discovered.conflicts());
     }
 
     /**

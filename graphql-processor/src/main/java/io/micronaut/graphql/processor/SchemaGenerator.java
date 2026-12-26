@@ -128,6 +128,10 @@ final class SchemaGenerator {
      * The names of the classes that this module maps to a type of the schema of any kind.
      */
     private final Set<String> mappedClasses = new HashSet<>();
+    /**
+     * The conflicts of the scalar descriptors that are reported.
+     */
+    private final Set<ScalarDescriptors.Conflict> conflicts = new HashSet<>();
     private boolean failed;
 
     /**
@@ -562,9 +566,9 @@ final class SchemaGenerator {
 
     private @Nullable Type<?> outputType(TypeUse use, Element at, String what) {
         ClassElement type = JavaTypes.withoutWildcard(use.type());
-        String wholeScalar = scalars.collectionScalarName(type);
-        if (wholeScalar != null) {
-            return named(customScalar(wholeScalar, type, at, what));
+        ScalarTypes.Mapping whole = scalars.collectionScalar(type);
+        if (whole != null) {
+            return wholeType(use, whole, type, at, what);
         }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement declaredElement = JavaTypes.elementType(type);
@@ -591,6 +595,15 @@ final class SchemaGenerator {
         }
         String scalar = ScalarTypes.scalarName(type);
         return named(scalar != null ? scalar(scalar, at, what) : definedType(type, at, what));
+    }
+
+    /**
+     * @return the type of a collection class that is mapped to a scalar as a whole: as for any other
+     * class, {@code @GraphQLId} takes precedence over the build options, but not over {@code @GraphQLScalar}
+     */
+    private @Nullable Type<?> wholeType(TypeUse use, ScalarTypes.Mapping whole, ClassElement type, Element at, String what) {
+        ScalarTypes.Mapping scalar = use.scalar() != null ? use.scalar() : whole;
+        return use.id() && !scalar.annotated() ? new TypeName(ScalarTypes.ID) : named(customScalar(scalar, type, at, what));
     }
 
     /**
@@ -621,7 +634,7 @@ final class SchemaGenerator {
      */
     private TypeUse typeUse(ClassElement declared, boolean nonNull, Element at, ClassElement unwrapped) {
         boolean id = isId(at, declared);
-        return unwrap(new TypeUse(declared, nonNull, id, scalars.customScalarName(at, declared, id)), unwrapped);
+        return unwrap(new TypeUse(declared, nonNull, id, scalars.customScalar(at, declared, id)), unwrapped);
     }
 
     /**
@@ -632,9 +645,10 @@ final class SchemaGenerator {
      */
     private TypeUse elementUse(TypeUse collection, ClassElement declared, Element at, ClassElement unwrapped) {
         boolean id = collection.id() || isId(declared);
-        TypeUse element = unwrap(new TypeUse(declared, isRequired(declared, at), id, scalars.customScalarName(null, declared, id)), unwrapped);
-        // a scalar that an annotation maps the list to is that of its elements
-        return element.scalar() != null ? element : new TypeUse(element.type(), element.required(), element.id(), collection.scalar());
+        TypeUse element = unwrap(new TypeUse(declared, isRequired(declared, at), id, scalars.customScalar(null, declared, id)), unwrapped);
+        // a scalar that an annotation maps the list to is that of its elements, unless one maps them too
+        boolean own = element.isAnnotated() || element.scalar() != null && !collection.isAnnotated();
+        return own ? element : new TypeUse(element.type(), element.required(), element.id(), collection.scalar());
     }
 
     /**
@@ -646,7 +660,7 @@ final class SchemaGenerator {
             return declared;
         }
         boolean id = declared.id() || isId(unwrapped);
-        String scalar = declared.scalar() != null ? declared.scalar() : scalars.customScalarName(null, unwrapped, id);
+        ScalarTypes.Mapping scalar = declared.scalar() != null ? declared.scalar() : scalars.customScalar(null, unwrapped, id);
         return new TypeUse(unwrapped, false, id, scalar);
     }
 
@@ -666,7 +680,19 @@ final class SchemaGenerator {
         return name == null ? null : new TypeName(name);
     }
 
-    private @Nullable String customScalar(String scalar, ClassElement type, Element at, String what) {
+    /**
+     * Takes the name of a scalar from the mapping of a type, the only place that a disagreement of
+     * the descriptors matters: the build fails for it, once for each type.
+     */
+    private @Nullable String customScalar(ScalarTypes.Mapping mapping, ClassElement type, Element at, String what) {
+        ScalarDescriptors.Conflict conflict = mapping.conflict();
+        if (conflict != null) {
+            if (conflicts.add(conflict)) {
+                fail(conflict.message(), at);
+            }
+            return null;
+        }
+        String scalar = mapping.scalar();
         if (!ScalarTypes.isBuiltIn(scalar)) {
             if (claim(scalar, "the scalar " + scalar, at, what) == Claim.CONFLICT) {
                 return null;
@@ -915,7 +941,7 @@ final class SchemaGenerator {
             fail(what + " is a Connection without a node type. Declare it as Connection<T> of a concrete type", at);
             return null;
         }
-        Type<?> nodeType = outputType(new TypeUse(node, false, false, scalars.customScalarName(null, node, false)), at, what + " node");
+        Type<?> nodeType = outputType(new TypeUse(node, false, false, scalars.customScalar(null, node, false)), at, what + " node");
         if (nodeType == null) {
             return null;
         }
@@ -992,9 +1018,9 @@ final class SchemaGenerator {
 
     private @Nullable Type<?> inputType(TypeUse use, Element at, String what) {
         ClassElement type = JavaTypes.withoutWildcard(use.type());
-        String wholeScalar = scalars.collectionScalarName(type);
-        if (wholeScalar != null) {
-            return named(customScalar(wholeScalar, type, at, what));
+        ScalarTypes.Mapping whole = scalars.collectionScalar(type);
+        if (whole != null) {
+            return wholeType(use, whole, type, at, what);
         }
         if (JavaTypes.isCollection(type)) {
             ClassElement declaredElement = JavaTypes.elementType(type);
@@ -1214,7 +1240,11 @@ final class SchemaGenerator {
      * @param id       whether it is an {@code ID}
      * @param scalar   the custom scalar that the use maps the type to, if any
      */
-    private record TypeUse(ClassElement type, boolean required, boolean id, @Nullable String scalar) {
+    private record TypeUse(ClassElement type, boolean required, boolean id, ScalarTypes.@Nullable Mapping scalar) {
+
+        boolean isAnnotated() {
+            return scalar != null && scalar.annotated();
+        }
     }
 
     /**
@@ -1370,7 +1400,7 @@ final class SchemaGenerator {
          */
         private @Nullable Value<?> bindableDefault(String bindable, String name, Type<?> type, Element element, ClassElement javaType) {
             try {
-                return BindableDefaults.toGraphQLValue(bindable, javaType, type);
+                return BindableDefaults.toGraphQLValue(bindable, element, javaType, type, scalars);
             } catch (IllegalArgumentException e) {
                 fail(BindableDefaults.invalid(bindable, element, typeName + "." + name, type, e), element);
                 return null;

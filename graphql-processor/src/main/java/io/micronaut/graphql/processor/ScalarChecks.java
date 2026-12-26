@@ -29,6 +29,13 @@ import java.util.Set;
  */
 final class ScalarChecks {
 
+    /**
+     * The numbers and the dates and times among the scalars that the module provides. An
+     * application can replace their coercers, so a type that no scalar is known for binds to them.
+     */
+    static final Set<String> NUMBERS = Set.of("Long", "BigInteger", "BigDecimal");
+    static final Set<String> TEMPORALS = Set.of("Date", "Time", "LocalDateTime", "DateTime");
+
     private static final Set<String> INTEGRAL = Set.of(
             "int", "long", "short", "byte",
             "java.lang.Integer", "java.lang.Long", "java.lang.Short", "java.lang.Byte",
@@ -46,13 +53,6 @@ final class ScalarChecks {
             "java.io.File", "java.net.URI", "java.net.URL", "java.nio.charset.Charset", "java.nio.file.Path",
             "java.time.Duration", "java.time.MonthDay", "java.time.Period", "java.time.Year",
             "java.time.YearMonth", "java.time.ZoneId", "java.time.ZoneOffset", "java.util.Currency", "java.util.Locale");
-
-    /**
-     * The numbers and the dates and times among the scalars that the module provides. An
-     * application can replace their coercers, so a type that no scalar is known for binds to them.
-     */
-    private static final Set<String> NUMBERS = Set.of("Long", "BigInteger", "BigDecimal");
-    private static final Set<String> TEMPORALS = Set.of("Date", "Time", "LocalDateTime", "DateTime");
 
     private final ScalarTypes scalars;
 
@@ -83,7 +83,7 @@ final class ScalarChecks {
      * the mapping says that the type has one value, which a coercer or a type converter knows
      */
     private boolean isMapped(ClassElement type, Element at) {
-        return scalars.customScalarName(at, type, false) != null || scalars.customScalarName(null, JavaTypes.resolved(type), false) != null;
+        return scalars.customScalar(at, type, false) != null || scalars.customScalar(null, JavaTypes.resolved(type), false) != null;
     }
 
     /**

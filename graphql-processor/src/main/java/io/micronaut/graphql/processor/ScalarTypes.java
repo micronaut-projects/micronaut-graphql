@@ -91,14 +91,17 @@ final class ScalarTypes {
 
     private final VisitorContext context;
     private final Map<String, String> configuredScalars;
+    private final Map<String, ScalarDescriptors.Conflict> conflicts;
 
     /**
      * @param context           the visitor context
      * @param configuredScalars custom scalar mappings from build options
+     * @param conflicts         what the descriptors disagree on, by Java type
      */
-    ScalarTypes(VisitorContext context, Map<String, String> configuredScalars) {
+    ScalarTypes(VisitorContext context, Map<String, String> configuredScalars, Map<String, ScalarDescriptors.Conflict> conflicts) {
         this.context = context;
         this.configuredScalars = configuredScalars;
+        this.conflicts = conflicts;
     }
 
     /**
@@ -124,55 +127,84 @@ final class ScalarTypes {
      * @param id   whether the value is an {@code ID}, which a scalar that the build options map its
      *             type to does not replace: a {@code long} with {@code @GraphQLId} is an {@code ID}
      *             whatever scalar {@code long} is mapped to
-     * @return the scalar that an annotation, or else the build options, map the type to, or
-     * {@code null} for none
+     * @return the mapping of the type by an annotation, or else by the build options, or {@code null}
+     * for none
      */
-    @Nullable String customScalarName(@Nullable Element at, ClassElement type, boolean id) {
+    @Nullable Mapping customScalar(@Nullable Element at, ClassElement type, boolean id) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
-            return annotatedName(at, type);
+            return annotated(at, type);
         }
         if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
-            return annotatedName(JavaTypes.typeAnnotationMetadata(type), type);
+            return annotated(JavaTypes.typeAnnotationMetadata(type), type);
         }
         // the wildcard ? super Point has the name and the annotations of Point, but not only its values
         ClassElement mapped = JavaTypes.withoutWildcard(type);
         if (mapped.hasAnnotation(GraphQLScalar.class)) {
-            return annotatedName(mapped, mapped);
+            return annotated(mapped, mapped);
         }
-        return id ? null : configuredScalars.get(mapped.getName());
+        return id ? null : configured(mapped);
+    }
+
+    /**
+     * @param scalar the name of a scalar that the schema gives the type
+     * @param at     the element that uses the type
+     * @param type   a type, or an optional value of it
+     * @return whether an annotation, the build options or a descriptor maps the type to the scalar
+     */
+    boolean maps(String scalar, Element at, ClassElement type) {
+        Mapping mapping = customScalar(at, type, false);
+        if (mapping == null) {
+            mapping = customScalar(null, JavaTypes.unwrapInput(type), false);
+        }
+        return mapping != null && (mapping.scalar().equals(scalar)
+                || mapping.conflict() != null && mapping.conflict().scalars().contains(scalar));
     }
 
     /**
      * The scalar that a collection class maps to as a whole, through the annotation on its
      * declaration or the configured scalars, rather than through its elements: a class such as
      * {@code Coordinates implements Iterable<Double>} mapped to {@code Point} is one value. A
-     * {@code @GraphQLScalar} on a use of a collection, as in {@code @GraphQLScalar("Url") List<String>},
-     * still maps its elements.
+     * {@code @GraphQLScalar} on a use of any other collection, as in
+     * {@code @GraphQLScalar("Url") List<String>}, maps its elements.
      *
      * @param type a type
-     * @return the scalar, or {@code null} when the type is not a collection mapped to one
+     * @return the mapping, or {@code null} when the type is not a collection mapped to a scalar
      */
-    @Nullable String collectionScalarName(ClassElement type) {
+    @Nullable Mapping collectionScalar(ClassElement type) {
         if (type.isArray() || !(JavaTypes.isCollection(type) || JavaTypes.isMulti(type))) {
             return null;
         }
-        String configured = configuredScalars.get(type.getName());
-        if (configured != null) {
-            return configured;
-        }
         ClassElement declaration = context.getClassElement(type.getName()).orElse(null);
-        if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
-            return null;
+        if (declaration != null && declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
+            return annotated(declaration, declaration);
         }
-        return annotatedName(declaration, declaration);
+        return configured(type);
+    }
+
+    private @Nullable Mapping configured(ClassElement type) {
+        String scalar = configuredScalars.get(type.getName());
+        return scalar == null ? null : new Mapping(scalar, false, conflicts.get(type.getName()));
     }
 
     /**
      * @param annotations the annotations with {@code @GraphQLScalar}
      * @param type        the type that they map to the scalar
-     * @return the name that {@code @GraphQLScalar} gives the scalar, or else the simple name of the type
+     * @return the mapping to the scalar that {@code @GraphQLScalar} names, or else to the simple name of the type
      */
-    private static String annotatedName(AnnotationMetadata annotations, ClassElement type) {
-        return annotations.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElseGet(() -> JavaTypes.simpleName(type));
+    private static Mapping annotated(AnnotationMetadata annotations, ClassElement type) {
+        String scalar = annotations.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElseGet(() -> JavaTypes.simpleName(type));
+        return new Mapping(scalar, true, null);
+    }
+
+    /**
+     * The mapping of a Java type to a custom scalar. That there is one is all that an SDL file, which
+     * names the scalar itself, needs to know: only a schema that takes the name from here has to fail
+     * for a conflict.
+     *
+     * @param scalar    the name of the scalar
+     * @param annotated whether {@code @GraphQLScalar} gives it, which takes precedence over the build options
+     * @param conflict  the disagreement of the descriptors that the name is from, if any
+     */
+    record Mapping(String scalar, boolean annotated, ScalarDescriptors.@Nullable Conflict conflict) {
     }
 }
