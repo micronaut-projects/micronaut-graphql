@@ -169,7 +169,7 @@ final class GraphQLApiFactory {
         for (RuntimeWiringConfigurer configurer : ordered(configurers)) {
             configurer.configure(wiring);
         }
-        wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), scalarProviders, wiring);
+        wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), wiring);
         RuntimeWiring runtimeWiring = buildWiring(wiring, defaultDataFetcher);
         if (schemaFactory == null) {
             checkRenamedScalars(registry, runtimeWiring, configuration.getScalars().getAliases());
@@ -217,46 +217,38 @@ final class GraphQLApiFactory {
     }
 
     /**
-     * Wires the scalars of the schema that no configurer wired.
+     * Wires the scalars of the schema that no configurer wired, and warns of each that only the
+     * order of the beans chose.
      */
-    static void wireScalars(TypeDefinitionRegistry registry, Map<String, GraphQLScalarType> scalars,
-                            List<GraphQLScalarProvider> scalarProviders, RuntimeWiring.Builder wiring) {
+    static void wireScalars(TypeDefinitionRegistry registry, EffectiveScalars scalars, RuntimeWiring.Builder wiring) {
         Map<String, GraphQLScalarType> configured = wiring.build().getScalars();
-        Set<String> wired = new HashSet<>();
         for (String name : registry.scalars().keySet()) {
-            GraphQLScalarType scalar = scalars.get(name);
+            GraphQLScalarType scalar = scalars.types().get(name);
             if (scalar != null && !configured.containsKey(name)) {
                 wiring.scalar(scalar);
-                wired.add(name);
+                warnOfTie(name, scalars.provided().getOrDefault(name, List.of()));
             }
         }
-        warnOfTies(wired, scalarProviders);
     }
 
     /**
-     * Warns of each of the scalars that a provider of the same order as the one that wins gives
-     * another instance of, so that the order of the beans decides which one is used.
+     * Warns of a scalar that a provider of the same order as the one that wins gives another
+     * instance of, so that the order of the beans decides which one is used.
+     *
+     * @param name     the name of the scalar
+     * @param provided what the providers give for it, the one that is used last
      */
-    private static void warnOfTies(Set<String> names, List<GraphQLScalarProvider> scalarProviders) {
-        Map<String, GraphQLScalarProvider> winners = new HashMap<>();
-        Map<String, GraphQLScalarType> used = new HashMap<>();
-        // highest precedence first
-        for (GraphQLScalarProvider provider : ordered(scalarProviders)) {
-            Collection<GraphQLScalarType> provided = provider.getScalars();
-            if (provided == null) {
-                continue;
-            }
-            for (GraphQLScalarType scalar : provided) {
-                if (scalar == null || !names.contains(scalar.getName())) {
-                    continue;
-                }
-                GraphQLScalarProvider winner = winners.putIfAbsent(scalar.getName(), provider);
-                GraphQLScalarType winning = used.putIfAbsent(scalar.getName(), scalar);
-                if (winner != null && winner != provider && winning != scalar && winner.getOrder() == provider.getOrder()) {
-                    LOG.warn("The GraphQLScalarProvider beans {} and {} have the same order and both provide the scalar '{}':"
-                                    + " the one of {} is used. Give one of them a higher precedence, which is a lower getOrder().",
-                            winner.getClass().getName(), provider.getClass().getName(), scalar.getName(), winner.getClass().getName());
-                }
+    private static void warnOfTie(String name, List<ProvidedScalar> provided) {
+        if (provided.isEmpty()) {
+            return;
+        }
+        ProvidedScalar used = provided.getLast();
+        for (ProvidedScalar other : provided) {
+            if (other.scalar() != used.scalar() && other.provider().getOrder() == used.provider().getOrder()) {
+                String winner = used.provider().getClass().getName();
+                LOG.warn("The GraphQLScalarProvider beans {} and {} have the same order and both provide the scalar '{}':"
+                                + " the one of {} is used. Give one of them a higher precedence, which is a lower getOrder().",
+                        winner, other.provider().getClass().getName(), name, winner);
             }
         }
     }
@@ -297,20 +289,24 @@ final class GraphQLApiFactory {
      * Resolves the effective scalar types from built-in scalars (honouring disabled names and
      * aliases) and ordered {@link GraphQLScalarProvider} beans. Providers override built-in
      * scalars, and among providers the lowest {@link io.micronaut.core.order.Ordered#getOrder()}
-     * wins.
+     * wins. Each provider is asked for its scalars once.
      */
-    static Map<String, GraphQLScalarType> effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
-                                                           List<GraphQLScalarProvider> scalarProviders) {
+    static EffectiveScalars effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
+                                             List<GraphQLScalarProvider> scalarProviders) {
         checkAliases(configuration.getAliases());
         Map<String, GraphQLScalarType> scalars = builtInScalars(configuration);
+        Map<String, List<ProvidedScalar>> byName = new HashMap<>();
         // in reverse order so the highest-precedence provider (lowest order) wins
         for (GraphQLScalarProvider provider : ordered(scalarProviders).reversed()) {
             Collection<GraphQLScalarType> provided = provider.getScalars();
             if (provided != null) {
-                provided.stream().filter(Objects::nonNull).forEach(scalar -> scalars.put(scalar.getName(), scalar));
+                Map<String, GraphQLScalarType> own = new LinkedHashMap<>();
+                provided.stream().filter(Objects::nonNull).forEach(scalar -> own.put(scalar.getName(), scalar));
+                own.forEach((name, scalar) -> byName.computeIfAbsent(name, n -> new ArrayList<>()).add(new ProvidedScalar(provider, scalar)));
+                scalars.putAll(own);
             }
         }
-        return scalars;
+        return new EffectiveScalars(scalars, byName);
     }
 
     private static void checkAliases(Map<String, String> aliases) {
@@ -924,5 +920,19 @@ final class GraphQLApiFactory {
         private String describe() {
             return ResolverBinder.describe(method, ResolverBinder.beanType(definition));
         }
+    }
+
+    /**
+     * @param types    the scalars to wire, by name
+     * @param provided what the providers gave for each name, the one that is used last
+     */
+    record EffectiveScalars(Map<String, GraphQLScalarType> types, Map<String, List<ProvidedScalar>> provided) {
+    }
+
+    /**
+     * @param provider the provider
+     * @param scalar   the scalar that it gave
+     */
+    record ProvidedScalar(GraphQLScalarProvider provider, GraphQLScalarType scalar) {
     }
 }

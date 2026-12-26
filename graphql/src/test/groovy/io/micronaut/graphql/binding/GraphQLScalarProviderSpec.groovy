@@ -85,7 +85,7 @@ class GraphQLScalarProviderSpec extends Specification {
         def resolved = GraphQLApiFactory.effectiveScalars(
             new GraphQLSchemaConfiguration.ScalarsConfiguration(),
             [lowProvider, highProvider]
-        )
+        ).types()
 
         then:
         resolved["Tag"].is(high)
@@ -108,7 +108,7 @@ class GraphQLScalarProviderSpec extends Specification {
         when:
         GraphQLApiFactory.wireScalars(new SchemaParser().parse("scalar Tag type Query { tag: Tag }"),
             GraphQLApiFactory.effectiveScalars(new GraphQLSchemaConfiguration.ScalarsConfiguration(), providers),
-            providers, wiring)
+            wiring)
 
         then:
         logged.list.size() == warnings
@@ -125,6 +125,33 @@ class GraphQLScalarProviderSpec extends Specification {
         "the same instance"                  | [1, 1]    | "Tag"   | true  | false      | 0
         "a scalar the schema never declares" | [1, 1]    | "Other" | false | false      | 0
         "a scalar that a configurer wires"   | [1, 1]    | "Tag"   | false | true       | 0
+    }
+
+    void "a tie of providers that read a source once is warned of"() {
+        given:
+        Logger log = (Logger) LoggerFactory.getLogger(GraphQLApiFactory)
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        log.addAppender(logged)
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC + "Once"])
+
+        when:
+        def result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder("{ day }").build())
+            .toCompletableFuture()
+            .join()
+        String used = result.getData().day == "FIRST:monday" ? FirstOnce.name : SecondOnce.name
+
+        then:
+        result.errors.isEmpty()
+        logged.list.size() == 1
+        logged.list[0].formattedMessage.contains(FirstOnce.name)
+        logged.list[0].formattedMessage.contains(SecondOnce.name)
+        logged.list[0].formattedMessage.contains("the one of " + used + " is used")
+
+        cleanup:
+        context.close()
+        log.detachAppender(logged)
     }
 
     void "RuntimeWiringConfigurer overrides GraphQLScalarProvider"() {
@@ -158,7 +185,7 @@ class GraphQLScalarProviderSpec extends Specification {
 
         when:
         def config = context.getBean(GraphQLSchemaConfiguration).getScalars()
-        def resolved = GraphQLApiFactory.effectiveScalars(config, [])
+        def resolved = GraphQLApiFactory.effectiveScalars(config, []).types()
         def result = context.getBean(GraphQLExecutor)
             .execute(GraphQLRequest.builder("{ today }").build())
             .toCompletableFuture()
@@ -312,6 +339,58 @@ class GraphQLScalarProviderSpec extends Specification {
         @Query
         String tag() {
             return "world"
+        }
+    }
+
+    /**
+     * Gives its scalars the first time it is asked, as one that reads a stream does.
+     */
+    static abstract class OnceProvider implements GraphQLScalarProvider {
+        private List<GraphQLScalarType> scalars
+
+        OnceProvider(String prefix) {
+            scalars = [scalar("Day", prefix)]
+        }
+
+        @Override
+        Collection<GraphQLScalarType> getScalars() {
+            def given = scalars
+            scalars = []
+            return given
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecOnce")
+    static class FirstOnce extends OnceProvider {
+        FirstOnce() {
+            super("FIRST")
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecOnce")
+    static class SecondOnce extends OnceProvider {
+        SecondOnce() {
+            super("SECOND")
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecOnce")
+    static class OnceSchema implements TypeDefinitionRegistryConfigurer {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("scalar Day type Query { day: Day! }"))
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecOnce")
+    static class OnceApi {
+        @Query
+        String day() {
+            return "monday"
         }
     }
 
