@@ -33,16 +33,21 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Factory
 import io.micronaut.inject.qualifiers.Qualifiers
 import jakarta.inject.Named
+import org.reactivestreams.FlowAdapters
 import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import io.micronaut.context.env.PropertySource
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.core.annotation.NonNull
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLError
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
@@ -61,7 +66,9 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
 
 /**
  * Checks {@code graphql.execution.field-timeout} and {@code graphql.execution.field-timeouts}.
@@ -78,6 +85,7 @@ class FieldTimeoutSpec extends Specification {
     static volatile CountDownLatch release
     static volatile CountDownLatch ended
     static volatile CompletableFuture<Item> gate
+    static volatile Object source
 
     @AutoCleanup
     ApplicationContext context
@@ -416,7 +424,7 @@ class FieldTimeoutSpec extends Specification {
         cancelled.await(10, TimeUnit.SECONDS)
 
         where: "a resolver method, one on an executor, and a data fetcher of the application's own"
-        field << ["mono", "offloadedMono", "raw"]
+        field << ["mono", "offloadedMono", "raw", "rawFlow", "rawBoth"]
     }
 
     void "a future that a resolver on an executor gave is left alone, since another field shares it: #field"() {
@@ -522,6 +530,167 @@ class FieldTimeoutSpec extends Specification {
         result.data instanceof Publisher
     }
 
+    void "the events whose fields time out come before the failure of a source that is #kind"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms")
+        source = value
+
+        when:
+        def events = events(execute("subscription { ticks { name $field } }"))
+
+        then:
+        events.size() == 2
+        events[0].data == [ticks: [name: "item", (field): null]]
+        errors(events[0]) == [["ticks.$field", "TIMEOUT", timedOut("Item.$field")]]
+        !events[1].dataPresent
+        errors(events[1]) == [["ticks", "INTERNAL_ERROR", "Internal server error"]]
+        field == "batched" || cancelled.await(10, TimeUnit.SECONDS)
+
+        where:
+        kind                      | field     | value
+        "a Publisher"             | "echo"    | failingSource()
+        "a Publisher"             | "batched" | failingSource()
+        "a future"                | "echo"    | CompletableFuture.completedFuture(failingSource())
+        "a Flow.Publisher"        | "echo"    | FlowAdapters.toFlowPublisher(failingSource())
+        "both kinds of publisher" | "echo"    | new Both(failingSource())
+    }
+
+    void "a source that arrives after the field timeout still gives its events and its failure"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "graphql.execution.timeout": "1h")
+        def arriving = new CompletableFuture<Object>()
+        source = arriving
+
+        when:
+        def answer = start("subscription { ticks { name } }").toCompletableFuture()
+        Thread.sleep(600)
+
+        then:
+        !answer.done
+
+        when:
+        arriving.complete(failingSource())
+        def events = events(answer.get(20, TimeUnit.SECONDS))
+
+        then:
+        events*.dataPresent == [true, false]
+        events[0].data == [ticks: [name: "item"]]
+        errors(events[1])*.get(1) == ["INTERNAL_ERROR"]
+    }
+
+    void "the timeout of the operation ends the wait for a source, which has no field timeout"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "graphql.execution.timeout": "1s")
+        def arriving = new CompletableFuture<Object>()
+        source = arriving
+
+        when:
+        def result = execute("subscription { ticks { name } }")
+
+        then:
+        !result.dataPresent
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
+        result.errors[0].path == null
+        new PollingConditions(timeout: 10).eventually { assert arriving.cancelled }
+    }
+
+    void "what a field with a timeout started ends with the operation, when #reason"() {
+        given:
+        run(["graphql.execution.field-timeout": "1h"] + configuration)
+
+        when:
+        def answer = start("{ blocking mono }").toCompletableFuture()
+        assert started.await(10, TimeUnit.SECONDS)
+        if (cancelling) {
+            answer.cancel(true)
+        }
+
+        then:
+        interrupted.await(10, TimeUnit.SECONDS)
+        cancelled.await(10, TimeUnit.SECONDS)
+        cancelling || answer.get(20, TimeUnit.SECONDS).errors*.errorType == [GraphQLErrorType.TIMEOUT]
+
+        where:
+        reason            | configuration                       | cancelling
+        "it times out"    | ["graphql.execution.timeout": "1s"] | false
+        "it is cancelled" | [:]                                 | true
+    }
+
+    void "a timeout is reported, and its field cancelled, in the context of the request"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms", "spec.handler": true)
+
+        when:
+        def result = PropagatedContext.empty().plus(new User("alice")).propagate({ start("{ contextual }") } as Supplier)
+                .toCompletableFuture().get(20, TimeUnit.SECONDS)
+
+        then:
+        result.errors*.message == ["Query.contextual of alice"]
+        pending.get(10, TimeUnit.SECONDS) == "alice"
+    }
+
+    void "an Error that a resolver with a timeout throws fails its field only"() {
+        given:
+        run("graphql.execution.field-timeout": "5s")
+
+        when:
+        def result = execute("{ broken ok }")
+
+        then:
+        result.data == [broken: null, ok: "ok"]
+        errors(result) == [["broken", "INTERNAL_ERROR", "Internal server error"]]
+    }
+
+    private static List<ExecutionResult> events(ExecutionResult result) {
+        Flux.from(result.<Publisher<ExecutionResult>> getData()).collectList().block(Duration.ofSeconds(20))
+    }
+
+    private static Flux<Object> failingSource() {
+        Flux.<Object> just(new Item()).concatWith(Flux.error(new IllegalStateException("internal detail")))
+    }
+
+    /**
+     * A publisher of Reactive Streams and of the JDK.
+     */
+    static class Both implements Publisher<Object>, Flow.Publisher<Object> {
+        private final Publisher<Object> publisher
+
+        Both(Publisher<Object> publisher) {
+            this.publisher = publisher
+        }
+
+        @Override
+        void subscribe(Subscriber<? super Object> subscriber) {
+            publisher.subscribe(subscriber)
+        }
+
+        @Override
+        void subscribe(Flow.Subscriber<? super Object> subscriber) {
+            FlowAdapters.toFlowPublisher(publisher).subscribe(subscriber)
+        }
+    }
+
+    static class User implements PropagatedContextElement {
+        final String name
+
+        User(String name) {
+            this.name = name
+        }
+
+        static String current() {
+            PropagatedContext.getOrEmpty().find(User).map { it.name }.orElse("nobody")
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handler", value = "true")
+    static class Handler {
+        @GraphQLError
+        graphql.GraphQLError timedOut(GraphQLFieldTimeoutException exception) {
+            graphql.GraphQLError.newError().message("$exception.coordinate of ${User.current()}").build()
+        }
+    }
+
     void "a field of one of several GraphQL beans can be named: #field"() {
         when:
         run(("graphql.execution.field-timeouts.Query." + field): "1s", "spec.several": true)
@@ -586,12 +755,13 @@ class FieldTimeoutSpec extends Specification {
                 type Query { ok: String, blocking: String, async: String, mono: String, required: String!, onCallingThread: String,
                              loaded: String, alsoLoaded: String, items: [Item],
                              offloadedMono: String, raw: String, stuck: String, gated: Item, opensGate: String,
-                             cached: String, cachedLate: String, alsoCached: String }
+                             cached: String, cachedLate: String, alsoCached: String,
+                             rawFlow: String, rawBoth: String, contextual: String, broken: String }
                 interface Named { batched: String }
                 interface Other { batched: String }
                 type Item implements Named & Other { name: String, batched: String, echo: String, must: String! }
                 type Mutation { charge: String, ship: String, item: Item }
-                type Subscription { changes: String }
+                type Subscription { changes: String, ticks: Item }
             '''))
         }
     }
@@ -610,7 +780,11 @@ class FieldTimeoutSpec extends Specification {
     static class Wiring implements RuntimeWiringConfigurer {
         @Override
         void configure(RuntimeWiring.Builder builder) {
-            builder.type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("raw", { environment -> untilCancelled() } as DataFetcher))
+            builder.type(TypeRuntimeWiring.newTypeWiring("Query")
+                    .dataFetcher("raw", { environment -> untilCancelled() } as DataFetcher)
+                    .dataFetcher("rawFlow", { environment -> FlowAdapters.toFlowPublisher(untilCancelled()) } as DataFetcher)
+                    .dataFetcher("rawBoth", { environment -> new Both(untilCancelled()) } as DataFetcher))
+            builder.type(TypeRuntimeWiring.newTypeWiring("Subscription").dataFetcher("ticks", { environment -> FieldTimeoutSpec.source } as DataFetcher))
         }
     }
 
@@ -694,6 +868,15 @@ class FieldTimeoutSpec extends Specification {
         @Query
         @ExecuteOn("io")
         CompletionStage<String> alsoCached() { FieldTimeoutSpec.pending }
+
+        @Query
+        Mono<String> contextual() {
+            Mono.<String> never().doOnCancel { FieldTimeoutSpec.pending.complete(User.current()) }
+        }
+
+        @Query
+        @NonBlocking
+        String broken() { throw new AssertionError("internal detail") }
 
         @Query
         CompletionStage<Item> gated() { FieldTimeoutSpec.gate }
