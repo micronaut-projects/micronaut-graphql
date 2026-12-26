@@ -233,7 +233,7 @@ public class GraphQLController {
                     byte[] data;
                     try {
                         data = body.toByteArray();
-                    } catch (RuntimeException ex) {
+                    } catch (Throwable ex) {
                         bytes.completeExceptionally(ex);
                         return;
                     }
@@ -342,7 +342,7 @@ public class GraphQLController {
             // and its stage is the only one to cancel
             try {
                 return then.apply(ready.resultNow()).toCompletableFuture();
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 return CompletableFuture.failedFuture(e);
             }
         }
@@ -379,7 +379,7 @@ public class GraphQLController {
         CompletionStage<U> stage;
         try {
             stage = function.get();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             result.completeExceptionally(e);
             return;
         }
@@ -446,7 +446,7 @@ public class GraphQLController {
     private CompletionStage<ExecutionResult> executeSafely(GraphQLRequest request) {
         try {
             return executor.execute(request);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
     }

@@ -41,6 +41,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -169,6 +170,26 @@ class GraphQLControllerCancellationSpec extends Specification {
         executions.empty
     }
 
+    void "a POST request whose body arrives after its headers is answered with an error when the executor throws an Error"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+        CloseableAvailableByteBody body = Stub(CloseableAvailableByteBody) {
+            toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
+        }
+        def failing = new GraphQLController({ GraphQLRequest executed -> throw new AssertionError("unexpected") } as GraphQLExecutor,
+                new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()), httpConfiguration, new GraphQLExecutionConfiguration(), blocking)
+
+        when:
+        CompletionStage<HttpResponse<?>> response = failing.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        buffered.complete(body)
+
+        then:
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS).status() == HttpStatus.INTERNAL_SERVER_ERROR
+    }
+
     void "a POST body that is buffered is read and executed"() {
         given:
         CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
@@ -183,6 +204,27 @@ class GraphQLControllerCancellationSpec extends Specification {
         1 * body.toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
         0 * body.close()
         executions.size() == 1
+    }
+
+    void "the response of a POST request fails when its body cannot be copied"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        CloseableAvailableByteBody body = Stub(CloseableAvailableByteBody) {
+            toByteArray() >> { throw new OutOfMemoryError("Java heap space") }
+        }
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+
+        when:
+        CompletionStage<?> response = controller.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        buffered.complete(body)
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause instanceof OutOfMemoryError
+        executions.empty
     }
 
     void "a multipart request whose operation the blocking executor rejects is answered with an error"() {
