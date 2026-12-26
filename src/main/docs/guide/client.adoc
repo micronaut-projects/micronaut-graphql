@@ -89,17 +89,17 @@ Java, kapt and KSP read the option only from the compiler's processor options, s
 
 A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `+__typename+`, the processor adds it to the operation:
 
-snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz"]
+snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz", languages="java,kotlin,groovy"]
 <1> The property that names the subtype
 <2> The name of the object type in the schema
+
+For a client in Python, write this type in Java, in `src/main/java`, as the Python compiler of Micronaut does not compile `@JsonTypeInfo`.
 
 snippet::io.micronaut.graphql.docs.ItemClient[project-base="docs-examples/client", tags="clazz"]
 
 The client sends this as `+{ items { __typename ... on Book { title pages } ... on Film { title minutes } } }+`, and reads each item into its class:
 
 snippet::io.micronaut.graphql.docs.ItemClientTest[project-base="docs-examples/client", tags="clazz"]
-
-The Python compiler of Micronaut does not compile `@JsonTypeInfo`, so there is no Python sample.
 
 The field is inserted into the text of the document, so comments and layout stay. It is inserted only where a class reads it:
 
