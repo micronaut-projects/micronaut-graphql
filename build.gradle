@@ -10,8 +10,9 @@ configurations.configureEach {
 
 // graphql and graphql-annotations both annotate the package io.micronaut.graphql, which the javadoc of
 // all modules can have only once: that of graphql describes it
+def annotationsModule = project(":micronaut-graphql-annotations").projectDir.toPath()
 tasks.named("javadoc") {
-    exclude { it.path == "io/micronaut/graphql/package-info.java" && it.file.path.contains("graphql-annotations") }
+    exclude { it.path == "io/micronaut/graphql/package-info.java" && it.file.toPath().startsWith(annotationsModule) }
 }
 
 project(":test-suite-graal") {
