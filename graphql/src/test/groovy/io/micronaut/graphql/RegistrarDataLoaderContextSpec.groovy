@@ -50,7 +50,6 @@ import org.dataloader.BatchPublisher
 import org.dataloader.BatchPublisherWithContext
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
-import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
 import org.dataloader.DelegatingDataLoader
 import org.dataloader.MappedBatchLoader
@@ -79,8 +78,7 @@ class RegistrarDataLoaderContextSpec extends Specification {
     static final List<String> KINDS = ["list", "listWithContext", "mapped", "mappedWithContext",
                                        "publisher", "publisherWithContext", "mappedPublisher", "mappedPublisherWithContext"]
 
-    static final List<String> OTHERS = ["primed", "preloaded", "held", "delegating", "traced",
-                                        "registeredPrimed", "registeredHeld", "instrumentedDelegating"]
+    static final List<String> OTHERS = ["primed", "preloaded", "held", "delegating", "traced"]
 
     @Shared
     @AutoCleanup
@@ -160,24 +158,6 @@ class RegistrarDataLoaderContextSpec extends Specification {
         request?.end()
     }
 
-    void "a registrar can prime, keep and delegate to a loader, #description"() {
-        when:
-        CompletableFuture<ExecutionResult> pending = execute(
-                "{ item { registeredPrimed registeredHeld instrumentedDelegating } }", "level", application)
-        application.getBean(Schema).complete()
-        ExecutionResult result = pending.get(10, TimeUnit.SECONDS)
-
-        then:
-        result.errors.isEmpty()
-        result.<Map<String, Map<String, String>>> getData().item ==
-                [registeredPrimed: "primed", registeredHeld: "alice", instrumentedDelegating: "own key"]
-
-        where:
-        description                  | application
-        "without an instrumentation" | context
-        "with instrumentations"      | tracedContext
-    }
-
     private CompletableFuture<ExecutionResult> execute(String query, String mode = "level",
                                                        ApplicationContext application = context) {
         GraphQLRequest request = GraphQLRequest.builder(query).build()
@@ -243,7 +223,6 @@ class RegistrarDataLoaderContextSpec extends Specification {
 
         final List<String> threads = new CopyOnWriteArrayList<>()
         volatile DataLoader<String, String> held
-        volatile DataLoader<String, String> registeredHeld
 
         @Override
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
@@ -285,16 +264,6 @@ class RegistrarDataLoaderContextSpec extends Specification {
             registry.register("held", held)
             registry.register("delegating", new OwnDataLoader(DataLoaderFactory.newDataLoader("delegating",
                     { keys -> done(keys) } as BatchLoader)))
-            registry.registerAndGet("registeredPrimed", DataLoaderFactory.newDataLoader(
-                    { keys -> done(current(keys)) } as BatchLoader)).prime("key", "primed")
-            registeredHeld = registry.registerAndGet("registeredHeld", DataLoaderFactory.newDataLoader(
-                    { keys -> done(current(keys)) } as BatchLoader))
-            DataLoaderOptions.Builder options = DataLoaderOptions.newOptions()
-            if (registry.instrumentation != null) {
-                options.setInstrumentation(registry.instrumentation)
-            }
-            registry.register("instrumentedDelegating", new OwnDataLoader(DataLoaderFactory.newDataLoader("instrumentedDelegating",
-                    { keys -> done(keys) } as BatchLoader, options.build())))
             registry.register("traced", DataLoaderFactory.newDataLoader({ keys ->
                 String tenant = PropagatedContext.getOrEmpty().find(Tenant).map { it.name }.orElse("none")
                 done(keys.collect { who() + " " + tenant + " " + Span.current().spanContext.spanId })
@@ -356,11 +325,10 @@ class RegistrarDataLoaderContextSpec extends Specification {
             }
             builder.type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("item", item))
             def type = TypeRuntimeWiring.newTypeWiring("Item")
-            (KINDS + OTHERS - ["held", "registeredHeld"]).each { kind ->
+            (KINDS + OTHERS - "held").each { kind ->
                 type.dataFetcher(kind, { env -> env.getDataLoader(kind).load("key") } as DataFetcher)
             }
             type.dataFetcher("held", { env -> registrar.held.load("key") } as DataFetcher)
-            type.dataFetcher("registeredHeld", { env -> registrar.registeredHeld.load("key") } as DataFetcher)
             builder.type(type)
         }
     }

@@ -33,7 +33,6 @@ import org.dataloader.stats.StatisticsCollector;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +47,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @since 6.0.0
  */
 @Internal
-final class RegistrarDataLoaders extends DataLoaderRegistry {
+final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
 
     static final String KEY = RegistrarDataLoaders.class.getName();
 
@@ -60,7 +59,7 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
     private final Map<ExecutionContext, EventDataLoaders> events = new ConcurrentHashMap<>();
 
     RegistrarDataLoaders(@Nullable DataLoaderInstrumentation instrumentation) {
-        super(new HashMap<>(), instrumentation);
+        super(instrumentation);
     }
 
     /**
@@ -185,10 +184,10 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      * registrar chose, a {@link DelegatingDataLoader} of a registrar and any other loader are
      * those of the operation.
      */
-    private final class EventDataLoaders extends DataLoaderRegistry {
+    private final class EventDataLoaders extends OperationDataLoaderRegistry {
 
         EventDataLoaders() {
-            super(new HashMap<>(), RegistrarDataLoaders.this.instrumentation);
+            super(RegistrarDataLoaders.this.instrumentation);
             // not registered, which would add the instrumentation to them again
             RegistrarDataLoaders.this.dataLoaders.forEach((name, loader) -> dataLoaders.put(name,
                     loader instanceof ContextDataLoader<?, ?> registrarLoader && loader.getOptions().cacheMap().isEmpty()

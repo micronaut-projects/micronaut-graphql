@@ -35,10 +35,14 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.annotation.GraphQLError
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
+import org.dataloader.BatchLoaderEnvironment
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
+import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation
+import org.dataloader.instrumentation.DataLoaderInstrumentation
+import org.dataloader.instrumentation.DataLoaderInstrumentationContext
 import org.dataloader.stats.SimpleStatisticsCollector
 import org.dataloader.stats.StatisticsCollector
 import org.reactivestreams.Publisher
@@ -49,6 +53,7 @@ import spock.lang.Specification
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
 
@@ -127,6 +132,22 @@ class SubscriptionEventRegistrySpec extends Specification {
         "no collector"              | null                                     | 0     | 0
     }
 
+    void "a loader that a resolver adds during an event calls each instrumentation once"() {
+        given:
+        ApplicationContext counted = ApplicationContext.run(["spec.name": SPEC, "spec.counted": true])
+
+        when:
+        List<ExecutionResult> events = execute("subscription { tick { added } }", counted)
+
+        then:
+        events*.errors == [[], []]
+        events*.data*.tick*.added == ["added", "added"]
+        counted.getBean(CountingInstrumentation).batches.count("added") == 2
+
+        cleanup:
+        counted.close()
+    }
+
     /**
      * @return a supplier that gives the same collector each time
      */
@@ -134,8 +155,8 @@ class SubscriptionEventRegistrySpec extends Specification {
         return { collector }
     }
 
-    private List<ExecutionResult> execute(String document) {
-        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(document).build())
+    private List<ExecutionResult> execute(String document, ApplicationContext application = context) {
+        ExecutionResult result = application.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(document).build())
                 .toCompletableFuture().get(5, TimeUnit.SECONDS)
         // one event at a time
         return Flux.from(result.getData() as Publisher<ExecutionResult>).limitRate(1).collectList().block(Duration.ofSeconds(5))
@@ -174,6 +195,19 @@ class SubscriptionEventRegistrySpec extends Specification {
                 options.setStatisticsCollector(collectors)
             }
             return DataLoaderFactory.newDataLoader(name, values, options.build())
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = "spec.counted")
+    static class CountingInstrumentation implements DataLoaderInstrumentation {
+        final List<String> batches = new CopyOnWriteArrayList<>()
+
+        @Override
+        DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> loader, List<?> keys, BatchLoaderEnvironment environment) {
+            batches.add(loader.name)
+            return null
         }
     }
 
@@ -216,11 +250,11 @@ class SubscriptionEventRegistrySpec extends Specification {
 
         @Bean
         @Singleton
-        GraphQL graphQL(Seen seen, Loaders loaders) {
+        GraphQL graphQL(Seen seen, Loaders loaders, Optional<CountingInstrumentation> counting) {
             def types = new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { tick: Tick }
-                type Tick { failing: String, failingLater: String, loaded: String }
+                type Tick { failing: String, failingLater: String, loaded: String, added: String }
             """)
             Closure<DataLoader<String, String>> own = { DataFetchingEnvironment environment ->
                 environment.dataLoaderRegistry.computeIfAbsent("own") { loaders.loader("own") }
@@ -241,6 +275,14 @@ class SubscriptionEventRegistrySpec extends Specification {
                             .dataFetcher("failingLater", { DataFetchingEnvironment environment ->
                                 own(environment).prime("event", environment.<Map<String, String>> getSource().id)
                                 CompletableFuture.supplyAsync { throw new TickException() }
+                            } as DataFetcher)
+                            .dataFetcher("added", { DataFetchingEnvironment environment ->
+                                // built with the bean, which the registry of the event has too
+                                def options = DataLoaderOptions.newOptions()
+                                        .setInstrumentation(new ChainedDataLoaderInstrumentation([counting.get()])).build()
+                                BatchLoader<String, String> values = { List<String> keys -> CompletableFuture.completedFuture(keys) }
+                                environment.dataLoaderRegistry.computeIfAbsent("added") { DataLoaderFactory.newDataLoader(values, options) }
+                                environment.getDataLoader("added").load("added")
                             } as DataFetcher)
                             .dataFetcher("loaded", { DataFetchingEnvironment environment ->
                                 environment.getDataLoader("names").load("event")
