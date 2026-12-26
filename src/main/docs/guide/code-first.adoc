@@ -193,7 +193,7 @@ A scalar is wired when the schema declares a scalar of its name, as in `scalar Y
 | The `java.time` type of the same name, as an ISO-8601 string
 
 | `JSON`
-| Any JSON value. An argument or input field of an `Object` or `Map<String, Object>` type receives it as maps, lists, strings, numbers and booleans. In a code-first module, annotate it with `@GraphQLScalar("JSON")`
+| Any JSON value. An argument or input field of type `Object` receives any of them: an object as a `Map`, an array as a `List`, or a string, number, boolean or `null`. One of type `Map<String, Object>` receives an object or `null`; any other value is an error of the field. In a code-first module, annotate it with `@GraphQLScalar("JSON")`
 
 | `Url`, `UUID`, `Locale`, `Currency`
 | `java.net.URL`, `java.util.UUID`, `java.util.Locale`, `java.util.Currency`. `Locale` refuses no string: `de_DE` becomes the root locale, written as `und`

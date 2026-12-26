@@ -37,9 +37,21 @@ type Query {
     json(value: JSON): JSON
     "the class of what a resolver receives in an Object parameter"
     jsonClass(value: JSON!): String!
-    jsonObject(value: JSON!): JSON!
+    "a JSON object, as a resolver receives it in a Map parameter"
+    jsonObject(value: JSON): JSON
+    jsonFields(value: JsonFieldsInput!): JsonFields!
     "values that the scalars of their fields cannot write"
     unwritable(kind: String!): Unwritable!
+}
+
+input JsonFieldsInput {
+    any: JSON
+    object: JSON
+}
+
+type JsonFields {
+    any: JSON
+    object: JSON
 }
 
 type Unwritable {

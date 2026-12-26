@@ -17,6 +17,7 @@ package example.scalars;
 
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.annotation.Introspected;
 import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.Query;
 import org.jspecify.annotations.Nullable;
@@ -137,7 +138,12 @@ class EchoApi {
     }
 
     @Query
-    Map<String, Object> jsonObject(Map<String, Object> value) {
+    @Nullable Map<String, Object> jsonObject(@Nullable Map<String, Object> value) {
+        return value;
+    }
+
+    @Query
+    JsonFields jsonFields(JsonFields value) {
         return value;
     }
 
@@ -154,6 +160,10 @@ class EchoApi {
             default -> throw new IllegalArgumentException(kind);
         };
         return SCALARS.stream().collect(Collectors.toMap(name -> name, name -> value));
+    }
+
+    @Introspected
+    record JsonFields(@Nullable Object any, @Nullable Map<String, Object> object) {
     }
 
     record Account(@Nullable String password) {

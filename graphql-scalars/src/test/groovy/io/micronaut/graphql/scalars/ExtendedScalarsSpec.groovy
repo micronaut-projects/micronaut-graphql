@@ -197,13 +197,35 @@ class ExtendedScalarsSpec extends Specification {
         [1, null]                | "[1, null]"              | "ArrayList" | "ArrayList"
     }
 
-    void "a JSON object reaches a Map parameter"() {
+    void "a JSON object, or null, reaches a Map parameter and a Map input field"() {
         when:
-        def result = execute(context, 'query($value: JSON!) { jsonObject(value: $value) }', [value: [a: [b: "c"]]])
+        def argument = execute(context, 'query($value: JSON) { jsonObject(value: $value) }', [value: value])
+        def field = execute(context, 'query($value: JSON) { jsonFields(value: {object: $value, any: $value}) { object any } }', [value: value])
 
         then:
-        result.errors == []
-        result.data == [jsonObject: [a: [b: "c"]]]
+        argument.errors == []
+        argument.data == [jsonObject: value]
+        field.errors == []
+        field.data == [jsonFields: [object: value, any: value]]
+
+        where:
+        value << [[a: [b: "c"]], [:], null]
+    }
+
+    void "a JSON value that is no object, #value, reaches an Object input field, and is an error of a Map"() {
+        when:
+        def any = execute(context, 'query($value: JSON) { jsonFields(value: {any: $value}) { any } }', [value: value])
+        def argument = execute(context, 'query($value: JSON) { jsonObject(value: $value) }', [value: value])
+        def field = execute(context, 'query($value: JSON) { jsonFields(value: {object: $value}) { object } }', [value: value])
+
+        then:
+        any.errors == []
+        any.data == [jsonFields: [any: value]]
+        argument.errors*.message == ["Invalid value for value: expected Map"]
+        field.errors*.message == ["Invalid value for value.object: expected Map"]
+
+        where:
+        value << [[1, [a: null]], [], "text", 7, 1.5d, true]
     }
 
     void "a provider of the application wins over the module's"() {

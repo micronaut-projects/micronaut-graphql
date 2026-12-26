@@ -70,6 +70,32 @@ class CodeFirstScalarsSpec extends AbstractTypeElementSpec {
         !sdl.contains("scalar UUID")
     }
 
+    void "JSON is chosen by an annotation, for an argument, an input field and a result"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Map;
+
+            @io.micronaut.core.annotation.Introspected
+            record Fields(@GraphQLScalar("JSON") Object any, @GraphQLScalar("JSON") Map<String, Object> object) { }
+
+            @GraphQLApi
+            class Api {
+                @Query @GraphQLScalar("JSON") Object any(@GraphQLScalar("JSON") Object value, Fields fields) { return value; }
+                @Query @GraphQLScalar("JSON") Map<String, Object> object(@GraphQLScalar("JSON") Map<String, Object> value) { return value; }
+            }
+        ''')
+
+        then:
+        sdl.contains("scalar JSON\n")
+        sdl.contains("any(value: JSON, fields: FieldsInput): JSON\n")
+        sdl.contains("object(value: JSON): JSON\n")
+        sdl.contains("  any: JSON\n")
+        sdl.contains("  object: JSON\n")
+    }
+
     private String generate(String source) {
         JavaFileObject file = newJavaParser().generate("test.Api", source)
                 .find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
