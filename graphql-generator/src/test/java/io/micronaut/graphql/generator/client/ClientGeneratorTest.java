@@ -644,25 +644,23 @@ class ClientGeneratorTest {
         Fixtures.write(dir, "schema.graphqls", """
             type Query { item: Item, priced: Priced }
             interface Priced { price: Money }
-            interface Costed { price: Money }
-            type Item implements Priced & Costed { price: Money }
+            type Item implements Priced { price: Money }
             type Service implements Priced { price: Money }
             scalar Money
             """);
         Fixtures.write(dir, "ops/ops.graphql", """
-            query PricedFirst { item { ... on Priced { price } ... on Costed { price } price } }
-            query CostedFirst { item { price ... on Costed { price } ... on Priced { price } } }
+            query PricedFirst { item { ... on Priced { price } price } }
+            query ItemFirst { item { price ... on Priced { price } } }
             query InterfaceFirst { priced { price ... on Item { price } } }
             query ObjectFirst { priced { ... on Item { price } price } }
             """);
 
-        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal")));
 
         Path pkg = dir.resolve("out/example/client");
-        // of two interfaces of an object, the first by its name
-        for (String operation : List.of("PricedFirst", "CostedFirst")) {
+        for (String operation : List.of("PricedFirst", "ItemFirst", "InterfaceFirst", "ObjectFirst")) {
             String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
-            assertTrue(source.contains("@Nullable Long price"), source);
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
         }
 
         ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", "java.lang.Long")));
@@ -723,6 +721,75 @@ class ClientGeneratorTest {
             String source = Fixtures.read(pkg.resolve("InterfaceFirstQuery.java"));
             assertTrue(source.contains("@Nullable Integer published"), source);
         }
+    }
+
+    @Test
+    void fieldMappingsOfTwoInterfacesThatDifferFailTheGeneration() {
+        writePriced("""
+            query OfAnObject { item { ... on Priced { price } ... on Costed { price } } }
+            query OfAUnion { any { ... on Costed { price } ... on Priced { price } } }
+            """);
+        Map<String, String> scalars = Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long");
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config(false, scalars)));
+
+        assertEquals(2, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The field price of Item has one Java type in the generated record, but is mapped to"
+            + " java.lang.Long for Costed, java.math.BigDecimal for Priced. Map it to the same type for each, or give it an alias in one of"
+            + " the fragments, or map Item.price"), e.getMessage());
+        assertTrue(e.getMessage().contains("The field price of Any has one Java type"), e.getMessage());
+
+        writePriced("query OfAnObject { item { ... on Priced { price } ... on Costed { price } } }");
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long",
+            "Item.price", "java.lang.String")));
+        String source = Fixtures.read(dir.resolve("out/example/client/OfAnObjectQuery.java"));
+        assertTrue(source.contains("@Nullable String price"), source);
+    }
+
+    private void writePriced(String operations) {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { priced: Priced, any: Any, item: Item }
+            interface Priced { price: Money }
+            interface Costed { price: Money }
+            type Item implements Priced & Costed { price: Money }
+            type Service implements Priced & Costed { price: Money }
+            union Any = Item | Service
+            scalar Money
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", operations);
+    }
+
+    @Test
+    void aFragmentOnAnotherInterfaceKeepsTheMappingOfTheInterfaceAroundIt() {
+        writePriced("""
+            query Alone { priced { price } }
+            query Around { priced { price ... on Costed { price } } }
+            query FragmentFirst { priced { ... on Costed { price } ... on Priced { price } } }
+            query Nested { any { ... on Priced { ... on Costed { price } price } } }
+            query OfAnObject { any { ... on Item { ... on Priced { price ... on Costed { price } } } } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
+
+        for (String operation : List.of("Alone", "Around", "FragmentFirst", "Nested", "OfAnObject")) {
+            String source = Fixtures.read(dir.resolve("out/example/client/" + operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
+        }
+    }
+
+    @Test
+    void aScalarWithoutMappingIsReportedIfAnotherObjectOfTheSelectionHasOneToObject() {
+        writePublications("query Publication { publication { published } }");
+        Map<String, String> scalars = Map.of("Book.published", "java.lang.Object");
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, scalars));
+        assertEquals(List.of("The scalar Date has no Java type mapping and is generated as Object"), result.warnings());
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(new ClientGeneratorConfig(
+            List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")), dir.resolve("out"), "example.client", false, scalars, dir,
+            NullabilityMode.JSPECIFY, true, ClientGeneratorConfig.DEFAULT_STYLE)));
+        assertEquals(1, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The scalar Date has no Java type mapping"), e.getMessage());
     }
 
     private void writePublications(String operations) {
