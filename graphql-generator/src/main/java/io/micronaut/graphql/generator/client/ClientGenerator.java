@@ -774,6 +774,7 @@ public final class ClientGenerator {
         MutableRecord model = new MutableRecord(typeNames.get(input.getName()));
         model.oversizedAdvice = "the record of an input object has a component for each field it declares in the schema,"
             + " whatever the operations set, so " + input.getName() + " needs fewer fields in the schema";
+        model.oneOf = input.isOneOf();
         model.javadoc = input.getDescription() == null ? "The {@code " + input.getName() + "} input." : input.getDescription();
         Set<String> used = new HashSet<>();
         for (GraphQLInputObjectField field : input.getFieldDefinitions()) {
@@ -991,6 +992,7 @@ public final class ClientGenerator {
         private final List<ComponentModel> components = new ArrayList<>();
         private final List<ConstantModel> constants = new ArrayList<>();
         private final List<MutableRecord> nested = new ArrayList<>();
+        private boolean oneOf;
         private String oversizedAdvice = "select fewer fields in this selection set";
 
         private MutableRecord(String name) {
@@ -1003,7 +1005,8 @@ public final class ClientGenerator {
                 javadoc,
                 components,
                 constants,
-                nested.stream().map(MutableRecord::freeze).toList()
+                nested.stream().map(MutableRecord::freeze).toList(),
+                oneOf
             );
         }
     }

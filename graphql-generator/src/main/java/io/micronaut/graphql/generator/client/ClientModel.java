@@ -61,13 +61,16 @@ public record ClientModel(
      * @param components the record components in declaration order
      * @param constants  the {@code public static final String} constants on the record
      * @param nested     the nested record models declared inside this record
+     * @param oneOf      whether this is a {@code @oneOf} input, which takes exactly one of its fields: for an emitter
+     *                   that writes a factory per field rather than a constructor that takes them all
      */
     public record RecordModel(
         String name,
         String javadoc,
         List<ComponentModel> components,
         List<ConstantModel> constants,
-        List<RecordModel> nested
+        List<RecordModel> nested,
+        boolean oneOf
     ) {
         /**
          * Compact constructor enforcing immutability.
