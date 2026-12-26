@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.GraphQL
 import graphql.language.AstPrinter
 import graphql.language.Document
 import graphql.language.StringValue
@@ -24,12 +25,14 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
 import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -61,6 +64,43 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
     void setup() {
         // no SDL files, so the schema is generated
         options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+    }
+
+    void "an application starts, and has the descriptions of its sources, when they have another encoding than UTF-8"() {
+        given:
+        Path module = Files.createDirectory(libraryDir.resolve("latin1"))
+        Path source = Files.write(module.resolve("Api.java"), '''
+            package latin1;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @GraphQLDescription("Zählt die Bücher")
+                public int count() { return 1; }
+            }
+            '''.getBytes(StandardCharsets.ISO_8859_1))
+        Path classes = Files.createDirectory(module.resolve("classes"))
+
+        when:
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:full", "-encoding", "ISO-8859-1", "-d", classes.toString(),
+                "-classpath", System.getProperty("java.class.path"), "-A" + SchemaFiles.MODE_OPTION + "=" + SchemaFiles.CODE_FIRST, source.toString())
+
+        then:
+        result == 0
+
+        when: "the application compares the generated schema with the hash of the one that was compiled"
+        URLClassLoader loader = new URLClassLoader([classes.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        GraphQL graphQL = context.getBean(GraphQL)
+
+        then:
+        graphQL.graphQLSchema.queryType.getFieldDefinition("count").description == "Zählt die Bücher"
+
+        cleanup:
+        context?.close()
+        loader?.close()
     }
 
     void "the schema is generated from the resolver methods and the types they reach"() {
@@ -1395,6 +1435,90 @@ enum Genre {
         then:
         sdl.contains("type ColorEdge {\n  node: Color!\n")
         sdl.contains("enum Color {\n  RED\n  GREEN\n}")
+    }
+
+    void "an enum of a library whose constants implement an abstract method is an input and an output"() {
+        given: "the class file of such an enum is abstract and sealed, which javac does not report for one of the same compilation"
+        compileLibrary("Genre", '''
+            package lib;
+
+            public enum Genre {
+                FICTION { @Override public String shelf() { return "A"; } },
+                HISTORY { @Override public String shelf() { return "B"; } };
+
+                public abstract String shelf();
+            }
+            ''')
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import lib.Genre;
+
+            @Introspected
+            record BookInput(String title, Genre genre, List<Genre> others) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Genre favorite(Genre genre, List<Genre> genres) { return genre; }
+
+                @Mutation
+                Genre add(BookInput book) { return book.genre(); }
+            }
+            ''')
+
+        then:
+        sdl.contains("  favorite(genre: Genre, genres: [Genre]): Genre\n")
+        sdl.contains("input BookInput {\n  title: String\n  genre: Genre\n  others: [Genre]\n}")
+        sdl.contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+    }
+
+    void "an enum of a library whose constants have bodies is one member of the sealed type that permits it"() {
+        given:
+        compileLibrary("Media", '''
+            package lib;
+
+            public sealed interface Media permits Media.Channel, Media.Film {
+
+                String getTitle();
+
+                @io.micronaut.core.annotation.Introspected
+                enum Channel implements Media {
+                    NEWS { @Override public String getTitle() { return "News"; } },
+                    SPORT { @Override public String getTitle() { return "Sport"; } };
+
+                    @Override public abstract String getTitle();
+                }
+
+                @io.micronaut.core.annotation.Introspected
+                final class Film implements Media {
+                    @Override public String getTitle() { return "Film"; }
+                }
+            }
+            ''')
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                lib.Media media() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("interface Media {\n  title: String\n}")
+        sdl.contains("type Channel implements Media {\n  title: String\n}")
+        sdl.contains("type Film implements Media {\n  title: String\n}")
     }
 
     void "the parameters of a class compiled without their names cannot name the arguments and input fields of the schema"() {
@@ -3824,6 +3948,19 @@ interface Titled {
                     AstPrinter.printAst(new Document(GeneratedModuleWriter.parse(sdl)))
         }
         return sdl
+    }
+
+    /**
+     * Compiles a class of a library, which the compilations of the test then have on their classpath.
+     */
+    private void compileLibrary(String simpleName, String source) {
+        Path library = Files.createTempDirectory(libraryDir, "library")
+        Path file = library.resolve(simpleName + ".java")
+        Files.writeString(file, source)
+        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), file.toString()) == 0
+        Files.delete(file)
+        classpath << library
     }
 
     /**

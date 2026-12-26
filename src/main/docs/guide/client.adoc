@@ -62,6 +62,8 @@ With a schema, the processor additionally verifies that:
 * a `byte[]` maps to a custom scalar, such as a `Base64`, and in a variable or an input object to nothing else: the client sends it as Base64 text, even when `micronaut.serde.write-binary-as-array`, which is on by default, has the application write bytes as an array of numbers. For a scalar with another text, such as hexadecimal digits, use a `String`, or a class with a `@JsonValue`;
 * fields under `@skip` or `@include` map to nullable types unless guaranteed by all branches, and so do fields under `@defer` in what a method returns <<clientDefer, before they have arrived>>.
 
+A decimal number in a response is read as a double, also into a `BigDecimal`, which then holds no more than its 17 or so digits, and `10.0` for `10.00`. For an exact `BigDecimal`, let the service send the number as a string.
+
 The client does not support uploads, as it sends its requests as JSON: with or without a schema, a parameter bound to a variable of the type `Upload` fails the build, and with one, so does a property for an `Upload` field of an input object. Send files in a <<multipart, multipart request>> with an HTTP client.
 
 For example, forgetting to select `pages` when `Book` defines a `pages` property fails compilation immediately:
@@ -190,6 +192,14 @@ Subscriptions return a `Publisher` or `Flux` of event values:
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="subscription"]
 
 snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="subscription"]
+
+In Kotlin, a query or a subscription may also return a `Flow`:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="flow", language="kotlin"]
+
+A `Flow` needs the Kotlin runtime of Micronaut, which converts a `Publisher` to it. Without this dependency, the build passes and the call fails:
+
+dependency:micronaut-kotlin-runtime[groupId="io.micronaut.kotlin"]
 
 By default, subscriptions run over WebSockets using the `graphql-transport-ws` protocol at `webSocketPath` (`/graphql-ws` by default):
 

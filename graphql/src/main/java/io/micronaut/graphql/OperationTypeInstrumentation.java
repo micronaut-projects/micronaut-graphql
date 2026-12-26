@@ -52,7 +52,11 @@ import graphql.language.Value;
 import graphql.language.VariableReference;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.FlowAdapters;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.HashSet;
 import java.util.List;
@@ -62,6 +66,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Flow;
 
 /**
  * Refuses to execute an operation whose type the request does not allow, such as a mutation
@@ -96,6 +101,18 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
      * results, while incremental delivery is enabled.
      */
     static final String INCREMENTAL_NOT_ACCEPTED_KEY = OperationTypeInstrumentation.class.getName() + ".incrementalNotAccepted";
+
+    /**
+     * The {@link graphql.GraphQLContext} key under which the environment of the field of a
+     * subscription is held, which an error of its source is reported with.
+     */
+    static final String SUBSCRIPTION_FIELD_KEY = OperationTypeInstrumentation.class.getName() + ".subscriptionField";
+
+    /**
+     * The {@link graphql.GraphQLContext} key under which the failure of the source of a
+     * subscription is held, which the executor reports once the events before it are complete.
+     */
+    static final String SOURCE_FAILURE_KEY = OperationTypeInstrumentation.class.getName() + ".sourceFailure";
 
     private static final String DEFER = "defer";
     private static final String SKIP = "skip";
@@ -181,6 +198,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                            @Nullable InstrumentationState state) {
+        // the events of a subscription do not fetch its root field again
+        if (parameters.getExecutionContext().isSubscriptionOperation() && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+            parameters.getExecutionContext().getGraphQLContext().put(SUBSCRIPTION_FIELD_KEY, parameters.getEnvironment());
+        }
         FetchEnvironments environments = state instanceof FetchState fetchState ? fetchState.environments : null;
         if (environments != null) {
             return new RecordingContext(environments, parameters.getEnvironment());
@@ -203,17 +224,67 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                                                 @Nullable InstrumentationState state) {
         // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
         // is: a light one then still spares GraphQL Java making its environment
-        if (!(state instanceof FetchState fetchState) || fetchState.fetches == null) {
-            return dataFetcher;
-        }
-        InFlightFetches fetches = fetchState.fetches;
-        boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
-        if (fetchState.hasDeferred() && fetchState.removeDeferred(parameters.getExecutionStepInfo().getPath())) {
+        FetchState fetchState = state instanceof FetchState found ? found : null;
+        InFlightFetches fetches = fetchState == null ? null : fetchState.fetches;
+        if (fetches != null && fetchState.hasDeferred() && fetchState.removeDeferred(parameters.getExecutionStepInfo().getPath())) {
             return environment -> fetchDeferred(dataFetcher, environment, fetches);
         }
-        return parameters.isTrivialDataFetcher()
-                ? dataFetcher
-                : environment -> fetch(dataFetcher, environment, fetches, convertPublishers);
+        boolean subscription = parameters.getExecutionContext().isSubscriptionOperation();
+        DataFetcher<?> fetcher = dataFetcher;
+        if (fetches != null && !parameters.isTrivialDataFetcher()) {
+            fetcher = environment -> fetch(dataFetcher, environment, fetches, !subscription);
+        }
+        if (fetches != null && subscription && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+            // only the executor, which holds the fetches, reports the failure that is recorded
+            DataFetcher<?> source = fetcher;
+            GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
+            return environment -> recordingFailure(source.get(environment), context);
+        }
+        return fetcher;
+    }
+
+    /**
+     * @return what the data fetcher of a subscription gave, whose publisher records its failure, and
+     * then completes: GraphQL Java passes on a failure at once, and drops the events whose fields are
+     * still being fetched. A {@link VirtualMachineError} still fails it
+     */
+    @SuppressWarnings("unchecked")
+    private static @Nullable Object recordingFailure(@Nullable Object source, GraphQLContext context) {
+        if (source instanceof CompletionStage<?> stage) {
+            // not thenApply, which would give the exception handler a CompletionException
+            CompletableFuture<@Nullable Object> recorded = new CompletableFuture<>();
+            stage.whenComplete((value, failure) -> {
+                if (failure != null) {
+                    recorded.completeExceptionally(failure);
+                    return;
+                }
+                try {
+                    recorded.complete(recordingFailure(value, context));
+                } catch (Throwable e) {
+                    // such as an element of the propagated context that cannot be restored
+                    recorded.completeExceptionally(e);
+                }
+            });
+            return recorded;
+        }
+        if (source instanceof DataFetcherResult<?> result) {
+            return ((DataFetcherResult<Object>) result).transform(builder -> builder.data(recordingFailure(result.getData(), context)));
+        }
+        if (source instanceof Publisher<?> publisher) {
+            // signals what the source throws, so that it is recorded too. A future may have been completed
+            // on a thread with the context of another request
+            return OperationPropagatedContext.call(context.get(PropagatedContext.class),
+                            () -> ContextFlux.<Object>inCurrent((Publisher<Object>) publisher))
+                    .onErrorResume(failure -> !(StreamErrors.unwrap(failure) instanceof VirtualMachineError), failure -> {
+                        context.put(SOURCE_FAILURE_KEY, failure);
+                        return Flux.empty();
+                    });
+        }
+        // after the check for a Publisher: the adapter returns a source that is both as it is
+        if (source instanceof Flow.Publisher<?> publisher) {
+            return recordingFailure(FlowAdapters.toPublisher(publisher), context);
+        }
+        return source;
     }
 
     /**

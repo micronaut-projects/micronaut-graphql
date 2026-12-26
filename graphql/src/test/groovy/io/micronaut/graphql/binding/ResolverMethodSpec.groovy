@@ -27,6 +27,8 @@ import graphql.schema.idl.TypeDefinitionRegistry
 import groovy.transform.CompileStatic
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.ThreadPropagatedContextElement
 import io.micronaut.graphql.GraphQLExecutor
@@ -102,6 +104,31 @@ class ResolverMethodSpec extends Specification {
 
         where:
         field << ["failedMono", "failedPublisher", "offloadedFailedStage", "offloadedFailure"]
+    }
+
+    void "an Error on the thread of the operation fails its field, and not the operation: #field"() {
+        when:
+        ExecutionResult result = execute("{ optional $field }")
+
+        then:
+        result.getData() == [optional: "a", (name): null]
+        result.errors*.path == [[name]]
+        result.errors[0].message == "Internal server error"
+
+        where:
+        field                               | name
+        "nonBlockingError"                  | "nonBlockingError"
+        "stageError"                        | "stageError"
+        'argumentError(input: { a: "b" })'  | "argumentError"
+    }
+
+    void "a subscription method that throws an Error fails the subscription field"() {
+        when:
+        ExecutionResult result = execute("subscription { errorEvents }")
+
+        then:
+        result.errors*.path == [["errorEvents"]]
+        result.errors[0].message == "Internal server error"
     }
 
     void "cancelling the result of an offloaded resolver cancels the stage it gave"() {
@@ -214,8 +241,10 @@ class ResolverMethodSpec extends Specification {
                     offloadedStage: String, offloadedMono: String, nothing: String
                     failedMono: String, failedPublisher: [String], offloadedFailedStage: String, offloadedFailure: String
                     offloadedPending: String
+                    nonBlockingError: String, stageError: String, argumentError(input: Refusing): String
                 }
-                type Subscription { publisherEvents: Int, flowEvents: Int, notEvents: Int, noEvents: Int }
+                input Refusing { a: String }
+                type Subscription { publisherEvents: Int, flowEvents: Int, notEvents: Int, noEvents: Int, errorEvents: Int }
             """))
         }
     }
@@ -343,6 +372,27 @@ class ResolverMethodSpec extends Specification {
             return pending
         }
 
+        @Query
+        @NonBlocking
+        String nonBlockingError() {
+            throw new AssertionError("nonBlockingError")
+        }
+
+        @Query
+        CompletableFuture<String> stageError() {
+            throw new NoClassDefFoundError("example/Missing")
+        }
+
+        @Query
+        String argumentError(Refusing input) {
+            return input.a
+        }
+
+        @Subscription
+        Publisher<Integer> errorEvents() {
+            throw new NoClassDefFoundError("example/Missing")
+        }
+
         @Subscription
         Publisher<Integer> publisherEvents() {
             return Flux.just(1, 2)
@@ -361,6 +411,19 @@ class ResolverMethodSpec extends Specification {
         @Subscription
         @Nullable Publisher<Integer> noEvents() {
             return null
+        }
+    }
+
+    @Introspected
+    static class Refusing {
+        private String a
+
+        String getA() {
+            return a
+        }
+
+        void setA(String a) {
+            throw new AssertionError("a")
         }
     }
 }

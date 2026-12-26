@@ -296,6 +296,16 @@ final class JavaTypes {
         return type.isArray() || resolved(type).isArray();
     }
 
+    /**
+     * @param type a class or interface
+     * @return whether a value of the type is always of another class, which implements or extends
+     * it. This is not so for an enum, whose class is abstract when its constants implement an
+     * abstract method, and in Scala always: its values are its constants
+     */
+    static boolean isAbstract(ClassElement type) {
+        return (type.isInterface() || type.isAbstract()) && !resolved(type).isEnum();
+    }
+
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
     }
@@ -507,8 +517,15 @@ final class JavaTypes {
         if (element.hasStereotype(DENY_ALL) || element.hasStereotype(ROLES_ALLOWED)) {
             return true;
         }
-        List<String> rules = List.of(element.stringValues(SECURED));
-        return element.hasStereotype(SECURED) && (rules.contains("denyAll()") || !rules.contains("isAnonymous()"));
+        return element.hasStereotype(SECURED) && restrictsAccess(List.of(element.stringValues(SECURED)));
+    }
+
+    /**
+     * @param rules the rules of {@code @Secured}
+     * @return whether they keep any user out
+     */
+    static boolean restrictsAccess(List<String> rules) {
+        return rules.contains("denyAll()") || !rules.contains("isAnonymous()");
     }
 
     /**

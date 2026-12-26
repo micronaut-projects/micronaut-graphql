@@ -36,6 +36,7 @@ import graphql.language.SourceLocation;
 import graphql.language.Type;
 import graphql.language.TypeName;
 import graphql.language.VariableDefinition;
+import graphql.schema.FieldCoordinates;
 import graphql.schema.GraphQLCompositeType;
 import graphql.schema.GraphQLEnumType;
 import graphql.schema.GraphQLEnumValueDefinition;
@@ -83,6 +84,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -638,7 +640,8 @@ public final class ClientGenerator {
                     enclosing, Set.of(), Set.of()));
             }
             GraphQLType componentType = group.conditional ? GraphQLTypeUtil.unwrapNonNull(group.type) : group.type;
-            TypeRef typeRef = schemaTypeRef(componentType, nestedFqn, group.parentTypeName, group.fieldName, false, false);
+            FieldCoordinates mapped = mappedField(type, group.fields);
+            TypeRef typeRef = schemaTypeRef(componentType, nestedFqn, mapped.getTypeName(), mapped.getFieldName(), false, false);
             model.components.add(new ComponentModel(
                 componentName(group.key, componentNames, reservedComponents),
                 group.key,
@@ -657,7 +660,8 @@ public final class ClientGenerator {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
                 Set<String> fieldConditions = with(conditions, field.getDirectives(), null, path);
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
-                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(), parentType.getName(), definition.getName()));
+                    key -> new FieldGroup(key, definition.getType(), definition.getDescription()));
+                group.fields.add(FieldCoordinates.coordinates(parentType.getName(), definition.getName()));
                 group.occurrences.add(fieldConditions);
                 if (field.getSelectionSet() != null) {
                     group.selectionSets.add(new TypedSelectionSet(
@@ -677,6 +681,25 @@ public final class ClientGenerator {
                     fragmentConditions(conditions, spread.getDirectives(), condition, recordType, path), groups);
             }
         }
+    }
+
+    /**
+     * @param recordType the type of the selection
+     * @param fields     the field, on each of the types that it is selected on
+     * @return the field whose {@code Type.field} mapping applies: that of the type of the selection, also when a fragment on
+     * an interface of an object type selects the field, or else that of the first type by name that has a mapping
+     */
+    private FieldCoordinates mappedField(GraphQLNamedType recordType, Set<FieldCoordinates> fields) {
+        FieldCoordinates first = fields.iterator().next();
+        FieldCoordinates own = FieldCoordinates.coordinates(recordType.getName(), first.getFieldName());
+        if (hasMapping(own) && (recordType instanceof GraphQLObjectType || fields.contains(own))) {
+            return own;
+        }
+        return fields.stream().filter(this::hasMapping).min(Comparator.comparing(FieldCoordinates::getTypeName)).orElse(first);
+    }
+
+    private boolean hasMapping(FieldCoordinates field) {
+        return !config.scalars().getOrDefault(field.getTypeName() + "." + field.getFieldName(), "").isBlank();
     }
 
     private Set<String> fragmentConditions(Set<String> conditions, List<Directive> directives, GraphQLNamedType typeCondition,
@@ -959,19 +982,15 @@ public final class ClientGenerator {
         private final String key;
         private final GraphQLType type;
         private final @Nullable String description;
-        private final String parentTypeName;
-        private final String fieldName;
+        private final Set<FieldCoordinates> fields = new LinkedHashSet<>();
         private final List<TypedSelectionSet> selectionSets = new ArrayList<>();
         private final List<Set<String>> occurrences = new ArrayList<>();
         private boolean conditional;
 
-        private FieldGroup(String key, GraphQLType type, @Nullable String description,
-                           String parentTypeName, String fieldName) {
+        private FieldGroup(String key, GraphQLType type, @Nullable String description) {
             this.key = key;
             this.type = type;
             this.description = description;
-            this.parentTypeName = parentTypeName;
-            this.fieldName = fieldName;
         }
     }
 
