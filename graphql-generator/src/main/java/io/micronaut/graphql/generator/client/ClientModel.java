@@ -63,6 +63,9 @@ public record ClientModel(
      * @param nested     the nested record models declared inside this record
      * @param oneOf      whether this is a {@code @oneOf} input, which takes exactly one of its fields: for an emitter
      *                   that writes a factory per field rather than a constructor that takes them all
+     * @param possibleTypes the object types that a selection on an interface or union can return, and an empty list for
+     *                   any other record: for an emitter that writes a sealed interface with a record per object type
+     *                   in place of this record, whose components are those of all of them
      */
     public record RecordModel(
         String name,
@@ -70,7 +73,8 @@ public record ClientModel(
         List<ComponentModel> components,
         List<ConstantModel> constants,
         List<RecordModel> nested,
-        boolean oneOf
+        boolean oneOf,
+        List<PossibleTypeModel> possibleTypes
     ) {
         /**
          * Compact constructor enforcing immutability.
@@ -79,6 +83,32 @@ public record ClientModel(
             components = List.copyOf(components);
             constants = List.copyOf(constants);
             nested = List.copyOf(nested);
+            possibleTypes = List.copyOf(possibleTypes);
+        }
+    }
+
+    /**
+     * An object type that a selection on an interface or union can return. A response tells the types apart only if
+     * the operation selects {@code __typename}, which the model does not add.
+     *
+     * @param javaName    a Java name for the type that no record around it or next to it has
+     * @param graphQLName the GraphQL name of the object type, which is its {@code __typename}
+     * @param components  the components of the merged record that an object of this type has, those of fragments on
+     *                    its interfaces included. They are nullable only if the field of this object type is or a
+     *                    directive can leave it out. The object types share the nested records of the
+     *                    merged record, where a field that only some of them select is nullable, and the
+     *                    Java types that scalars have in it
+     */
+    public record PossibleTypeModel(
+        String javaName,
+        String graphQLName,
+        List<ComponentModel> components
+    ) {
+        /**
+         * Compact constructor enforcing immutability.
+         */
+        public PossibleTypeModel {
+            components = List.copyOf(components);
         }
     }
 
@@ -95,7 +125,8 @@ public record ClientModel(
      * @param hasDefault  whether the input field or variable has a default value, also when it is non-null, such as
      *                    {@code Int! = 2}: for an emitter that lets the caller leave it out
      * @param deprecationReason the reason of the {@code @deprecated} directive of the field or input field, or
-     *                    {@code null} if it is not deprecated: for an emitter that writes {@code @Deprecated}
+     *                    {@code null} if it is not deprecated: for an emitter that writes {@code @Deprecated}. In a
+     *                    merged record it is that of the first fragment that selects the field
      */
     public record ComponentModel(
         String javaName,

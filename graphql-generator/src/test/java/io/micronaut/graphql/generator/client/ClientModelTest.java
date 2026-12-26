@@ -80,6 +80,107 @@ class ClientModelTest {
         return Objects.requireNonNullElse(component.deprecationReason(), "-");
     }
 
+    private static final String LIBRARY = """
+        type Query { search: [Item!]!, named: Named, book: Book }
+        interface Named { name: String, owner: Named }
+        union Item = Book | Author | Shop
+        type Book { id: ID!, pages: Int!, title: String, owner: Author! }
+        type Author implements Named { id: ID!, name: String!, owner: Author }
+        type Shop implements Named { name: String @deprecated(reason: "Use title"), owner: Shop!, title: String! }
+        """;
+
+    @Test
+    void aSelectionOnAUnionTellsTheComponentsOfEachObjectType() throws Exception {
+        ClientModel model = lower(LIBRARY, """
+            query Search($short: Boolean!) {
+              search {
+                ... on Named { name }
+                __typename
+                ... on Book { id pages @skip(if: $short) }
+                ...AuthorId
+                ... on Shop { text: title }
+              }
+            }
+            fragment AuthorId on Author { id }
+            """);
+
+        RecordModel search = nested(model.operations().getFirst(), "Search");
+        assertEquals(List.of("String? name", "String __typename", "String? id", "Integer? pages", "String? text"),
+            describe(search.components()));
+        assertEquals(Map.of(
+            "Book", List.of("String __typename", "String id", "Integer? pages"),
+            "Author", List.of("String name", "String __typename", "String id"),
+            "Shop", List.of("String? name", "String __typename", "String text")), possibleTypes(search));
+        assertEquals("Use title", search.possibleTypes().getLast().components().getFirst().deprecationReason());
+    }
+
+    @Test
+    void aSelectionOnAnInterfaceTellsItsObjectTypesAndOneOnAnObjectDoesNot() throws Exception {
+        RecordModel query = lower(LIBRARY, "query All { named { name owner { ... on Shop { title } } } book { owner { id } } }")
+            .operations().getFirst();
+
+        RecordModel named = nested(query, "Named");
+        assertEquals(Map.of("Author", List.of("String name", "Owner? owner"), "Shop", List.of("String? name", "Owner owner")),
+            possibleTypes(named));
+        assertEquals(Map.of("Author", List.of(), "Shop", List.of("String title")), possibleTypes(nested(named, "Owner")));
+        assertEquals(List.of(), query.possibleTypes());
+        assertEquals(List.of(), nested(query, "Book").possibleTypes());
+        assertEquals(List.of(), nested(nested(query, "Book"), "Owner").possibleTypes());
+    }
+
+    @Test
+    void theSelectionsOfOneFieldInTwoFragmentsAreToldApartByObjectType() throws Exception {
+        RecordModel query = lower(LIBRARY, "query Owners { search { ... on Book { owner { id } } ... on Shop { owner { title } } } }")
+            .operations().getFirst();
+
+        RecordModel owner = nested(nested(query, "Search"), "Owner");
+        assertEquals(Map.of("Author", List.of("String id"), "Shop", List.of("String title")), possibleTypes(owner));
+    }
+
+    @Test
+    void anEmitterWritesASealedInterfaceWithARecordPerObjectType() throws Exception {
+        ClientModel model = lower(LIBRARY, """
+            query Search {
+              search {
+                ... on Named { name owner { __typename name ... on Shop { title } } }
+                ... on Book { pages author: owner { id } }
+              }
+            }
+            """);
+        new SealedResultsEmitter().emit(model).forEach((name, content) -> Fixtures.write(dir, "sealed/example/client/" + name, content));
+
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("sealed"), dir.resolve("classes")));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {dir.resolve("classes").toUri().toURL()})) {
+            String search = "example.client.SearchQuery$Search";
+            assertTrue(loader.loadClass(search).isSealed());
+            // the record of the selection "author" has the name Author already
+            assertEquals(List.of("Book[pages, author]", "Author2[name, owner]", "Shop[name, owner]"), members(loader.loadClass(search)));
+            assertEquals(List.of("Author[__typename, name]", "Shop[__typename, name, title]"), members(loader.loadClass(search + "$Owner")));
+            assertTrue(loader.loadClass(search + "$Author").isRecord());
+        }
+    }
+
+    private static List<String> members(Class<?> sealed) {
+        return Arrays.stream(sealed.getPermittedSubclasses()).map(member -> member.getSimpleName()
+            + Arrays.stream(member.getRecordComponents()).map(component -> component.getName()).toList()).toList();
+    }
+
+    private static Map<String, List<String>> possibleTypes(RecordModel record) {
+        return record.possibleTypes().stream().collect(toMap(ClientModel.PossibleTypeModel::graphQLName, type -> describe(type.components())));
+    }
+
+    private static List<String> describe(List<ComponentModel> components) {
+        return components.stream().map(component -> describe(component.type()) + " " + component.graphQLName()).toList();
+    }
+
+    private static String describe(ClientModel.TypeRef type) {
+        return switch (type) {
+            case ClientModel.TypeRef.Primitive primitive -> primitive.name();
+            case ClientModel.TypeRef.ClassRef ref -> ref.qualifiedName().replaceAll(".*[.$]", "") + (ref.nullable() ? "?" : "");
+            case ClientModel.TypeRef.ListRef ref -> "[" + describe(ref.element()) + "]" + (ref.nullable() ? "?" : "");
+        };
+    }
+
     private static RecordModel nested(RecordModel record, String name) {
         return record.nested().stream().filter(nested -> nested.name().equals(name)).findFirst().orElseThrow();
     }

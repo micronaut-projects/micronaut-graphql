@@ -63,6 +63,7 @@ import io.micronaut.graphql.generator.client.ClientModel.ComponentModel;
 import io.micronaut.graphql.generator.client.ClientModel.ConstantModel;
 import io.micronaut.graphql.generator.client.ClientModel.EnumModel;
 import io.micronaut.graphql.generator.client.ClientModel.EnumValueModel;
+import io.micronaut.graphql.generator.client.ClientModel.PossibleTypeModel;
 import io.micronaut.graphql.generator.client.ClientModel.RecordModel;
 import io.micronaut.graphql.generator.client.ClientModel.TypeRef;
 import org.jspecify.annotations.Nullable;
@@ -83,6 +84,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -616,14 +618,7 @@ public final class ClientGenerator {
                                       List<TypedSelectionSet> selectionSets, String path,
                                       Deque<String> enclosing, Set<String> reservedNested,
                                       Set<String> reservedComponents) {
-        Map<String, FieldGroup> groups = new LinkedHashMap<>();
-        for (TypedSelectionSet selectionSet : selectionSets) {
-            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), path, selectionSet.conditions(), groups);
-        }
-        for (FieldGroup group : groups.values()) {
-            group.conditional = !selectionSets.stream().allMatch(selectionSet -> group.occurrences.stream()
-                .anyMatch(selectionSet.conditions()::containsAll));
-        }
+        Map<String, FieldGroup> groups = group(selectionSets, path, null);
         MutableRecord model = new MutableRecord(name);
         model.javadoc = "The selection of {@code " + type.getName() + "}.";
         enclosing.push(name);
@@ -650,12 +645,74 @@ public final class ClientGenerator {
                 false,
                 group.deprecationReason));
         }
+        Set<GraphQLObjectType> objectTypes = new LinkedHashSet<>();
+        selectionSets.forEach(selectionSet -> objectTypes.addAll(objectTypes(selectionSet.type())));
+        if (!objectTypes.equals(Set.of(type))) {
+            for (GraphQLObjectType objectType : objectTypes) {
+                String javaName = nestedName(capitalize(objectType.getName()), enclosing, nestedNames);
+                nestedNames.add(javaName);
+                model.possibleTypes.add(new PossibleTypeModel(javaName, objectType.getName(),
+                    possibleTypeComponents(objectType, selectionSets, path, List.copyOf(groups.values()), model.components)));
+            }
+        }
         enclosing.pop();
         return model;
     }
 
+    /**
+     * @return the components of the merged record that an object type has, with the nullability of its own fields
+     */
+    private List<ComponentModel> possibleTypeComponents(GraphQLObjectType objectType, List<TypedSelectionSet> selectionSets, String path,
+                                                        List<FieldGroup> mergedGroups, List<ComponentModel> mergedComponents) {
+        Map<String, FieldGroup> groups = group(selectionSets.stream()
+            .filter(selectionSet -> covers(selectionSet.type(), objectType)).toList(), path, objectType);
+        List<ComponentModel> components = new ArrayList<>();
+        for (int i = 0; i < mergedGroups.size(); i++) {
+            FieldGroup merged = mergedGroups.get(i);
+            FieldGroup group = groups.get(merged.key);
+            if (group != null) {
+                ComponentModel component = mergedComponents.get(i);
+                GraphQLFieldDefinition definition = fieldDefinition(objectType, group.fieldName);
+                GraphQLType type = group.conditional ? GraphQLTypeUtil.unwrapNonNull(definition.getType()) : definition.getType();
+                components.add(new ComponentModel(
+                    component.javaName(),
+                    component.graphQLName(),
+                    schemaTypeRef(type, nestedFqn(component.type()), merged.parentTypeName, merged.fieldName, false, false),
+                    definition.getDescription(),
+                    false,
+                    false,
+                    definition.getDeprecationReason()));
+            }
+        }
+        return components;
+    }
+
+    private static @Nullable String nestedFqn(TypeRef type) {
+        return switch (type) {
+            case TypeRef.Primitive ignored -> null;
+            case TypeRef.ClassRef ref -> ref.nested() ? ref.qualifiedName() : null;
+            case TypeRef.ListRef ref -> nestedFqn(ref.element());
+        };
+    }
+
+    /**
+     * @param objectType the object type to leave out the fragments of other types for, or {@code null} to merge them all
+     */
+    private Map<String, FieldGroup> group(List<TypedSelectionSet> selectionSets, String path, @Nullable GraphQLObjectType objectType) {
+        Map<String, FieldGroup> groups = new LinkedHashMap<>();
+        for (TypedSelectionSet selectionSet : selectionSets) {
+            collect(selectionSet.selectionSet(), selectionSet.type(), objectType == null ? selectionSet.type() : objectType, path,
+                selectionSet.conditions(), objectType != null, groups);
+        }
+        for (FieldGroup group : groups.values()) {
+            group.conditional = !selectionSets.stream().allMatch(selectionSet -> group.occurrences.stream()
+                .anyMatch(selectionSet.conditions()::containsAll));
+        }
+        return groups;
+    }
+
     private void collect(SelectionSet selectionSet, GraphQLNamedType parentType, GraphQLNamedType recordType,
-                         String path, Set<String> conditions, Map<String, FieldGroup> groups) {
+                         String path, Set<String> conditions, boolean onlyMatching, Map<String, FieldGroup> groups) {
         for (Selection<?> selection : selectionSet.getSelections()) {
             if (selection instanceof Field field) {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
@@ -673,13 +730,17 @@ public final class ClientGenerator {
                 GraphQLNamedType condition = inline.getTypeCondition() == null
                     ? parentType
                     : (GraphQLNamedType) schema.getType(inline.getTypeCondition().getName());
-                collect(inline.getSelectionSet(), condition, recordType, path,
-                    fragmentConditions(conditions, inline.getDirectives(), condition, recordType, path), groups);
+                if (!onlyMatching || covers(condition, recordType)) {
+                    collect(inline.getSelectionSet(), condition, recordType, path,
+                        fragmentConditions(conditions, inline.getDirectives(), condition, recordType, path), onlyMatching, groups);
+                }
             } else if (selection instanceof FragmentSpread spread) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
                 GraphQLNamedType condition = (GraphQLNamedType) schema.getType(fragment.getTypeCondition().getName());
-                collect(fragment.getSelectionSet(), condition, recordType, path,
-                    fragmentConditions(conditions, spread.getDirectives(), condition, recordType, path), groups);
+                if (!onlyMatching || covers(condition, recordType)) {
+                    collect(fragment.getSelectionSet(), condition, recordType, path,
+                        fragmentConditions(conditions, spread.getDirectives(), condition, recordType, path), onlyMatching, groups);
+                }
             }
         }
     }
@@ -734,19 +795,18 @@ public final class ClientGenerator {
         if (condition.getName().equals(type.getName())) {
             return true;
         }
-        List<GraphQLObjectType> objects;
-        if (type instanceof GraphQLObjectType object) {
-            objects = List.of(object);
-        } else if (type instanceof GraphQLInterfaceType anInterface) {
-            objects = schema.getImplementations(anInterface);
-        } else if (type instanceof GraphQLUnionType union) {
-            objects = union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-        } else {
-            return false;
-        }
-        return objects.stream().allMatch(object -> condition instanceof GraphQLObjectType
+        return objectTypes(type).stream().allMatch(object -> condition instanceof GraphQLObjectType
             ? condition.getName().equals(object.getName())
             : schema.isPossibleType(condition, object));
+    }
+
+    private List<GraphQLObjectType> objectTypes(GraphQLNamedType type) {
+        return switch (type) {
+            case GraphQLObjectType object -> List.of(object);
+            case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
+            case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+            default -> throw new IllegalStateException(type.getName() + " has no selection");
+        };
     }
 
     private GraphQLFieldDefinition fieldDefinition(GraphQLNamedType parentType, String fieldName) {
@@ -1001,6 +1061,7 @@ public final class ClientGenerator {
         private final List<ComponentModel> components = new ArrayList<>();
         private final List<ConstantModel> constants = new ArrayList<>();
         private final List<MutableRecord> nested = new ArrayList<>();
+        private final List<PossibleTypeModel> possibleTypes = new ArrayList<>();
         private boolean oneOf;
         private String oversizedAdvice = "select fewer fields in this selection set";
 
@@ -1015,7 +1076,8 @@ public final class ClientGenerator {
                 components,
                 constants,
                 nested.stream().map(MutableRecord::freeze).toList(),
-                oneOf
+                oneOf,
+                possibleTypes
             );
         }
     }
