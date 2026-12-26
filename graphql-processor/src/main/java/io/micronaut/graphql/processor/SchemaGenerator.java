@@ -1400,7 +1400,7 @@ final class SchemaGenerator {
          */
         private @Nullable Value<?> bindableDefault(String bindable, String name, Type<?> type, Element element, ClassElement javaType) {
             try {
-                return BindableDefaults.toGraphQLValue(bindable, javaType, type);
+                return BindableDefaults.toGraphQLValue(bindable, element, javaType, type, scalars);
             } catch (IllegalArgumentException e) {
                 fail(BindableDefaults.invalid(bindable, element, typeName + "." + name, type, e), element);
                 return null;

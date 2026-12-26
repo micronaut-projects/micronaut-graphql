@@ -102,70 +102,88 @@ final class BindableDefaults {
      * or a number of a scalar of Micronaut GraphQL, such as {@code Date} or {@code Long}, whatever the
      * build names it.
      *
+     * <p>The scalar that the application wires under the name of the type has to read the value, so
+     * that scalar decides, and not the Java type: a converter of the application can make a
+     * {@code LocalDateTime} of a {@code Date}. {@link #renamed} tells where the name may be that of
+     * the scalar of the Java type instead.</p>
+     *
      * @param raw         the default value
+     * @param element     the element of the input field, which can name a scalar for its type
      * @param declared    the Java type of the input field
      * @param graphQLType the GraphQL type of the input field
+     * @param scalars     the scalars that annotations and build options map Java types to
      * @return the constant GraphQL value
      * @throws IllegalArgumentException if the value is not one of the type, with the reason
      */
     @SuppressWarnings("java:S1452") // the kind of the value depends on the type
-    static Value<?> toGraphQLValue(String raw, ClassElement declared, Type<?> graphQLType) {
+    static Value<?> toGraphQLValue(String raw, Element element, ClassElement declared, Type<?> graphQLType, ScalarTypes scalars) {
         Type<?> type = graphQLType instanceof NonNullType nonNull ? nonNull.getType() : graphQLType;
         if (!(type instanceof TypeName named)) {
             throw new IllegalArgumentException("a list has no default value from @Bindable");
         }
-        ClassElement javaType = JavaTypes.resolved(unwrap(declared));
-        String stripped = raw.strip();
+        String scalar = named.getName();
+        ClassElement javaType = JavaTypes.resolved(JavaTypes.unwrapInput(declared));
         try {
-            return switch (named.getName()) {
-                case "String" -> string(raw, javaType);
-                case "ID" -> id(raw, stripped, javaType);
-                case "Int" -> new IntValue(integer(stripped, javaType));
-                case "Float" -> new FloatValue(decimal(stripped, javaType));
-                case "Boolean" -> bool(stripped);
-                default -> ofJavaType(named.getName(), raw, stripped, javaType);
-            };
-        } catch (DateTimeParseException e) {
-            throw new IllegalArgumentException("not a " + named.getName() + ": " + e.getMessage());
+            return read(scalar, raw, javaType);
+        } catch (IllegalArgumentException e) {
+            String renamed = renamed(scalar, javaType, scalars.maps(scalar, element, declared));
+            if (renamed == null) {
+                throw e;
+            }
+            return read(renamed, raw, javaType);
         }
     }
 
     /**
-     * Reads the default value of a type that is not one of the GraphQL specification. The Java type
-     * decides how, as the application can rename the scalars of Micronaut GraphQL, and give one the
-     * name of another: the name of the scalar tells only of a Java type without a scalar of its own.
+     * Finds the scalar of Micronaut GraphQL that the application may have given another name. The
+     * build cannot see that setting, only what follows from it: a name that no scalar of Micronaut
+     * GraphQL has, or a date, a time or a number that an annotation or a build option maps to one of
+     * another kind, whose name is then free. A number that is mapped to another number scalar is
+     * taken for one of that scalar, as every number scalar gives a number.
+     *
+     * @param scalar   the name of the scalar of the input field
+     * @param javaType the Java type of the input field
+     * @param mapped   whether an annotation or a build option maps the Java type to the scalar
+     * @return the built-in name of the scalar of the Java type, or {@code null} if the scalar of the
+     * input field is not that one under another name
      */
-    private static Value<?> ofJavaType(String scalar, String raw, String stripped, ClassElement javaType) {
-        if (javaType.isEnum()) {
-            return enumValue(stripped, javaType);
-        }
+    private static @Nullable String renamed(String scalar, ClassElement javaType, boolean mapped) {
         // the name of an array is that of its elements
-        return switch (javaType.isArray() ? "" : javaType.getName()) {
-            case "java.time.LocalDate" -> temporal(stripped, LocalDate::parse);
-            case "java.time.LocalTime" -> temporal(stripped, LocalTime::parse);
-            case "java.time.OffsetTime" -> temporal(stripped, OffsetTime::parse);
-            case "java.time.LocalDateTime" -> temporal(stripped, LocalDateTime::parse);
-            case "java.time.OffsetDateTime" -> temporal(stripped, OffsetDateTime::parse);
-            case "java.time.ZonedDateTime" -> temporal(stripped, ZonedDateTime::parse);
-            case "java.time.Instant" -> temporal(stripped, Instant::parse);
-            case "java.util.UUID" -> id(raw, stripped, javaType);
-            case "long", "java.lang.Long", JavaTypes.OPTIONAL_LONG, "java.math.BigInteger" -> new IntValue(integer(stripped, javaType));
-            case "java.math.BigDecimal" -> new FloatValue(decimal(stripped, javaType));
-            default -> ofScalar(scalar, stripped, javaType);
-        };
+        String own = javaType.isArray() ? null : ScalarTypes.scalarName(javaType);
+        if (own == null || own.equals(scalar) || ScalarTypes.isBuiltIn(scalar)) {
+            return null;
+        }
+        boolean number = ScalarChecks.NUMBERS.contains(own);
+        if (!number && !ScalarChecks.TEMPORALS.contains(own) && !isUuid(javaType)) {
+            return null;
+        }
+        if (ScalarChecks.NUMBERS.contains(scalar)) {
+            return mapped && !number ? own : null;
+        }
+        return mapped || !ScalarChecks.TEMPORALS.contains(scalar) ? own : null;
     }
 
-    private static Value<?> ofScalar(String scalar, String stripped, ClassElement javaType) {
+    private static Value<?> read(String scalar, String raw, ClassElement javaType) {
+        String stripped = raw.strip();
         return switch (scalar) {
-            case "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
-            case "BigDecimal" -> new FloatValue(decimal(stripped, javaType));
-            case "Date" -> temporal(stripped, LocalDate::parse);
-            case "Time" -> temporal(stripped, LocalTime::parse);
-            case "LocalDateTime" -> temporal(stripped, LocalDateTime::parse);
-            case "DateTime" -> temporal(stripped, OffsetDateTime::parse);
-            default -> throw new IllegalArgumentException("the type " + scalar + " has no default value from @Bindable,"
-                    + " which gives one to an input field of type String, ID, Int, Float, Boolean, an enum, or a date, time"
-                    + " or number scalar of Micronaut GraphQL");
+            case "String" -> string(raw, javaType);
+            case "ID" -> id(raw, stripped, javaType);
+            case "Int", "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
+            case "Float", "BigDecimal" -> new FloatValue(decimal(stripped, javaType));
+            case "Boolean" -> bool(stripped);
+            case "Date" -> temporal(stripped, LocalDate.class, LocalDate::parse);
+            case "Time" -> javaType.getName().equals("java.time.OffsetTime")
+                    ? temporal(stripped, OffsetTime.class, OffsetTime::parse) : temporal(stripped, LocalTime.class, LocalTime::parse);
+            case "LocalDateTime" -> temporal(stripped, LocalDateTime.class, LocalDateTime::parse);
+            case "DateTime" -> dateTime(stripped, javaType);
+            default -> {
+                if (javaType.isEnum()) {
+                    yield enumValue(stripped, javaType);
+                }
+                throw new IllegalArgumentException("the type " + scalar + " has no default value from @Bindable,"
+                        + " which gives one to an input field of type String, ID, Int, Float, Boolean, an enum, or a date, time"
+                        + " or number scalar of Micronaut GraphQL");
+            }
         };
     }
 
@@ -182,13 +200,6 @@ final class BindableDefaults {
                 + coordinate + " of type " + AstPrinter.printAst(type) + ": " + reason.getMessage();
     }
 
-    private static ClassElement unwrap(ClassElement type) {
-        return switch (type.getName()) {
-            case JavaTypes.OPTIONAL, JavaTypes.INPUT_VALUE -> JavaTypes.elementType(type);
-            default -> type;
-        };
-    }
-
     private static Value<?> string(String raw, ClassElement javaType) {
         if (isChar(javaType) && raw.length() != 1) {
             throw new IllegalArgumentException("not one character for a " + javaType.getName());
@@ -201,7 +212,7 @@ final class BindableDefaults {
     }
 
     private static Value<?> id(String raw, String stripped, ClassElement javaType) {
-        if (javaType.getName().equals("java.util.UUID")) {
+        if (isUuid(javaType)) {
             try {
                 UUID.fromString(stripped);
             } catch (IllegalArgumentException e) {
@@ -215,10 +226,14 @@ final class BindableDefaults {
         return new StringValue(raw);
     }
 
+    private static boolean isUuid(ClassElement type) {
+        return type.getName().equals("java.util.UUID");
+    }
+
     private static boolean isIntegral(ClassElement type) {
         return switch (type.getName()) {
             case "byte", "java.lang.Byte", "short", "java.lang.Short", "int", "java.lang.Integer", "long", "java.lang.Long",
-                 "java.math.BigInteger", JavaTypes.OPTIONAL_INT, JavaTypes.OPTIONAL_LONG -> true;
+                 "java.math.BigInteger" -> true;
             default -> false;
         };
     }
@@ -241,11 +256,11 @@ final class BindableDefaults {
                 min = Short.MIN_VALUE;
                 max = Short.MAX_VALUE;
             }
-            case "int", "java.lang.Integer", JavaTypes.OPTIONAL_INT -> {
+            case "int", "java.lang.Integer" -> {
                 min = Integer.MIN_VALUE;
                 max = Integer.MAX_VALUE;
             }
-            case "long", "java.lang.Long", JavaTypes.OPTIONAL_LONG -> {
+            case "long", "java.lang.Long" -> {
                 min = Long.MIN_VALUE;
                 max = Long.MAX_VALUE;
             }
@@ -282,10 +297,27 @@ final class BindableDefaults {
     }
 
     /**
-     * @return the value as a string, once the parser has read it
+     * Reads a value of the {@code DateTime} scalar: with an offset, or without one for the
+     * {@code LocalDateTime} that MicroProfile GraphQL maps to it.
      */
-    private static Value<?> temporal(String value, Function<String, TemporalAccessor> parser) {
-        parser.apply(value);
+    private static Value<?> dateTime(String value, ClassElement javaType) {
+        return switch (javaType.getName()) {
+            case "java.time.LocalDateTime" -> temporal(value, LocalDateTime.class, LocalDateTime::parse);
+            case "java.time.ZonedDateTime" -> temporal(value, ZonedDateTime.class, ZonedDateTime::parse);
+            case "java.time.Instant" -> temporal(value, Instant.class, Instant::parse);
+            default -> temporal(value, OffsetDateTime.class, OffsetDateTime::parse);
+        };
+    }
+
+    /**
+     * @return the value as a string, once the parser of the type has read it
+     */
+    private static Value<?> temporal(String value, Class<?> type, Function<String, TemporalAccessor> parser) {
+        try {
+            parser.apply(value);
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("not a " + type.getName() + ": " + e.getMessage());
+        }
         return new StringValue(value);
     }
 

@@ -146,6 +146,21 @@ final class ScalarTypes {
     }
 
     /**
+     * @param scalar the name of a scalar that the schema gives the type
+     * @param at     the element that uses the type
+     * @param type   a type, or an optional value of it
+     * @return whether an annotation, the build options or a descriptor maps the type to the scalar
+     */
+    boolean maps(String scalar, Element at, ClassElement type) {
+        Mapping mapping = customScalar(at, type, false);
+        if (mapping == null) {
+            mapping = customScalar(null, JavaTypes.unwrapInput(type), false);
+        }
+        return mapping != null && (mapping.scalar().equals(scalar)
+                || mapping.conflict() != null && mapping.conflict().scalars().contains(scalar));
+    }
+
+    /**
      * The scalar that a collection class maps to as a whole, through the annotation on its
      * declaration or the configured scalars, rather than through its elements: a class such as
      * {@code Coordinates implements Iterable<Double>} mapped to {@code Point} is one value. A
@@ -191,13 +206,5 @@ final class ScalarTypes {
      * @param conflict  the disagreement of the descriptors that the name is from, if any
      */
     record Mapping(String scalar, boolean annotated, ScalarDescriptors.@Nullable Conflict conflict) {
-
-        /**
-         * @param name the name of a scalar that an SDL file gives the type
-         * @return whether an annotation, the build options or a descriptor maps the type to it
-         */
-        boolean allows(String name) {
-            return scalar.equals(name) || conflict != null && conflict.scalars().contains(name);
-        }
     }
 }

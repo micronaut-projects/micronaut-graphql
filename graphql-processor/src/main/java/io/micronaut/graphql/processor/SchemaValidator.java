@@ -1199,7 +1199,7 @@ final class SchemaValidator {
             }
             annotation = BindableDefaults.annotation(element);
             try {
-                expected = BindableDefaults.toGraphQLValue(bindable, target.type(), field.getType());
+                expected = BindableDefaults.toGraphQLValue(bindable, element, target.type(), field.getType(), scalarTypes);
             } catch (IllegalArgumentException e) {
                 problems.fail(BindableDefaults.invalid(bindable, element, coordinate, field.getType(), e), element, field);
                 return;
@@ -1292,8 +1292,7 @@ final class SchemaValidator {
      * application maps the type to a scalar of its own with that name.
      */
     private void checkUpload(ClassElement type, Usage usage) {
-        ScalarTypes.Mapping mapped = scalarTypes.customScalar(usage.at(), type, false);
-        if (mapped != null && mapped.allows(ScalarTypes.UPLOAD)) {
+        if (scalarTypes.maps(ScalarTypes.UPLOAD, usage.at(), type)) {
             return;
         }
         String upload = " has the type Upload in the schema, a file of a multipart request, which ";
