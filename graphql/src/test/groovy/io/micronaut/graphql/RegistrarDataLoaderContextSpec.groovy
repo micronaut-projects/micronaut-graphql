@@ -15,7 +15,6 @@
  */
 package io.micronaut.graphql
 
-import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
 import groovy.transform.CompileStatic
@@ -25,26 +24,22 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
-import io.micronaut.context.BeanContext
+import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.core.propagation.ThreadPropagatedContextElement
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.binding.RuntimeWiringConfigurer
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
-import io.micronaut.graphql.tracing.GraphQLDataLoaderTracing
-import io.micronaut.graphql.tracing.GraphQLTracingConfiguration
-import io.micronaut.graphql.tracing.GraphQLTracingInstrumentation
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.trace.Span
-import io.opentelemetry.api.trace.SpanContext
-import io.opentelemetry.api.trace.TraceFlags
-import io.opentelemetry.api.trace.TraceState
-import io.opentelemetry.context.Context
+import io.opentelemetry.context.Scope
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
@@ -73,15 +68,17 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
 
 class RegistrarDataLoaderContextSpec extends Specification {
 
     static final String SPEC = "RegistrarDataLoaderContextSpec"
+    static final String TRACED = "spec.traced"
 
     static final List<String> KINDS = ["list", "listWithContext", "mapped", "mappedWithContext",
                                        "publisher", "publisherWithContext", "mappedPublisher", "mappedPublisherWithContext"]
 
-    static final List<String> OTHERS = ["primed", "preloaded", "held", "delegating"]
+    static final List<String> OTHERS = ["primed", "preloaded", "held", "delegating", "traced"]
 
     @Shared
     @AutoCleanup
@@ -128,7 +125,39 @@ class RegistrarDataLoaderContextSpec extends Specification {
         result.<Map<String, Map<String, String>>> getData().item == [delegating: "own key"]
     }
 
-    private CompletableFuture<ExecutionResult> execute(String query, String mode = "level") {
+    void "a batch function of a registrar sees the span of its batch, in the context of the operation"() {
+        given: "an application of its own: with an instrumentation, the registry registers copies of the loaders"
+        ApplicationContext traced = ApplicationContext.run(["spec.name": SPEC, (TRACED): true])
+        InMemorySpanExporter spans = traced.getBean(InMemorySpanExporter)
+        and: "a request with a span of its own on the propagated context, which that of the batch is to hide"
+        Span request = traced.getBean(OpenTelemetry).getTracer("test").spanBuilder("request").startSpan()
+
+        when: "the batch is dispatched by a thread outside the request"
+        CompletableFuture<ExecutionResult> pending = PropagatedContext.getOrEmpty().plus(new RequestSpan(request))
+                .propagate({ execute("{ item { traced } }", "level", traced) } as Supplier)
+        boolean contextLeft = traced.getBean(Schema).complete().get(10, TimeUnit.SECONDS)
+        ExecutionResult result = pending.get(10, TimeUnit.SECONDS)
+        SpanData batch = spans.finishedSpanItems.find { it.name == "dataloader traced" }
+        SpanData operation = spans.finishedSpanItems.find { it.traceId == batch.traceId && it.name == "query" }
+
+        then: "it sees the user of the request, the element of the other instrumentation and its own span"
+        result.errors.isEmpty()
+        result.<Map<String, Map<String, String>>> getData().item == [traced: "alice acme " + batch.spanId]
+
+        and: "the span of the batch is a child of that of the operation"
+        batch.parentSpanId == operation.spanId
+        operation.parentSpanId == request.spanContext.spanId
+
+        and: "the thread that dispatched the batch has its own context again"
+        !contextLeft
+
+        cleanup:
+        request?.end()
+        traced?.close()
+    }
+
+    private CompletableFuture<ExecutionResult> execute(String query, String mode = "level",
+                                                       ApplicationContext application = context) {
         GraphQLRequest request = GraphQLRequest.builder(query).build()
         if (mode != "level") {
             request.configureExecutionInput { input ->
@@ -141,68 +170,8 @@ class RegistrarDataLoaderContextSpec extends Specification {
             }
         }
         PropagatedContext.getOrEmpty().plus(new User("alice"))
-                .propagate({ context.getBean(GraphQLExecutor).execute(request) } as java.util.function.Supplier)
+                .propagate({ application.getBean(GraphQLExecutor).execute(request) } as Supplier)
                 .toCompletableFuture()
-    }
-
-    void "a batch function of a registrar still sees the span of its batch, in the context of the operation"() {
-        given:
-        InMemorySpanExporter spans = InMemorySpanExporter.create()
-        def tracing = new GraphQLDataLoaderTracing(openTelemetry(spans), new GraphQLTracingConfiguration())
-        String seen = null
-        DataLoaderRegistrar registrar = { registry, request ->
-            registry.register("names", DataLoaderFactory.newDataLoader({ keys ->
-                String tenant = PropagatedContext.getOrEmpty().find(Tenant).map { it.name }.orElse("none")
-                seen = who() + " " + tenant + " " + Span.current().spanContext.spanId
-                CompletableFuture.completedFuture(keys)
-            } as BatchLoader))
-        }
-        and: "an instrumentation that puts an element of its own on the context of the batch"
-        def other = new DataLoaderInstrumentation() {
-            @Override
-            DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> loader, List<?> keys,
-                                                                       BatchLoaderEnvironment environment) {
-                def scope = PropagatedContext.getOrEmpty().plus(new Tenant("acme")).propagate()
-                return new DataLoaderInstrumentationContext<List<?>>() {
-                    @Override
-                    void onDispatched() {
-                        scope.close()
-                    }
-
-                    @Override
-                    void onCompleted(List<?> result, Throwable t) {
-                    }
-                }
-            }
-        }
-        def beans = Stub(BeanContext) {
-            getBeansOfType(DataLoaderInstrumentation) >> [tracing, other]
-        }
-        ExecutionInput.Builder builder = ExecutionInput.newExecutionInput("{ unused }")
-        new OperationDataLoaderSupport(beans, null, [registrar]).configure(builder, GraphQLRequest.builder("{ unused }").build())
-        ExecutionInput input = builder.build()
-        and: "the context of the operation has a span of its own, which that of the batch is to hide"
-        def operationSpan = Context.root().with(Span.wrap(SpanContext.create(
-                "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331", TraceFlags.sampled, TraceState.default)))
-        input.graphQLContext.<RegistrarDataLoaders> get(RegistrarDataLoaders.KEY)
-                .start(OperationPropagatedContext.start(PropagatedContext.empty()
-                        .plus(new User("alice"))
-                        .plus(new GraphQLTracingInstrumentation.ContextElement(operationSpan, operationSpan))))
-
-        when:
-        def names = input.dataLoaderRegistry.getDataLoader("names")
-        names.load("a")
-        names.dispatch().join()
-
-        then:
-        seen == "alice acme " + spans.finishedSpanItems[0].spanId
-        !PropagatedContext.find().isPresent()
-    }
-
-    @CompileStatic
-    private static OpenTelemetry openTelemetry(InMemorySpanExporter spans) {
-        SdkTracerProvider tracerProvider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(spans)).build()
-        return OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).build()
     }
 
     static class User implements PropagatedContextElement {
@@ -218,6 +187,27 @@ class RegistrarDataLoaderContextSpec extends Specification {
 
         Tenant(String name) {
             this.name = name
+        }
+    }
+
+    /**
+     * Makes the span of a request current wherever its context is, as Micronaut Tracing does.
+     */
+    static class RequestSpan implements ThreadPropagatedContextElement<Scope> {
+        private final Span span
+
+        RequestSpan(Span span) {
+            this.span = span
+        }
+
+        @Override
+        Scope updateThreadContext() {
+            return span.makeCurrent()
+        }
+
+        @Override
+        void restoreThreadContext(Scope scope) {
+            scope.close()
         }
     }
 
@@ -272,6 +262,10 @@ class RegistrarDataLoaderContextSpec extends Specification {
             registry.register("held", held)
             registry.register("delegating", new OwnDataLoader(DataLoaderFactory.newDataLoader("delegating",
                     { keys -> done(keys) } as BatchLoader)))
+            registry.register("traced", DataLoaderFactory.newDataLoader({ keys ->
+                String tenant = PropagatedContext.getOrEmpty().find(Tenant).map { it.name }.orElse("none")
+                done(keys.collect { who() + " " + tenant + " " + Span.current().spanContext.spanId })
+            } as BatchLoader))
         }
     }
 
@@ -299,9 +293,17 @@ class RegistrarDataLoaderContextSpec extends Specification {
         @Inject
         Registrar registrar
 
-        void complete() {
+        /**
+         * @return whether the thread that completed the item, and so dispatched the batches, has a propagated context left
+         */
+        CompletableFuture<Boolean> complete() {
             CompletableFuture<Object> item = items.poll(10, TimeUnit.SECONDS)
-            new Thread({ item.complete([:]) }, "completer").start()
+            CompletableFuture<Boolean> contextLeft = new CompletableFuture<>()
+            new Thread({
+                item.complete([:])
+                contextLeft.complete(PropagatedContext.find().isPresent())
+            }, "completer").start()
+            return contextLeft
         }
 
         @Override
@@ -326,6 +328,45 @@ class RegistrarDataLoaderContextSpec extends Specification {
             }
             type.dataFetcher("held", { env -> registrar.held.load("key") } as DataFetcher)
             builder.type(type)
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = TRACED)
+    static class Tracing {
+
+        @Singleton
+        InMemorySpanExporter spans() {
+            return InMemorySpanExporter.create()
+        }
+
+        @Singleton
+        @CompileStatic
+        OpenTelemetry openTelemetry(InMemorySpanExporter spans) {
+            SdkTracerProvider tracerProvider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(spans)).build()
+            return OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).build()
+        }
+    }
+
+    /**
+     * Puts an element of its own on the context of each batch.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = TRACED)
+    static class TenantInstrumentation implements DataLoaderInstrumentation {
+
+        @Override
+        DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> loader, List<?> keys,
+                                                                   BatchLoaderEnvironment environment) {
+            def scope = PropagatedContext.getOrEmpty().plus(new Tenant("acme")).propagate()
+            return new DataLoaderInstrumentationContext<List<?>>() {
+                @Override
+                void onDispatched() {
+                    scope.close()
+                }
+            }
         }
     }
 
