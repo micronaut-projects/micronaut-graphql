@@ -18,6 +18,7 @@ dependencies {
     implementation(mnSerde.micronaut.serde.jackson)
 
     testImplementation(projects.micronautGraphqlClient)
+    testImplementation(projects.micronautGraphqlClientTest)
     testImplementation(mn.micronaut.http.client)
     testImplementation(mn.micronaut.websocket)
 }

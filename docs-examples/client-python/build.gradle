@@ -19,6 +19,7 @@ dependencies {
 
     testImplementation(projects.micronautGraphqlProcessor)
     testImplementation(projects.micronautGraphqlClient)
+    testImplementation(projects.micronautGraphqlClientTest)
     testImplementation mn.micronaut.inject.python.test
     testImplementation mn.micronaut.context.python
     testImplementation mn.micronaut.http.client
