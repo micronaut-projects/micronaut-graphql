@@ -13,5 +13,5 @@ open class Api {
     @Query open fun books(titles: List<String>): List<Book> = TODO()
     @Query open fun gaps(years: List<Int?>?): List<Book?> = TODO()
     @Query open fun shelves(): List<List<Book?>>? = TODO()
-    @Query open fun unannotated(title: String?): List<Book?>? = TODO()
+    @Query open fun wishes(title: String?): List<Book?>? = TODO()
 }

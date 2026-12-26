@@ -5,7 +5,7 @@ type Query {
   gaps(years: [Int]): [Book]!
   maybeBook(like: BookInput!, unlike: BookInput): Book
   shelves: [[Book]]
-  unannotated(title: String): [Book]
+  wishes(title: String): [Book]
 }
 
 type Book {

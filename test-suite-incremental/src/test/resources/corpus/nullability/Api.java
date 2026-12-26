@@ -15,5 +15,5 @@ class Api {
     @Query @NonNull List<@NonNull Book> books(@NonNull List<@NonNull String> titles) { return null; }
     @Query @NonNull List<@Nullable Book> gaps(@Nullable List<@Nullable Integer> years) { return null; }
     @Query @Nullable List<@NonNull List<@Nullable Book>> shelves() { return null; }
-    @Query List<Book> unannotated(String title) { return null; }
+    @Query List<Book> wishes(String title) { return null; }
 }

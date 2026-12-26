@@ -37,10 +37,10 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
     static final List<String> TOOLS = ["java", "groovy", "ksp", "kapt"]
 
     /**
-     * The modules that do not generate the schema of their case yet, and why.
+     * The modules that do not compile, as the guide documents, and the error of each.
      */
     static final Map<String, String> KNOWN_FAILURES = [
-            "unions-kapt": "the stubs of kapt do not tell that an interface is sealed"
+            "unions-kapt": "app.Hit, which is not sealed"
     ]
 
     @Shared
@@ -65,12 +65,13 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
         module << modules() - KNOWN_FAILURES.keySet()
     }
 
-    void "#module is a known failure, as #reason"() {
-        expect: "a case that passes is no longer listed"
-        !compiled(module) || generatedSchema(module) != expectedSchema(module)
+    void "#module fails with: #error"() {
+        expect:
+        !compiled(module)
+        result.output.contains(error)
 
         where:
-        [module, reason] << KNOWN_FAILURES.collect { [it.key, it.value] }
+        [module, error] << KNOWN_FAILURES.collect { [it.key, it.value] }
     }
 
     /**
@@ -101,7 +102,7 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
 
     String generatedSchema(String module) {
         Path schema = Files.walk(projectDir.resolve("$module/build")).withCloseable {
-            it.filter { it.endsWith("META-INF/micronaut/graphql/generated/corpus/schema.graphqls") }.findFirst().get()
+            it.filter { it.fileName.toString() == "schema.graphqls" }.findFirst().get()
         }
         return withoutComments(schema)
     }
@@ -137,10 +138,9 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
     }
 
     static String moduleBuild(String tool) {
-        Map<String, String> options = ["micronaut.graphql.schema.mode": "code-first", "micronaut.graphql.module": "corpus"]
         switch (tool) {
             case "java":
-                return javaBuild("compileJava.options.compilerArgs += ${options.collect { "'-A$it'" }}")
+                return javaBuild()
             case "groovy":
                 return """
                     plugins {
@@ -150,13 +150,9 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
                         compileOnly ${files("groovy")}
                         implementation ${files("compile")}
                     }
-                    compileGroovy.groovyOptions.with {
-                        parameters = true
-                        forkOptions.jvmArgs += ${options.collect { "'-D$it'" }}
-                    }
+                    compileGroovy.groovyOptions.parameters = true
                     """
             default:
-                String arguments = options.collect { "arg('$it.key', '$it.value')" }.join("\n")
                 return """
                     plugins {
                         id 'org.jetbrains.kotlin.jvm'
@@ -167,7 +163,6 @@ class LanguageCorpusSpec extends AbstractSampleSpec {
                         implementation ${files("compile")}
                         compileOnly ${files("runtime")}
                     }
-                    ${tool == "ksp" ? "ksp { $arguments }" : "kapt { arguments { $arguments } }"}
                     """
         }
     }
