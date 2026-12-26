@@ -17,9 +17,11 @@ package io.micronaut.graphql.processor
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.core.annotation.AnnotatedElement
 import io.micronaut.graphql.client.interceptor.PreparedOperation
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ExecutableMethod
+import io.micronaut.serde.config.naming.PropertyNamingStrategy
 import spock.lang.TempDir
 import spock.lang.Timeout
 import spock.lang.Unroll
@@ -1032,6 +1034,151 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         prepared(definition, "place").stringValues(PreparedOperation, "variables") == ["at", "within", "near"] as String[]
+    }
+
+    void "the names that the naming strategy of a class makes are checked against the schema: #annotations"() {
+        when:
+        buildNaming(annotations, 'String firstName, @com.fasterxml.jackson.annotation.JsonProperty("nick") @Nullable String alias', "first_name", true)
+        buildNaming(annotations, 'String firstName, @com.fasterxml.jackson.annotation.JsonProperty("nick") @Nullable String alias', "first_name", false)
+
+        then:
+        warningsOfNames().empty
+
+        when: "the service has the name of the property"
+        buildNaming(annotations, 'String firstName', "firstName", true)
+
+        then: "the client writes another one"
+        def e = thrown(RuntimeException)
+        e.message.contains("The property firstName of test.Person, whose JSON name is first_name, has no field in the input type PersonInput," +
+                " which the service rejects. Its fields are firstName, nick")
+
+        when:
+        buildNaming(annotations, 'String firstName', "firstName", false)
+
+        then: "and reads another one"
+        e = thrown(RuntimeException)
+        e.message.contains("The property firstName of test.Person is not selected: the operation of NamingClient.person" +
+                " selects no field first_name of Person, only firstName, nick")
+
+        where:
+        annotations << [
+            "@Serdeable(naming = SnakeCaseStrategy.class)",
+            "@Serdeable.Serializable(naming = SnakeCaseStrategy.class) @Serdeable.Deserializable(naming = SnakeCaseStrategy.class)"
+        ]
+    }
+
+    void "a required input field that the naming strategy of a class names is found, and another one is missed"() {
+        when:
+        buildNaming("@Serdeable(naming = SnakeCaseStrategy.class)", 'String nick', "first_name", true)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The input type PersonInput has the required field first_name, which test.Person has no property for")
+    }
+
+    void "a naming strategy that is not known when the application compiles is warned of, and checks no names: #annotations, input #input"() {
+        when:
+        buildNaming(annotations, 'String firstName, @Nullable String nick', "x_firstName", input)
+
+        then:
+        warningsOfNames() == warned
+
+        where:
+        annotations                                                                                                          | input || warned
+        "@Serdeable(naming = Prefixed.class)"                                                                                | true  || [UNKNOWN_INPUT]
+        "@Serdeable(naming = Prefixed.class)"                                                                                | false || [UNKNOWN_RESULT]
+        "@Serdeable.Serializable(naming = SnakeCaseStrategy.class) @Serdeable.Deserializable(naming = IdentityStrategy.class)" | true  || [UNKNOWN_INPUT]
+        "@Serdeable.Serializable @Serdeable.Deserializable(naming = SnakeCaseStrategy.class)"                                | true  || [UNKNOWN_INPUT]
+        "@Serdeable.Serializable(naming = SnakeCaseStrategy.class) @Serdeable.Deserializable"                                | false || [UNKNOWN_RESULT]
+        "@Serdeable @tools.jackson.databind.annotation.JsonNaming(tools.jackson.databind.PropertyNamingStrategies.SnakeCaseStrategy.class)" | true  || [UNKNOWN_INPUT]
+    }
+
+    void "a property that @JsonProperty names is checked, though the naming strategy of its class is not known"() {
+        when:
+        buildNaming("@Serdeable(naming = Prefixed.class)", 'String firstName, @com.fasterxml.jackson.annotation.JsonProperty("nik") String nick',
+                "x_firstName", input)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        input || message
+        true  || "The property nick of test.Person, whose JSON name is nik, has no field in the input type PersonInput"
+        false || "The property nick of test.Person is not selected: the operation of NamingClient.person selects no field nik of Person"
+    }
+
+    void "the naming strategies of Micronaut Serialization name a property as it does: #strategy"() {
+        given:
+        def names = ["firstName", "FirstName", "first", "aName", "urlOfAPI", "URL", "line2", "address2Line", "first_name", "x"]
+
+        expect:
+        names.collect { JsonNames.strategy(strategy).apply(it) } ==
+                names.collect { name -> PropertyNamingStrategy.forName(strategy).get().translate(new AnnotatedElement() {
+                    @Override
+                    String getName() {
+                        name
+                    }
+                }) }
+
+        where:
+        strategy << PropertyNamingStrategy.fields.collect { it.get(null).class.name }
+    }
+
+    void "a naming strategy of an application is not known"() {
+        expect:
+        JsonNames.strategy("example.SnakeCaseStrategy") == null
+        JsonNames.strategy("io.micronaut.serde.config.naming.OtherStrategy") == null
+    }
+
+    static final String UNKNOWN_INPUT = "The properties of test.Person are not checked against the fields of the input type PersonInput: their" +
+            " JSON names depend on a naming strategy that is not known when the application compiles. Those that @JsonProperty names are checked"
+    static final String UNKNOWN_RESULT = "The properties of test.Person are not checked against the selected fields of Person: their" +
+            " JSON names depend on a naming strategy that is not known when the application compiles. Those that @JsonProperty names are checked"
+
+    private List<String> warningsOfNames() {
+        lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING && it.getMessage(Locale.ROOT).contains("naming strategy") }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
+    /**
+     * Compiles a client that writes, or reads, a person.
+     */
+    private BeanDefinition<?> buildNaming(String annotations, String properties, String field, boolean input) {
+        Files.writeString(clientDir.resolve("naming.graphqls"), """
+            type Query { person: Person add(person: PersonInput!): Boolean }
+            type Person { $field: String! nick: String }
+            input PersonInput { $field: String! nick: String }
+            """)
+        buildBeanDefinition('test.NamingClient$Intercepted', """
+            package test;
+
+            import io.micronaut.core.annotation.AnnotatedElement;
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import io.micronaut.serde.config.naming.*;
+            import org.jspecify.annotations.Nullable;
+
+            $annotations
+            record Person($properties) {}
+
+            class Prefixed implements PropertyNamingStrategy {
+                @Override
+                public String translate(AnnotatedElement element) {
+                    return "x_" + element.getName();
+                }
+            }
+
+            @GraphQLClient(value = "https://example.com", schema = "naming.graphqls")
+            interface NamingClient {
+            """ + (input ? """
+                @GraphQLOperation("query (\$person: PersonInput!) { add(person: \$person) }")
+                @Nullable Boolean add(Person person);
+                """ : """
+                @GraphQLOperation("{ person { $field nick } }")
+                @Nullable Person person();
+                """) + '}')
     }
 
     void "a missing schema fails the build"() {

@@ -83,6 +83,6 @@ graphql:
         - X-Apollo-Operation-Name
 ----
 
-`preflight-headers` can be narrowed to a subset of these three headers, but arbitrary header names are rejected at startup because browsers or proxies may send unpreflighted headers. Only set `require-preflight-header: false` if your endpoint is unreachable with ambient browser credentials such as cookies.
+`preflight-headers` can be narrowed to a subset of these three headers, but no other header is accepted, because browsers or proxies may send unpreflighted headers. With another header name the application starts, but every request to the GraphQL endpoint is answered with `500 Internal Server Error`, also when multipart requests are off, and the log names the property. Only set `require-preflight-header: false` if your endpoint is unreachable with ambient browser credentials such as cookies.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$MultipartConfiguration.adoc[]

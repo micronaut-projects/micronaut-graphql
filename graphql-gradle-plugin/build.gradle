@@ -42,8 +42,11 @@ dependencies {
     testGenerator(projects.micronautGraphqlGenerator)
     testImplementation(gradleTestKit())
     testImplementation(mnTest.junit.jupiter.api)
+    testImplementation(mnTest.junit.jupiter.params)
     testRuntimeOnly(mnTest.junit.jupiter.engine)
     testRuntimeOnly(mnTest.junit.platform.launcher)
+    // the processor names the directory of the schema that the plugin reads
+    testRuntimeOnly(projects.micronautGraphqlProcessor)
 }
 
 gradlePlugin {

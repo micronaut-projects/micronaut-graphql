@@ -7,7 +7,7 @@ This guide walks through upgrading an application from Micronaut GraphQL 5.x to 
 +
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 . Add optional 6.0 modules as needed:
-** `micronaut-graphql-processor` (annotation processor) for compile-time <<annotated-resolvers, annotated resolvers>>, <<code-first, code-first schemas>>, and validation of resolvers against the SDL. The processor also compiles the schema into generated classes, which the application builds the schema from at startup without parsing the SDL files, so a change to an SDL file needs the module recompiled (<<annotated-resolvers, How the schema is loaded>>);
+** `micronaut-graphql-processor` (annotation processor) for compile-time <<annotated-resolvers, annotated resolvers>>, <<code-first, code-first schemas>>, and validation of resolvers against the SDL. The processor also compiles the schema into generated classes, which the application builds the schema from without parsing the SDL files, so a change to an SDL file needs the module recompiled (<<annotated-resolvers, How the schema is loaded>>);
 ** `micronaut-graphql-test` for the in-process/HTTP test helper covered in <<testing, Testing>>;
 ** `micronaut-graphql-microprofile` alongside `micronaut-graphql-processor` for <<microprofile, MicroProfile GraphQL annotations>>;
 ** `micronaut-graphql-client` alongside `micronaut-graphql-processor` for <<client, declarative clients>> of other GraphQL services.
@@ -420,17 +420,17 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks. An appli
 | Area | 5.x | 6.0 default | To change it
 
 | Max query depth
-| No limit
+| `100`, the limit of GraphQL Java, which 6.0 has too
 | `15`
 | `graphql.execution.limits.max-depth` (`0` disables)
 
 | Max query complexity
-| No limit
+| `100000` fields, the limit of GraphQL Java, which 6.0 has too
 | `500`, each field counting one
 | `graphql.execution.limits.max-complexity` (`0` disables)
 
 | Max document length
-| No limit
+| `1048576` characters, the limit of GraphQL Java, which 6.0 has too
 | `100000` characters (`400 Bad Request`)
 | `graphql.execution.limits.max-document-length` (`0` disables)
 
@@ -581,7 +581,7 @@ HTTP endpoints now conform strictly to the GraphQL over HTTP specification (<<ht
 `DataLoaderRegistry` beans are now resolved per operation across HTTP and `graphql-ws`:
 
 * Prefer `@Batched` resolver methods (<<batched-fields, Batched fields and DataLoaders>>) or api:graphql.DataLoaderRegistrar[] beans so each request owns an isolated registry.
-* If you declare a custom `DataLoaderRegistry` bean directly, scope it `@Prototype` rather than `@RequestScope` (since `graphql-ws` has no HTTP request scope) and close its resources with `@Bean(preDestroy = "close")` on the factory method (<<observability-instrumentations, Custom instrumentations and DataLoader registries>>).
+* If you declare a custom `DataLoaderRegistry` bean directly, scope it `@Prototype` rather than `@RequestScope`: over `graphql-ws` the request scope lasts as long as the connection, whose operations would share one registry. If it has resources to close, as a `ScheduledDataLoaderRegistry` has, return that type from the factory method, and annotate the method with `@Bean(preDestroy = "close")` (<<observability-instrumentations, Custom instrumentations and DataLoader registries>>).
 * `DataLoaderInstrumentation` beans, such as batch metrics or tracing, are applied to the registry that Micronaut GraphQL builds for an operation when there are `DataLoaderRegistrar` beans or `@Batched` methods. Without them, a `DataLoaderRegistry` bean is used as it is and keeps only its own instrumentation: configure batch metrics or tracing on that registry, for example with `DataLoaderRegistry.newRegistry().instrumentation(...)`.
 
 == Automatic wiring of the GraphQL bean

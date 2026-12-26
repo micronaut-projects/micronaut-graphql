@@ -225,6 +225,100 @@ class MicroProfileFormatSpec extends CompilingSpec {
         context?.close()
     }
 
+    void "the format of the type or the elements of the result of a method with parameters is applied, as that of one without is"() {
+        given:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.time.LocalDate;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CompletionStage;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Agent {
+                private int number;
+                private List<LocalDate> leave;
+
+                public int getNumber() { return number; }
+                public void setNumber(int number) { this.number = number; }
+                public List<LocalDate> getLeave() { return leave; }
+                public Agent setLeave(List<@DateFormat("yyyy/MM/dd") LocalDate> leave) { this.leave = leave; return this; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                private static LocalDate day(int year) {
+                    return LocalDate.of(year, 1, 2);
+                }
+
+                @Query
+                public List<@DateFormat("dd/MM/yyyy") LocalDate> without() {
+                    return List.of(day(2020));
+                }
+
+                @Query
+                public List<@DateFormat("dd/MM/yyyy") LocalDate> list(@Name("year") int year) {
+                    return List.of(day(year));
+                }
+
+                @Query
+                public @DateFormat("dd/MM/yyyy") LocalDate one(@Name("year") int year) {
+                    return day(year);
+                }
+
+                @Query
+                public Optional<@DateFormat("dd/MM/yyyy") LocalDate> optional(@Name("year") int year) {
+                    return Optional.of(day(year));
+                }
+
+                @Query
+                public CompletionStage<List<@DateFormat("dd/MM/yyyy") LocalDate>> later(@Name("year") int year) {
+                    return CompletableFuture.completedFuture(List.of(day(year)));
+                }
+
+                @Query
+                public String argument(@Name("days") List<@DateFormat("dd/MM/yyyy") LocalDate> days) {
+                    return days.toString();
+                }
+
+                @Query
+                public Agent agent(@Name("number") int number) {
+                    Agent agent = new Agent().setLeave(List.of(day(2021)));
+                    agent.setNumber(number);
+                    return agent;
+                }
+
+                public List<@NumberFormat("000") Integer> codes(@Source Agent agent) {
+                    return List.of(agent.getNumber(), 8);
+                }
+            }
+            ''')
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        ["without", "list", "later"].every { type(registry, "Query", it) == "[String]" && description(registry, "Query", it) == "dd/MM/yyyy" }
+        ["one", "optional"].every { type(registry, "Query", it) == "String" && description(registry, "Query", it) == "dd/MM/yyyy" }
+        type(registry, "Agent", "codes") == "[String]"
+        description(registry, "Agent", "codes") == "000"
+
+        and: "the format of a parameter is not that of the method, nor that of a setter's parameter one of what the setter returns"
+        type(registry, "Query", "argument") == "String"
+        description(registry, "Query", "argument") == null
+        type(registry, "Agent", "leave") == "[String]"
+        description(registry, "Agent", "leave") == "yyyy/MM/dd"
+
+        and:
+        query('''{ without list(year: 2020) one(year: 2020) optional(year: 2020) later(year: 2020) argument(days: ["02/01/2020"])
+                agent(number: 7) { codes leave } }''', api) ==
+            [without: ["02/01/2020"], list: ["02/01/2020"], one: "02/01/2020", optional: "02/01/2020", later: ["02/01/2020"],
+             argument: "[2020-01-02]", agent: [codes: ["007", "008"], leave: ["2021/01/02"]]]
+    }
+
     void "a value that does not match its format is an error"() {
         given:
         Path api = compile("test.Api", API)

@@ -133,6 +133,30 @@ class GraphQLTesterSpec extends Specification {
         "over HTTP"  | overHttp
     }
 
+    void "a value that the JSON mapper converts to null fails the assertion, which names the path and the type"() {
+        given: "a mapper that reads null from any value"
+        JsonMapper toNull = Stub(JsonMapper) {
+            writeValueToTree(_) >> { Object value -> jsonMapper.writeValueToTree(value) }
+            readValueFromTree(_, _ as Argument) >> null
+        }
+        GraphQLTester tester = GraphQLTester.create(server.applicationContext.getBean(GraphQLExecutor), toNull)
+        def response = tester.document("{ books { title } }").execute()
+
+        when:
+        response.path("books[0].title").entity(String)
+
+        then:
+        AssertionError e = thrown()
+        e.message.contains("The value at 'books[0].title' is converted to null, and not to String")
+
+        when:
+        response.path("books").entityList(Book)
+
+        then:
+        e = thrown()
+        e.message.contains("The value at 'books' is converted to null, and not to List<$Book.simpleName>")
+    }
+
     @Unroll
     void "variables, the operation name and documents from the classpath #transport"() {
         expect:
@@ -250,6 +274,32 @@ class GraphQLTesterSpec extends Specification {
         transport   | tester
         "in process" | inProcess
         "over HTTP"  | overHttp
+    }
+
+    void "a response that is no stream is read as a whole result, and not as an incremental one: #kind"() {
+        given:
+        def broken = GraphQLTester.create(new HttpGraphQLTransport(client, "/incremental/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        List<Map<String, Object>> answers = null
+        Exception failure = null
+        try {
+            answers = broken.document("{ books { title } }").executeIncremental().take(5)*.toMap()
+        } catch (IllegalStateException e) {
+            failure = e
+        }
+
+        then:
+        answers == responses
+        failure?.message?.contains("The response is not a GraphQL response: " + status) == (responses == null ? true : null)
+
+        where:
+        kind         | responses                                        | status
+        "nodata"     | null                                             | "500 Internal Server Error"
+        "json"       | null                                             | "200 OK"
+        "error/json" | [[errors: [[message: "down"]], hasNext: true]]   | null
+        "whole"      | [[data: [books: [[title: "Excession"]]]]]        | null
+        "error/whole" | null                                            | "500 Internal Server Error"
     }
 
     void "an index of a path must be a number"() {
@@ -1169,11 +1219,24 @@ class GraphQLTesterSpec extends Specification {
 
         @Post(value = "/error/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> error(String kind) {
+            if (kind == "whole") {
+                return HttpResponse.serverError('{"data":{"books":[]}}').contentType(MediaType.APPLICATION_JSON_TYPE)
+            }
             String result = '{"errors":[{"message":"down"}],"hasNext":true}'
             return kind == "json"
                     ? HttpResponse.serverError(result).contentType(MediaType.APPLICATION_JSON_TYPE)
                     : HttpResponse.serverError("\r\n---\r\nContent-Type: application/json\r\n\r\n" + result + "\r\n-----\r\n")
                             .contentType(MediaType.of('multipart/mixed; boundary="-"'))
+        }
+
+        @Post(value = "/whole", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> whole() {
+            return HttpResponse.ok('{"data":{"books":[{"title":"Excession"}]}}').contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+
+        @Post(value = "/nodata", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> nodata() {
+            return HttpResponse.serverError('{"hasNext":false}').contentType(MediaType.APPLICATION_JSON_TYPE)
         }
 
         @Post(value = "/json", consumes = MediaType.ALL, produces = MediaType.ALL)

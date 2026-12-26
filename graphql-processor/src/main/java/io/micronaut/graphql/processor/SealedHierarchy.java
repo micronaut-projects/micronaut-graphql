@@ -49,18 +49,19 @@ record SealedHierarchy(List<ClassElement> concrete, List<ClassElement> open) {
      * @return whether no class but the {@link #concrete} ones can be the class of a value
      */
     boolean isClosed() {
-        return open.isEmpty() && concrete.stream().allMatch(type -> type.isFinal() || type.isSealed());
+        return open.isEmpty() && concrete.stream().allMatch(type -> type.isFinal() || type.isSealed() || type.isEnum());
     }
 
     private static void collect(ClassElement type, boolean belowConcrete, Map<String, ClassElement> concrete, Map<String, ClassElement> open) {
         for (ClassElement subtype : type.getPermittedSubclasses()) {
-            boolean isAbstract = subtype.isInterface() || subtype.isAbstract();
+            boolean isAbstract = JavaTypes.isAbstract(subtype);
             if (!isAbstract) {
                 concrete.putIfAbsent(subtype.getName(), subtype);
             } else if (!subtype.isSealed()) {
                 open.putIfAbsent(subtype.getName(), subtype);
             }
-            if (subtype.isSealed() && (isAbstract || belowConcrete)) {
+            // the classes that an enum permits are those of its constants, which are values of the enum
+            if (subtype.isSealed() && !subtype.isEnum() && (isAbstract || belowConcrete)) {
                 collect(subtype, belowConcrete, concrete, open);
             }
         }

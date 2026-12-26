@@ -371,6 +371,18 @@ class GraphQLClientSpec extends Specification {
         values == [1]
     }
 
+    void "the names that the naming strategy of a class makes are those that its schema was checked for"() {
+        given:
+        NamingClient.Person person = new NamingClient.Person("Ann", "A")
+
+        expect: "the service was sent them"
+        JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
+        jsonMapper.readValue(jsonMapper.writeValueAsString(person), Map) == [first_name: "Ann", nick: "A"]
+
+        and: "the client reads them"
+        server.applicationContext.getBean(NamingClient).echo("variables", person).person() == person
+    }
+
     void "without a schema, a publisher gives the elements of a list, or a single value"() {
         given:
         def schemaless = server.applicationContext.getBean(SchemalessClient)
@@ -495,6 +507,11 @@ class GraphQLClientSpec extends Specification {
         IllegalStateException e = thrown()
         e.message == "The event stream of the GraphQL response ended before its complete event"
         values == ["a"]
+    }
+
+    void "a subscription over server-sent events ends with a complete event that has no data"() {
+        expect:
+        server.applicationContext.getBean(CannedClient.Sse).values("complete-without-data").collectList().block(Duration.ofSeconds(10)) == ["a"]
     }
 
     void "a subscription over server-sent events outlives the read timeout of the client while it is quiet"() {
@@ -896,6 +913,7 @@ class GraphQLClientSpec extends Specification {
 
         expect:
         canned.deferredBlocking("defer-sse-without-complete") == new CannedClient.DeferredBook("1", "Initial", "Deferred")
+        canned.deferredBlocking("defer-sse-complete-without-data") == new CannedClient.DeferredBook("1", "Initial", "Whole")
 
         when: "the stream ends though its last payload announced another"
         canned.deferredBlocking("defer-sse-truncated")
@@ -979,6 +997,7 @@ class GraphQLClientSpec extends Specification {
         "defer-multipart-unannounced" || 2
         "defer-multipart-empty"       || 0
         "defer-sse-incomplete"        || 1
+        "defer-sse-incomplete-without-data" || 1
         "defer-sse-unannounced"       || 2
         "defer-sse-empty"             || 0
     }

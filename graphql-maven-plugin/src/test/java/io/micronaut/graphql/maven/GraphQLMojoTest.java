@@ -4,15 +4,20 @@ import org.apache.maven.model.Build;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
+import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.MavenProject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -193,8 +198,17 @@ class GraphQLMojoTest {
         Files.delete(dir.resolve("src/main/resources/graphql/schema.graphqls"));
         ValidateMojo mojo = validate();
         mojo.codeFirst = true;
+        List<String> warnings = new ArrayList<>();
+        mojo.setLog(new SystemStreamLog() {
+            @Override
+            public void warn(CharSequence content) {
+                warnings.add(content.toString());
+            }
+        });
         mojo.execute();
         assertFalse(Files.exists(dir.resolve("target/graphql/validation.txt")), "skipped without schema");
+        assertEquals(List.of("No generated GraphQL schema matches META-INF/micronaut/graphql/generated/*/schema.graphqls in "
+            + dir.resolve("target/classes") + ", skipping the validation"), warnings);
 
         write("target/classes/META-INF/micronaut/graphql/generated/0123456789abcdef/schema.graphqls", "type Query { hello: String }");
         write("src/main/graphql/hello.graphql", "query Hello { hello }");
@@ -202,11 +216,24 @@ class GraphQLMojoTest {
         assertTrue(Files.readString(dir.resolve("target/graphql/validation.txt")).contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
 
         // with a module id, only the schema of that module is read
-        write("target/classes/META-INF/micronaut/graphql/generated/books_api/schema.graphqls", "type Query { books: [String] }");
+        write("target/classes/META-INF/micronaut/graphql/generated/books_api_48f15ec5/schema.graphqls", "type Query { books: [String] }");
         write("src/main/graphql/hello.graphql", "query Books { books }");
         mojo.moduleId = "books-api";
         mojo.execute();
         assertTrue(Files.readString(dir.resolve("target/graphql/validation.txt")).contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
+        assertEquals(1, warnings.size(), "a schema was found");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"books", "Books2", "books-api", "books.api", "books_api", "b\u00fccher"})
+    void aModuleIdNamesTheDirectoryThatTheProcessorWrites(String moduleId) throws Exception {
+        // the class that names it is internal to the processor
+        Method id = Class.forName("io.micronaut.graphql.processor.ModuleWriter").getDeclaredMethod("id", String.class);
+        id.setAccessible(true);
+        ValidateMojo mojo = validate();
+        mojo.moduleId = moduleId;
+
+        assertEquals("META-INF/micronaut/graphql/generated/" + id.invoke(null, moduleId) + "/schema.graphqls", mojo.getGeneratedSchemaPath());
     }
 
     @Test

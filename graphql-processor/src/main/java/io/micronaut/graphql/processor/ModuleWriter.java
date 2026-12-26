@@ -28,7 +28,6 @@ import io.micronaut.sourcegen.model.ClassTypeDef;
 import javax.lang.model.element.Modifier;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -250,8 +249,9 @@ final class ModuleWriter {
         if (file == null) {
             return;
         }
-        try (Writer writer = file.openWriter()) {
-            writer.write(content);
+        // a writer would have the encoding of the sources, and the runtime reads the file as UTF-8
+        try (OutputStream output = file.openOutputStream()) {
+            output.write(content.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             context.fail("Unable to write META-INF/" + path + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
         }

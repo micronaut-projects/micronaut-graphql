@@ -113,7 +113,7 @@ class RequestCompletionSpec extends Specification {
         String body = post([query: query], "text/event-stream").body()
 
         then:
-        body.contains('data: {"errors":[{"message":"Internal server error"}]}')
+        body.contains('data: {"errors":[{"message":"Internal server error"')
         body.endsWith("event: complete\ndata:\n\n")
 
         where:

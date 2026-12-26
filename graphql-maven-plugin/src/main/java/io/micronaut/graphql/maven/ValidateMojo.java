@@ -86,7 +86,13 @@ public class ValidateMojo extends AbstractGraphQLMojo {
         List<Path> schema = schemaSources();
         List<Path> clientSchema = paths(clientSchemaFiles);
         if (clientSchema.isEmpty() && !hasSchemaFiles(schema)) {
-            getLog().info("No GraphQL schema files in " + schema + ", skipping the validation");
+            if (codeFirst && (schemaFiles == null || schemaFiles.isEmpty())) {
+                // the schema was asked for, so its absence may be a mistyped module id, or a compilation without the processor
+                getLog().warn("No generated GraphQL schema matches " + getGeneratedSchemaPath() + " in "
+                    + project.getBuild().getOutputDirectory() + ", skipping the validation");
+            } else {
+                getLog().info("No GraphQL schema files in " + schema + ", skipping the validation");
+            }
             // the report of a previous run, without clean, would show the counts and problems of the removed schema
             try {
                 Files.deleteIfExists(report.toPath());

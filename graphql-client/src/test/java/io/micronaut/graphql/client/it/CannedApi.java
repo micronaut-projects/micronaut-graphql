@@ -182,6 +182,13 @@ public class CannedApi {
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"}}\n\n"
                     + "event: complete\ndata:\n\n");
+            // a complete event without data, which a decoder that follows the specification drops
+            case "defer-sse-complete-without-data" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\",\"detail\":\"Whole\"}}\n\n"
+                    + "event: complete\n\n");
+            case "defer-sse-incomplete-without-data" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
+                    + "event: complete\n\n");
             case "defer-sse-empty" -> events("event: complete\ndata:\n\n");
             case "defer-sse-error" -> events(
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
@@ -276,6 +283,7 @@ public class CannedApi {
             case "defer-multipart-without-headers" -> HttpResponse.ok(
                     "--graphql\r\n[\"sample\"]\r\n\r\n--graphql--\r\n")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "complete-without-data" -> events("event: next\ndata: {\"data\":{\"value\":\"a\"}}\n\nevent: complete\n\n");
             case "truncated-events" -> events("event: next\ndata: {\"data\":{\"value\":\"a\"}}\n\n");
             case "quiet-events" -> HttpResponse.ok(Flux.concat(
                     Flux.just(next("a")),

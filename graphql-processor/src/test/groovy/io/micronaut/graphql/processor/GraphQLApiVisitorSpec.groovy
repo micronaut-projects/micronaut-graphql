@@ -1658,6 +1658,58 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition != null
     }
 
+    void "an enum of a library whose constants have bodies is the class of its values in an interface of the schema"() {
+        given: "the class file of such an enum is abstract, and permits the class of each constant"
+        classpath << compiledLibrary('lib.Media', '''
+            package lib;
+
+            import io.micronaut.core.annotation.Introspected;
+
+            public sealed interface Media permits Media.Channel, Media.Film {
+
+                String getTitle();
+
+                @Introspected
+                enum Channel implements Media {
+                    NEWS { @Override public String getTitle() { return "News"; } },
+                    SPORT { @Override public String getTitle() { return "Sport"; } };
+
+                    @Override public abstract String getTitle();
+                }
+
+                @Introspected
+                final class Film implements Media {
+                    @Override public String getTitle() { return "Film"; }
+                }
+            }
+            ''')
+        schema('''
+            type Query { media: Media channel: Media }
+            interface Media { title: String }
+            type Channel implements Media { title: String }
+            type Film implements Media { title: String }
+            ''')
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                lib.Media media() { return null; }
+
+                @Query
+                lib.Media.Channel channel() { return null; }
+            }
+            ''')
+
+        then:
+        GeneratedModules.load(files).typeNames().toList() == ['lib.Media$Channel=Channel', 'lib.Media$Film=Film']
+    }
+
     void "an object type that a field reaches through #description is validated: #message"() {
         given:
         schema(sdl)
@@ -2609,6 +2661,160 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         noExceptionThrown()
+    }
+
+    void "a @Valid of an InputValue, which does not validate the input object in it, fails the compilation: #use"() {
+        given:
+        schema("""
+            type Query { find(filter: FilterInput): String all(filters: [FilterInput]): String each(filters: [FilterInput]): String }
+            input FilterInput { text: String nested: NestedInput list: [NestedInput] }
+            input NestedInput { text: String }
+            """)
+
+        when:
+        String message = null
+        try {
+            buildBeanDefinition('test.Api', validated(use, type))
+        } catch (RuntimeException e) {
+            message = e.message
+        }
+
+        then:
+        failing == null ? message == null : message.contains(failing + " is an InputValue with @Valid, which does not validate the input"
+                + " object in it. Annotate its type argument instead, as in InputValue<@Valid Input>")
+
+        and: "each once, though both a constructor parameter and its property have the annotation"
+        failing == null || message.count("is an InputValue with @Valid") == 1
+
+        where:
+        use           | type                                       | failing
+        "argument"    | "@Valid InputValue<FilterInput>"           | "The argument Query.find(filter)"
+        "argument"    | "InputValue<@Valid FilterInput>"           | null
+        "argument"    | "@Valid InputValue<@Valid FilterInput>"    | null
+        "all"         | "@Valid InputValue<List<FilterInput>>"     | "The argument Query.all(filters)"
+        "all"         | "@Valid InputValue<@Valid List<FilterInput>>" | null
+        "all"         | "@Valid InputValue<List<@Valid FilterInput>>" | null
+        "each"        | "List<@Valid InputValue<FilterInput>>"     | "The argument Query.each(filters) element"
+        "each"        | "List<InputValue<@Valid FilterInput>>"     | null
+        "component"   | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "component"   | "InputValue<@Valid NestedInput>"           | null
+        "property"    | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "property"    | "InputValue<@Valid NestedInput>"           | null
+        "field"       | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "field"       | "InputValue<@Valid NestedInput>"           | null
+        // each of a constructor parameter and its getter may have a @Valid: the getter's is what counts
+        "component"   | "@Valid InputValue<@Valid NestedInput>"    | null
+        "getter"      | "@Valid InputValue<@Valid NestedInput>"    | null
+        "getter"      | "InputValue<@Valid NestedInput>"           | null
+        "getter"      | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "constructor" | "@Valid InputValue<NestedInput>"           | "The input field FilterInput.nested"
+        "getter of an annotated constructor" | "InputValue<@Valid NestedInput>" | null
+        "getter of a constructor with a type argument" | "@Valid InputValue<NestedInput>" | "The input field FilterInput.nested"
+        "scalar"      | "@Valid InputValue<String>"                | null
+    }
+
+    void "a @Valid of an InputValue fails the compilation of a code-first module"() {
+        given:
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import jakarta.validation.Valid;
+
+            @Introspected
+            record Filter(String text) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(@Valid InputValue<Filter> filter) { return null; }
+            }
+            """)
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("is an InputValue with @Valid, which does not validate the input object in it")
+    }
+
+    /**
+     * @param use where the type is used: as an argument, or for a field of the input type
+     * @param type the type, with its annotations
+     */
+    private static String validated(String use, String type) {
+        String nested = use in ["component", "property", "field"] ? type : "InputValue<NestedInput>"
+        String input = switch (use) {
+            case "property" -> """
+                class FilterInput {
+                    private String text;
+                    private InputValue<NestedInput> nested;
+                    private List<NestedInput> list;
+                    public String getText() { return text; }
+                    public void setText(String text) { this.text = text; }
+                    public ${type} getNested() { return nested; }
+                    public void setNested(InputValue<NestedInput> nested) { this.nested = nested; }
+                    public List<NestedInput> getList() { return list; }
+                    public void setList(List<NestedInput> list) { this.list = list; }
+                }"""
+            // built through its constructor, whose parameters have no annotation
+            case "field" -> """
+                class FilterInput {
+                    private final String text;
+                    private final ${type} nested;
+                    private final List<NestedInput> list;
+                    FilterInput(String text, InputValue<NestedInput> nested, List<NestedInput> list) { this.text = text; this.nested = nested; this.list = list; }
+                    public String getText() { return text; }
+                    public InputValue<NestedInput> getNested() { return nested; }
+                    public List<NestedInput> getList() { return list; }
+                }"""
+            case "getter" -> constructed("InputValue<NestedInput>", type)
+            case "constructor" -> constructed(type, "InputValue<NestedInput>")
+            case "getter of an annotated constructor" -> constructed("@Valid InputValue<NestedInput>", type)
+            case "getter of a constructor with a type argument" -> constructed("InputValue<@Valid NestedInput>", type)
+            default -> "record FilterInput(${use == "scalar" ? type : "String"} text, ${nested} nested, List<NestedInput> list) {}"
+        }
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import jakarta.validation.Valid;
+            import java.util.List;
+
+            @Introspected
+            $input
+
+            @Introspected
+            record NestedInput(String text) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(${use == "argument" ? type : "FilterInput"} filter) { return null; }
+                @Query
+                String all(${use == "all" ? type : "List<FilterInput>"} filters) { return null; }
+                @Query
+                String each(${use == "each" ? type : "List<FilterInput>"} filters) { return null; }
+            }
+            """
+    }
+
+    private static String constructed(String parameter, String getter) {
+        return """
+                class FilterInput {
+                    private final String text;
+                    private final InputValue<NestedInput> nested;
+                    private final List<NestedInput> list;
+                    FilterInput(String text, ${parameter} nested, List<NestedInput> list) { this.text = text; this.nested = nested; this.list = list; }
+                    public String getText() { return text; }
+                    public ${getter} getNested() { return nested; }
+                    public List<NestedInput> getList() { return list; }
+                }"""
     }
 
     void "a nullable argument with a default value of null does not bind to a non-null type"() {

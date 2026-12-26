@@ -231,7 +231,7 @@ final class InputConverter {
                                      @Nullable GraphQLInputType graphQLType,
                                      @Nullable DataFetchingEnvironment environment, int depth) {
         if (target.getType() == InputValue.class) {
-            return present ? InputValue.of(convert(value, typeArgument(target), graphQLType, environment, depth)) : InputValue.omitted();
+            return present ? convertWrapped(value, target, graphQLType, environment, depth) : InputValue.omitted();
         }
         return convert(value, target, graphQLType, environment, depth);
     }
@@ -297,8 +297,8 @@ final class InputConverter {
                                   @Nullable DataFetchingEnvironment environment, int depth) {
         Class<?> type = target.getType();
         if (type == InputValue.class) {
-            // an element of a list, which is never omitted: an explicit null, or a value
-            return InputValue.of(convert(value, typeArgument(target), graphQLType, environment, depth));
+            // a value that was sent, or an element of a list, which is never omitted: an explicit null, or a value
+            return InputValue.of(convert(value, FormattedValues.element(typeArgument(target), target), graphQLType, environment, depth));
         }
         if (type == Optional.class) {
             return Optional.ofNullable(convert(value, FormattedValues.element(typeArgument(target), target), graphQLType, environment, depth));

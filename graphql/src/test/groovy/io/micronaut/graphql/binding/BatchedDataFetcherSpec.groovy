@@ -119,6 +119,7 @@ class BatchedDataFetcherSpec extends Specification {
         then:
         result.getData() == [items: [[id: "1", value: null], [id: "2", value: null], [id: "3", value: null]]]
         result.errors*.path == [["items", 0, "value"], ["items", 1, "value"], ["items", 2, "value"]]
+        result.errors*.message == ["Internal server error"] * 3
 
         where:
         kind           | field

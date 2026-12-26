@@ -34,6 +34,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
+import reactor.core.publisher.SynchronousSink;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -43,6 +44,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -122,14 +124,16 @@ final class OperationStreams {
         });
         AtomicBoolean subscribed = new AtomicBoolean();
         AtomicBoolean cancelled = new AtomicBoolean();
-        StopSignal stop = new StopSignal();
+        StopSignal<DelayedIncrementalPartialResult> stop = new StopSignal<>();
         Observations observing = executionInput.getGraphQLContext().get(Observations.class);
         // the payloads as the caller gets them, unless an interceptor gives others
         AtomicReference<@Nullable Publisher<?>> given = new AtomicReference<>();
         Runnable endOnShutdown = once(() -> {
             end.run();
             if (observing != null) {
-                observing.end(given.get(), errorMapper.mapErrors(shutDown(fragments), environments));
+                // the last payload may have been given to a subscriber that is not done with it
+                DelayedIncrementalPartialResult last = stop.lastDelivered();
+                observing.end(given.get(), last != null ? last : errorMapper.mapErrors(shutDown(fragments), environments));
             }
         });
         UnaryOperator<DelayedIncrementalPartialResult> mapErrors =
@@ -140,6 +144,7 @@ final class OperationStreams {
         Flux<DelayedIncrementalPartialResult> mapped = source.filter(payload -> !cancelled.get()).map(mapErrors);
         Flux<DelayedIncrementalPartialResult> payloads = stop.end(
                         threads == null ? mapped : withinDeadline(mapped, executionInput, fragments, threads, unsubscribed, mapErrors),
+                        payload -> !payload.hasNext(),
                         subscribed,
                         () -> {
                             InFlightFetches.cancel(executionInput);
@@ -193,13 +198,14 @@ final class OperationStreams {
     Flux<Object> events(Publisher<?> source, ExecutionInput executionInput, Runnable release,
                         @Nullable PendingPayloads pending, AtomicReference<@Nullable Runnable> discardOut) {
         AtomicBoolean subscribed = new AtomicBoolean();
-        StopSignal stop = new StopSignal();
+        StopSignal<Object> stop = new StopSignal<>();
         // cancelling a pending fetch completes it, and GraphQL Java may then give an event as the
         // subscription is cancelled, which is not delivered
         Flux<Object> events = stop.end(Flux.<Object>from(source)
                                 .doOnSubscribe(subscription -> subscribed.set(true))
                                 .doOnCancel(() -> InFlightFetches.cancel(executionInput))
                                 .filter(event -> !InFlightFetches.isCancelled(executionInput)),
+                        event -> false,
                         subscribed,
                         () -> {
                             InFlightFetches.cancel(executionInput);
@@ -288,7 +294,7 @@ final class OperationStreams {
      * it cancels their source, tells whoever subscribed to them, cancels the execution and
      * releases its registry, whether or not anyone subscribed or asks for more
      */
-    private static Runnable shutDown(StopSignal stop, AtomicBoolean subscribed, Runnable discard, ExecutionInput executionInput,
+    private static Runnable shutDown(StopSignal<?> stop, AtomicBoolean subscribed, Runnable discard, ExecutionInput executionInput,
                                      Runnable release) {
         return once(() -> {
             try {
@@ -336,19 +342,11 @@ final class OperationStreams {
                 ExecutionResults.cancelUnsubscribed(payloadSource);
                 return Flux.error(new TimeoutException());
             }
-            return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)), payload -> Mono.delay(untilDeadline(deadlineNanos)))
-                    // a payload that arrives once the deadline has passed, before the timer fires,
-                    // is not delivered either, and its fragments are reported as timed out
-                    .handle((payload, sink) -> {
-                        if (System.nanoTime() - deadlineNanos >= 0) {
-                            sink.error(new TimeoutException());
-                        } else {
-                            if (fragments != null) {
-                                fragments.delivered(payload);
-                            }
-                            sink.next(payload);
-                        }
-                    });
+            // the last payload starts no timer: the source completes right after it, and a timeout, such as
+            // of a subscriber that took longer than what was left for it, would be a second last payload
+            return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)),
+                            payload -> payload.hasNext() ? Mono.delay(untilDeadline(deadlineNanos)) : Mono.never())
+                    .handle((payload, sink) -> deliverInTime(payload, sink, deadlineNanos, fragments));
         });
         return payloads.onErrorResume(TimeoutException.class, t -> {
             // the deferred fragments in progress are stopped, as the rest of the request would be
@@ -357,6 +355,22 @@ final class OperationStreams {
             threads.interrupt();
             return Mono.just(mapErrors.apply(timedOut(fragments, threads)));
         });
+    }
+
+    /**
+     * Delivers a payload, unless it arrives once the deadline has passed, before the timer fires: its
+     * fragments are then reported as timed out.
+     */
+    private static void deliverInTime(DelayedIncrementalPartialResult payload, SynchronousSink<DelayedIncrementalPartialResult> sink,
+                                      long deadlineNanos, @Nullable DeferredFragments fragments) {
+        if (System.nanoTime() - deadlineNanos >= 0) {
+            sink.error(new TimeoutException());
+            return;
+        }
+        if (fragments != null) {
+            fragments.delivered(payload);
+        }
+        sink.next(payload);
     }
 
     private static DelayedIncrementalPartialResult timedOut(@Nullable DeferredFragments fragments, OwnThreads threads) {
@@ -414,12 +428,22 @@ final class OperationStreams {
 
     /**
      * Ends the events or the payloads of an execution from outside of their subscription.
+     *
+     * @param <T> their type
      */
-    private static final class StopSignal {
+    private static final class StopSignal<T> {
 
         private final Sinks.Empty<Void> signal = Sinks.empty();
         private volatile boolean stopped;
         private volatile boolean discarded;
+        private final AtomicReference<@Nullable T> lastDelivered = new AtomicReference<>();
+
+        /**
+         * @return the element that says that no other follows, once the subscriber was given it
+         */
+        @Nullable T lastDelivered() {
+            return lastDelivered.get();
+        }
 
         void stop() {
             stopped = true;
@@ -437,14 +461,15 @@ final class OperationStreams {
 
         /**
          * @param source     the events or payloads
+         * @param isLast     whether an event or a payload says that no other follows it, which
+         *                   none then does
          * @param subscribed whether anyone subscribed to them
          * @param onStop     runs once their source is cancelled, before the subscriber, which may
          *                   block or ask for nothing, is given the last
          * @param last       gives what tells the subscriber that they were ended
-         * @param <T>        their type
          * @return the events or payloads, until {@link #stop()} cancels their source and gives the last
          */
-        <T> Flux<T> end(Flux<T> source, AtomicBoolean subscribed, Runnable onStop, Supplier<T> last) {
+        Flux<T> end(Flux<T> source, Predicate<T> isLast, AtomicBoolean subscribed, Runnable onStop, Supplier<T> last) {
             return Flux.defer(() -> {
                 if (stopped && subscribed.get()) {
                     // discarded as they were stopped: the source is not subscribed to again
@@ -461,8 +486,15 @@ final class OperationStreams {
                             }
                         })
                         .takeUntilOther(signal.asMono())
-                        .concatWith(Mono.defer(() -> terminated.get() ? Mono.empty() : Mono.just(last.get())));
+                        .doOnNext(element -> deliver(element, isLast))
+                        .concatWith(Mono.defer(() -> terminated.get() || lastDelivered.get() != null ? Mono.empty() : Mono.just(last.get())));
             });
+        }
+
+        private void deliver(T element, Predicate<T> isLast) {
+            if (isLast.test(element)) {
+                lastDelivered.set(element);
+            }
         }
     }
 }

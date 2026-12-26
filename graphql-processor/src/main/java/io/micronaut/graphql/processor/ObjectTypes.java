@@ -136,7 +136,7 @@ final class ObjectTypes {
     Collection<ClassElement> implementations(ClassElement type, Set<String> possibleTypes) {
         Map<String, ClassElement> implementations = new LinkedHashMap<>();
         addClasses(type, implementations);
-        if (!type.isSealed() && (type.isInterface() || type.isAbstract())) {
+        if (!type.isSealed() && JavaTypes.isAbstract(type)) {
             for (String possibleType : possibleTypes) {
                 context.getClassElement(type.getPackageName() + "." + possibleType)
                         .filter(candidate -> candidate.isAssignable(type))
@@ -147,10 +147,11 @@ final class ObjectTypes {
     }
 
     private static void addClasses(ClassElement type, Map<String, ClassElement> implementations) {
-        if (type.isSealed()) {
+        // the classes that an enum permits are those of its constants, which are values of the enum
+        if (type.isSealed() && !type.isEnum()) {
             SealedHierarchy.of(type, true).concrete().forEach(subtype -> implementations.putIfAbsent(subtype.getName(), subtype));
         }
-        if (!type.isInterface() && !type.isAbstract()) {
+        if (!JavaTypes.isAbstract(type)) {
             implementations.putIfAbsent(type.getName(), type);
         }
     }

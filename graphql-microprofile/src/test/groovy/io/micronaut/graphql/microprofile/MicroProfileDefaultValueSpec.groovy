@@ -492,6 +492,7 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         "BigDecimal" | "1" * 1000             | "1" * 1000 | "1" * 1001             | "1" * 1001 + " has more than 1000 digits"
         "BigDecimal" | "0." + "0" * 999 + "1" | "1E-1000"  | "0." + "0" * 1000 + "1" | "0." + "0" * 1000 + "1 has more than 1000 digits"
         "BigInteger" | "1" * 1000             | "1" * 1000 | "0" * 1016 + "1"       | "a formatted number has 1016 characters at most"
+        "BigInteger" | "1." + "0" * 999       | "1"        | "1." + "0" * 1000      | "1." + "0" * 1000 + " has more than 1000 digits"
     }
 
     void "a default out of the range of the type of an input field fails the build"() {

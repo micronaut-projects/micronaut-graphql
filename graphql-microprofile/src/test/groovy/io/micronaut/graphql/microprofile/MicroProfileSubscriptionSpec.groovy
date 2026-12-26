@@ -70,6 +70,46 @@ class MicroProfileSubscriptionSpec extends CompilingSpec {
         annotation << ["org.eclipse.microprofile.graphql.Subscription", "io.smallrye.graphql.api.Subscription"]
     }
 
+    void "a source that fails with a checked exception shows its message, as a query does"() {
+        given:
+        Path api = compile("test.Api", """
+            package test;
+
+            import org.eclipse.microprofile.graphql.GraphQLApi;
+            import org.eclipse.microprofile.graphql.Query;
+            import org.eclipse.microprofile.graphql.Subscription;
+            import org.reactivestreams.Publisher;
+            import reactor.core.publisher.Flux;
+
+            @GraphQLApi
+            public class Api {
+
+                @Query
+                public String hello() { return "Hello"; }
+
+                @Subscription
+                public Publisher<Integer> checked() { return Flux.error(new Exception("No such hero")); }
+
+                @Subscription
+                public Publisher<Integer> unchecked() { return Flux.error(new IllegalStateException("internal detail")); }
+            }
+            """)
+        ApplicationContext context = start([:], api)
+
+        expect:
+        failure(context, "checked") == ["No such hero"]
+        failure(context, "unchecked") == ["Server Error"]
+
+        cleanup:
+        context.close()
+    }
+
+    private static List<String> failure(ApplicationContext context, String field) {
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder("subscription { $field }").build()).toCompletableFuture().get()
+        return Flux.from(result.<Publisher<ExecutionResult>> getData()).blockLast().errors*.message
+    }
+
     private static List<Object> events(ApplicationContext context, String field) {
         ExecutionResult result = context.getBean(GraphQLExecutor)
             .execute(GraphQLRequest.builder("subscription { $field }").build()).toCompletableFuture().get()

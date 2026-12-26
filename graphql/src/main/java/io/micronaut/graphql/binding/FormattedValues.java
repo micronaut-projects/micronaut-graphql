@@ -186,8 +186,9 @@ public final class FormattedValues {
     }
 
     /**
-     * @return the argument of the element of a list, an array or an {@link Optional} that a
-     * formatted argument binds, with the format of the argument
+     * @return the argument of the element of a list, an array, an {@link Optional} or an
+     * {@link io.micronaut.graphql.InputValue} that a formatted argument binds, with the format of
+     * the argument
      */
     @SuppressWarnings("java:S1452") // the type of the element is known only at runtime
     static Argument<?> element(Argument<?> element, Argument<?> container) {

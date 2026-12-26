@@ -30,11 +30,8 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
-import io.micronaut.inject.writer.GeneratedFile;
 import org.jspecify.annotations.Nullable;
 
-import java.io.IOException;
-import java.io.Writer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -517,17 +514,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     .append("    \"allDeclaredConstructors\": true\n  }");
         }
         json.append("\n]\n");
-        String content = json.toString();
-        String path = INPUTS_REFLECT_CONFIG + id + "/reflect-config.json";
-        GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
-        if (file == null) {
-            return;
-        }
-        try (Writer writer = file.openWriter()) {
-            writer.write(content);
-        } catch (IOException e) {
-            context.fail("Unable to write META-INF/" + path + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
-        }
+        ModuleWriter.writeResource(context, "META-INF/" + INPUTS_REFLECT_CONFIG + id + "/reflect-config.json", json.toString(), originating);
     }
 
     /**

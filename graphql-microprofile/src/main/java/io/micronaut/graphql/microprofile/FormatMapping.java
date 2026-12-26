@@ -273,7 +273,8 @@ final class FormatMapping {
         for (Element source : sources) {
             find(source, formats);
             if (source instanceof MethodElement method) {
-                if (method.getParameters().length == 0) {
+                // a setter, which its parameter follows, returns nothing or its object, and not the value
+                if (method.getParameters().length == 0 || sources.size() == 1) {
                     typeUses(method.getGenericReturnType(), formats);
                 }
             } else if (source instanceof TypedElement typed) {

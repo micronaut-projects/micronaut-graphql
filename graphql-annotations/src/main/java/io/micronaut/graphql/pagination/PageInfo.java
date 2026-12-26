@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.pagination;
 
+import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.Introspected;
 import org.jspecify.annotations.Nullable;
 
@@ -27,6 +28,8 @@ import org.jspecify.annotations.Nullable;
  * @param endCursor       the cursor of the last edge, if any
  * @since 6.0.0
  */
+// for KSP, which does not see that a compiled class is a record, and so not its properties
+@AccessorsStyle(readPrefixes = "")
 @Introspected
 public record PageInfo(boolean hasNextPage, boolean hasPreviousPage, @Nullable String startCursor, @Nullable String endCursor) {
 }

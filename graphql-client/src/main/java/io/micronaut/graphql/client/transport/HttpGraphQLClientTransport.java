@@ -55,6 +55,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,7 +68,7 @@ import java.util.function.Consumer;
  * a {@code POST} of a JSON body, whose response is {@code application/graphql-response+json}, or
  * {@code application/json}. A subscription is sent the same way, and its responses read from a
  * stream of server-sent events: a {@code next} event for each, and a {@code complete} event at
- * the end, without which the stream was cut off, and fails.
+ * the end, with or without data, and without which the stream was cut off, and fails.
  *
  * <p>The body of a response with an error status is read when it is a GraphQL response with
  * errors, as a server answers a request that it did not execute. Any other response fails with
@@ -356,23 +357,31 @@ public final class HttpGraphQLClientTransport {
 
     /**
      * @param body the body of an event stream
-     * @return the data of each {@code next} event, up to the {@code complete} event; it fails if
-     * the body ends before
+     * @return the data of each {@code next} event, up to the {@code complete} event, with or
+     * without data; it fails if the body ends before
      */
     private Flux<String> events(ByteBody body) {
         EventStreamDecoder decoder = new EventStreamDecoder(maxEventSize);
+        CompleteEventScanner scanner = new CompleteEventScanner();
         return Flux.from(body.toByteArrayPublisher())
-            .concatMapIterable(chunk -> decode(decoder, chunk))
+            .concatMapIterable(chunk -> decode(decoder, scanner, chunk))
             .concatWith(Mono.error(() -> new IllegalStateException(
                 "The event stream of the GraphQL response ended before its complete event")))
-            .takeWhile(event -> !"complete".equals(event.getName()))
+            .takeWhile(event -> !CompleteEventScanner.COMPLETE.equals(event.getName()))
             .filter(event -> "next".equals(event.getName()))
             .map(event -> new String(event.getData(), StandardCharsets.UTF_8));
     }
 
-    private List<Event<byte[]>> decode(EventStreamDecoder decoder, byte[] chunk) {
+    private List<Event<byte[]>> decode(EventStreamDecoder decoder, CompleteEventScanner scanner, byte[] chunk) {
+        int end = scanner.scan(chunk);
         try {
-            return decoder.decode(chunk);
+            if (end < 0) {
+                return decoder.decode(chunk);
+            }
+            // the decoder drops an event without data, and nothing counts after this one
+            List<Event<byte[]>> events = new ArrayList<>(decoder.decode(chunk, 0, end));
+            events.add(Event.of(new byte[0]).name(CompleteEventScanner.COMPLETE));
+            return events;
         } catch (io.micronaut.http.client.exceptions.ContentLengthExceededException e) {
             throw new IllegalStateException("A server-sent event of the GraphQL subscription is longer than " + maxEventSize
                 + " bytes, the maximum that graphql.client.max-event-size sets", e);

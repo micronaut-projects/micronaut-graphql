@@ -74,10 +74,10 @@ final class ClientOperationChecker {
 
     static final Set<String> VOID = Set.of("void", "java.lang.Void", "kotlin.Unit");
 
-    private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
-    private static final String SERIALIZABLE = "io.micronaut.serde.annotation.Serdeable$Serializable";
-    private static final String DESERIALIZABLE = "io.micronaut.serde.annotation.Serdeable$Deserializable";
-    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
+    static final String SERIALIZABLE = "io.micronaut.serde.annotation.Serdeable$Serializable";
+    static final String DESERIALIZABLE = "io.micronaut.serde.annotation.Serdeable$Deserializable";
+    private static final String DATABIND_MAPPER = "io.micronaut.jackson.databind.JacksonDatabindMapper";
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
     private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
     private static final String JSON_INCLUDE = "com.fasterxml.jackson.annotation.JsonInclude";
@@ -90,8 +90,13 @@ final class ClientOperationChecker {
     private final OperationDefinition operation;
     private final MethodElement method;
     private final SerdeImports serdeImports;
+    // whether Micronaut Serialization writes and reads the classes: with Jackson Databind there too,
+    // which needs none of its annotations and has its own inclusion, either may
     private final boolean serde;
+    private final boolean databind;
     private final Set<String> checkedInputs = new HashSet<>();
+    // the classes that are warned of as the names of their properties are not known
+    private final Set<String> unnamed = new HashSet<>();
     /**
      * The list depths of the input types, computed once for all the input objects that the operation's
      * variables hold, which share the components of the graph of input types.
@@ -114,7 +119,8 @@ final class ClientOperationChecker {
         for (FragmentDefinition fragment : document.getDefinitionsOfType(FragmentDefinition.class)) {
             fragments.put(fragment.getName(), fragment);
         }
-        this.serde = context.getClassElement(SERDEABLE).isPresent();
+        this.databind = context.getClassElement(DATABIND_MAPPER).isPresent();
+        this.serde = !databind && context.getClassElement(SERDEABLE).isPresent();
         this.selectionChecker = new ClientSelectionChecker(this, schema, operation, method, fragments);
     }
 
@@ -421,32 +427,67 @@ final class ClientOperationChecker {
             requireImport(type, what + " has the input type " + inputType.getName() + ", whose value " + type.getName()
                 + " the client writes with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
-        Set<String> written = new HashSet<>();
-        Map<String, Boolean> alwaysWritten = new LinkedHashMap<>();
+        JsonNames names = JsonNames.written(type, databind);
+        WrittenProperties written = new WrittenProperties();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
-            if (property.isWriteOnly() || isIgnored(property)) {
-                continue;
-            }
-            String name = jsonName(property, property.getName());
-            written.add(name);
-            GraphQLInputObjectField field = inputType.getField(name);
-            if (field == null) {
-                fail("The property " + property.getName() + " of " + type.getName() + " has no field in the input type "
-                    + inputType.getName() + ", which the service rejects. Its fields are " + inputFieldNames(inputType));
-                continue;
-            }
-            ClassElement propertyType = resolved(property.getGenericType(), type);
-            boolean nullable = JavaTypes.isNullable(property, propertyType);
-            checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
-                "the property " + property.getName() + " of " + type.getSimpleName());
-            if (!isLeftOutWithoutValue(property, propertyType, type)) {
-                alwaysWritten.put(property.getName(), nullable || presentType(propertyType) != null);
+            if (!property.isWriteOnly() && !isIgnored(property)) {
+                checkInputProperty(inputType, type, property, names, written);
             }
         }
         if (inputType.isOneOf() && serde) {
-            checkOneOf(inputType, type, written.size() > 1, alwaysWritten);
+            checkOneOf(inputType, type, written.names.size() + written.withoutName > 1, written.always);
         }
-        checkRequiredFields(inputType, type, written);
+        if (written.withoutName > 0) {
+            warnOfNames(type, names, "the fields of the input type " + inputType.getName());
+        } else {
+            checkRequiredFields(inputType, type, written.names);
+        }
+    }
+
+    private void checkInputProperty(GraphQLInputObjectType inputType, ClassElement type, PropertyElement property, JsonNames names,
+                                    WrittenProperties written) {
+        ClassElement propertyType = resolved(property.getGenericType(), type);
+        boolean nullable = JavaTypes.isNullable(property, propertyType);
+        String name = names.of(property, property.getName());
+        if (name == null) {
+            written.withoutName++;
+        } else {
+            written.names.add(name);
+            GraphQLInputObjectField field = inputType.getField(name);
+            if (field == null) {
+                fail("The property " + property.getName() + " of " + type.getName()
+                    + (name.equals(property.getName()) ? "" : ", whose JSON name is " + name + ",") + " has no field in the input type "
+                    + inputType.getName() + ", which the service rejects. Its fields are " + inputFieldNames(inputType));
+                return;
+            }
+            checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
+                "the property " + property.getName() + " of " + type.getSimpleName());
+        }
+        if (!isLeftOutWithoutValue(property, propertyType, type)) {
+            written.always.put(property.getName(), nullable || presentType(propertyType) != null);
+        }
+    }
+
+    /**
+     * Warns, once for each class, that the names of its properties are not checked.
+     *
+     * @param type    the class
+     * @param names   the names of its properties
+     * @param against what they would be checked against, for the message
+     */
+    void warnOfNames(ClassElement type, JsonNames names, String against) {
+        if (unnamed.add(type.getName())) {
+            warn("The properties of " + type.getName() + " are not checked against " + against + ": their JSON names depend on "
+                + names.unknown() + ". Those that @JsonProperty names are checked");
+        }
+    }
+
+    /**
+     * @return whether the application may have Jackson Databind write and read its classes, though
+     * Micronaut Serialization is on the class path too
+     */
+    boolean isDatabind() {
+        return databind;
     }
 
     /**
@@ -729,7 +770,8 @@ final class ClientOperationChecker {
         List<String> constants = new ArrayList<>();
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
-                constants.add(jsonName(constant, constant.getName()));
+                String explicit = JsonNames.explicit(constant);
+                constants.add(explicit == null ? constant.getName() : explicit);
             }
         }
         return constants;
@@ -770,10 +812,6 @@ final class ClientOperationChecker {
 
     static boolean isIgnored(Element element) {
         return element.hasAnnotation(JSON_IGNORE) && element.booleanValue(JSON_IGNORE).orElse(true);
-    }
-
-    static String jsonName(Element element, String name) {
-        return element.stringValue(JSON_PROPERTY).filter(s -> !s.isEmpty()).orElse(name);
     }
 
     String describe() {
@@ -946,5 +984,17 @@ final class ClientOperationChecker {
             }
             return type;
         }
+    }
+
+    /**
+     * The properties of an input object that the client writes.
+     */
+    private static final class WrittenProperties {
+
+        // the JSON names
+        private final Set<String> names = new HashSet<>();
+        private int withoutName;
+        // the names of the properties that are written without a value too, and whether they may have none
+        private final Map<String, Boolean> always = new LinkedHashMap<>();
     }
 }

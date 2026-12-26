@@ -113,7 +113,9 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         DataLoaderRegistry registry = environment.getDataLoaderRegistry();
         GraphQLContext graphQLContext = environment.getGraphQlContext();
         GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
-        DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
+        registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
+        // loaded through the environment, so that GraphQL Java sees the load in each of its dispatch modes
+        DataLoader<Object, Object> loader = environment.getDataLoader(key);
         Object source = environment.getSource();
         CompletableFuture<Object> value = loader.load(source);
         if (partialResults != null) {
