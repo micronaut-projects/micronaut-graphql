@@ -1,5 +1,8 @@
+scalar DateTime
+
 type Query {
     book(id: ID!): Book
+    edition(at: DateTime, reprints: [DateTime!]!): Edition!
     fail: String
 }
 
@@ -16,6 +19,12 @@ type Book {
     id: ID!
     title: String!
     tags: [String!]!
+}
+
+type Edition {
+    sent: String!
+    at: DateTime
+    reprints: [DateTime!]!
 }
 
 input BookPatch {

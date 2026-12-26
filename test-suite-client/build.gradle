@@ -12,7 +12,13 @@ micronaut {
     testRuntime "junit5"
 }
 
+configurations {
+    graphqlGenerator
+}
+
 dependencies {
+    graphqlGenerator(projects.micronautGraphqlGenerator)
+
     testAnnotationProcessor(projects.micronautGraphqlProcessor)
     testAnnotationProcessor(mnSerde.micronaut.serde.processor)
 
@@ -31,4 +37,22 @@ tasks.named("compileTestJava") {
     // another compilation in the same daemon could see
     inputs.dir("src/main/resources/graphql-client")
     options.compilerArgs += "-parameters"
+}
+
+// The clients of two services that send the DateTime scalar in two forms, generated as the plugins do it,
+// into one application
+[epoch: "example.client.EpochSeconds", iso: "java.time.Instant"].each { service, dateTime ->
+    def output = layout.buildDirectory.dir("generated/graphql/$service")
+    def generate = tasks.register("generate${service.capitalize()}Client", JavaExec) {
+        classpath = configurations.graphqlGenerator
+        mainClass = "io.micronaut.graphql.generator.GeneratorMain"
+        inputs.dir("src/main/resources/graphql-client")
+        inputs.dir("src/test/graphql")
+        outputs.dir(output)
+        args "generate-client", "--schema", "src/main/resources/graphql-client",
+            "--operations", "src/test/graphql", "--output-dir", output.get().asFile.path,
+            "--package", "example.client.$service", "--scalar", "DateTime=$dateTime",
+            "--serdeable", "--fail-on-unmapped-scalars"
+    }
+    sourceSets.test.java.srcDir(files(output).builtBy(generate))
 }
