@@ -201,9 +201,11 @@ final class RegistrarDataLoaders extends DataLoaderRegistry {
      * Calls the batch function of a data loader in the context of the operation, as a resolver
      * method runs: the thread that dispatches a batch is the one that completed the last value of
      * a level, which may run outside the request. In the registry of the operation it wraps the
-     * data loader of the registrar itself, so that what was loaded or primed with that one, and
-     * whoever kept a reference to it, share its keys and cache. In that of an event it wraps a
-     * copy, and what the copies count is part of the statistics of the one of the operation.
+     * registered data loader itself, so that what was loaded or primed with that one, and whoever
+     * kept a reference to it, share its keys and cache. With an instrumentation, that is the copy
+     * that {@link DataLoaderRegistry#registerAndGet} returns, and not the one the registrar built.
+     * In that of an event it wraps a copy, and what the copies count is part of the statistics of
+     * the one of the operation.
      *
      * @param <K> the type of the keys
      * @param <V> the type of the values

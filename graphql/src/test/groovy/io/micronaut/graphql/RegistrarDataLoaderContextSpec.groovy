@@ -50,6 +50,7 @@ import org.dataloader.BatchPublisher
 import org.dataloader.BatchPublisherWithContext
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
+import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
 import org.dataloader.DelegatingDataLoader
 import org.dataloader.MappedBatchLoader
@@ -78,11 +79,17 @@ class RegistrarDataLoaderContextSpec extends Specification {
     static final List<String> KINDS = ["list", "listWithContext", "mapped", "mappedWithContext",
                                        "publisher", "publisherWithContext", "mappedPublisher", "mappedPublisherWithContext"]
 
-    static final List<String> OTHERS = ["primed", "preloaded", "held", "delegating", "traced"]
+    static final List<String> OTHERS = ["primed", "preloaded", "held", "delegating", "traced",
+                                        "registeredPrimed", "registeredHeld", "instrumentedDelegating"]
 
     @Shared
     @AutoCleanup
     ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+
+    // of its own, since with an instrumentation the registry registers copies of the loaders
+    @Shared
+    @AutoCleanup
+    ApplicationContext tracedContext = ApplicationContext.run(["spec.name": SPEC, (TRACED): true])
 
     void "each kind of batch function of a registrar runs in the context of the request with #mode dispatching"() {
         given:
@@ -126,16 +133,14 @@ class RegistrarDataLoaderContextSpec extends Specification {
     }
 
     void "a batch function of a registrar sees the span of its batch, in the context of the operation"() {
-        given: "an application of its own: with an instrumentation, the registry registers copies of the loaders"
-        ApplicationContext traced = ApplicationContext.run(["spec.name": SPEC, (TRACED): true])
-        InMemorySpanExporter spans = traced.getBean(InMemorySpanExporter)
-        and: "a request with a span of its own on the propagated context, which that of the batch is to hide"
-        Span request = traced.getBean(OpenTelemetry).getTracer("test").spanBuilder("request").startSpan()
+        given: "a request with a span of its own on the propagated context, which that of the batch is to hide"
+        InMemorySpanExporter spans = tracedContext.getBean(InMemorySpanExporter)
+        Span request = tracedContext.getBean(OpenTelemetry).getTracer("test").spanBuilder("request").startSpan()
 
         when: "the batch is dispatched by a thread outside the request"
         CompletableFuture<ExecutionResult> pending = PropagatedContext.getOrEmpty().plus(new RequestSpan(request))
-                .propagate({ execute("{ item { traced } }", "level", traced) } as Supplier)
-        boolean contextLeft = traced.getBean(Schema).complete().get(10, TimeUnit.SECONDS)
+                .propagate({ execute("{ item { traced } }", "level", tracedContext) } as Supplier)
+        boolean contextLeft = tracedContext.getBean(Schema).complete().get(10, TimeUnit.SECONDS)
         ExecutionResult result = pending.get(10, TimeUnit.SECONDS)
         SpanData batch = spans.finishedSpanItems.find { it.name == "dataloader traced" }
         SpanData operation = spans.finishedSpanItems.find { it.traceId == batch.traceId && it.name == "query" }
@@ -153,7 +158,24 @@ class RegistrarDataLoaderContextSpec extends Specification {
 
         cleanup:
         request?.end()
-        traced?.close()
+    }
+
+    void "a registrar can prime, keep and delegate to a loader, #description"() {
+        when:
+        CompletableFuture<ExecutionResult> pending = execute(
+                "{ item { registeredPrimed registeredHeld instrumentedDelegating } }", "level", application)
+        application.getBean(Schema).complete()
+        ExecutionResult result = pending.get(10, TimeUnit.SECONDS)
+
+        then:
+        result.errors.isEmpty()
+        result.<Map<String, Map<String, String>>> getData().item ==
+                [registeredPrimed: "primed", registeredHeld: "alice", instrumentedDelegating: "own key"]
+
+        where:
+        description                  | application
+        "without an instrumentation" | context
+        "with instrumentations"      | tracedContext
     }
 
     private CompletableFuture<ExecutionResult> execute(String query, String mode = "level",
@@ -221,6 +243,7 @@ class RegistrarDataLoaderContextSpec extends Specification {
 
         final List<String> threads = new CopyOnWriteArrayList<>()
         volatile DataLoader<String, String> held
+        volatile DataLoader<String, String> registeredHeld
 
         @Override
         void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
@@ -262,6 +285,16 @@ class RegistrarDataLoaderContextSpec extends Specification {
             registry.register("held", held)
             registry.register("delegating", new OwnDataLoader(DataLoaderFactory.newDataLoader("delegating",
                     { keys -> done(keys) } as BatchLoader)))
+            registry.registerAndGet("registeredPrimed", DataLoaderFactory.newDataLoader(
+                    { keys -> done(current(keys)) } as BatchLoader)).prime("key", "primed")
+            registeredHeld = registry.registerAndGet("registeredHeld", DataLoaderFactory.newDataLoader(
+                    { keys -> done(current(keys)) } as BatchLoader))
+            DataLoaderOptions.Builder options = DataLoaderOptions.newOptions()
+            if (registry.instrumentation != null) {
+                options.setInstrumentation(registry.instrumentation)
+            }
+            registry.register("instrumentedDelegating", new OwnDataLoader(DataLoaderFactory.newDataLoader("instrumentedDelegating",
+                    { keys -> done(keys) } as BatchLoader, options.build())))
             registry.register("traced", DataLoaderFactory.newDataLoader({ keys ->
                 String tenant = PropagatedContext.getOrEmpty().find(Tenant).map { it.name }.orElse("none")
                 done(keys.collect { who() + " " + tenant + " " + Span.current().spanContext.spanId })
@@ -323,10 +356,11 @@ class RegistrarDataLoaderContextSpec extends Specification {
             }
             builder.type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("item", item))
             def type = TypeRuntimeWiring.newTypeWiring("Item")
-            (KINDS + OTHERS - "held").each { kind ->
+            (KINDS + OTHERS - ["held", "registeredHeld"]).each { kind ->
                 type.dataFetcher(kind, { env -> env.getDataLoader(kind).load("key") } as DataFetcher)
             }
             type.dataFetcher("held", { env -> registrar.held.load("key") } as DataFetcher)
+            type.dataFetcher("registeredHeld", { env -> registrar.registeredHeld.load("key") } as DataFetcher)
             builder.type(type)
         }
     }
