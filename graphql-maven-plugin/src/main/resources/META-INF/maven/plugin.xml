@@ -1,0 +1,450 @@
+<plugin>
+  <name>Micronaut GraphQL Maven Plugin</name>
+  <description>Validates GraphQL schemas and operations, checks schema changes against a baseline and generates Java client records.</description>
+  <groupId>io.micronaut.graphql</groupId>
+  <artifactId>micronaut-graphql-maven-plugin</artifactId>
+  <version>${project.version}</version>
+  <goalPrefix>micronaut-graphql</goalPrefix>
+  <mojos>
+    <mojo>
+      <goal>validate</goal>
+      <description>Validates the GraphQL schema and the client operations against it.</description>
+      <implementation>io.micronaut.graphql.maven.ValidateMojo</implementation>
+      <language>java</language>
+      <phase>process-classes</phase>
+      <instantiationStrategy>per-lookup</instantiationStrategy>
+      <executionStrategy>once-per-session</executionStrategy>
+      <requiresDirectInvocation>false</requiresDirectInvocation>
+      <requiresProject>true</requiresProject>
+      <requiresReports>false</requiresReports>
+      <aggregator>false</aggregator>
+      <requiresOnline>false</requiresOnline>
+      <inheritedByDefault>true</inheritedByDefault>
+      <threadSafe>true</threadSafe>
+      <parameters>
+        <parameter>
+          <name>schemaDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the SDL files of the schema.</description>
+        </parameter>
+        <parameter>
+          <name>schemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories to read instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>codeFirst</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
+          <name>generatedSchemaPath</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
+        </parameter>
+        <parameter>
+          <name>skip</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Skips the GraphQL goals.</description>
+        </parameter>
+        <parameter>
+          <name>clientSchemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories of the schema the client operations call, when it is not the schema of the application.</description>
+        </parameter>
+        <parameter>
+          <name>operationsDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the client operation documents.</description>
+        </parameter>
+        <parameter>
+          <name>reportFile</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The report of the validation: by default ${project.build.directory}/graphql/validation.txt for the execution ids Maven gives the goal, default, default-cli and default-validate, which share it, and validation-&lt;execution id&gt;-&lt;digest&gt;.txt in the same directory for any other id.</description>
+        </parameter>
+        <parameter>
+          <name>mojoExecution</name>
+          <type>org.apache.maven.plugin.MojoExecution</type>
+          <required>false</required>
+          <editable>false</editable>
+          <description>The execution, whose id names the default report of a named execution.</description>
+        </parameter>
+        <parameter>
+          <name>project</name>
+          <type>org.apache.maven.project.MavenProject</type>
+          <required>true</required>
+          <editable>false</editable>
+          <description>The project.</description>
+        </parameter>
+      </parameters>
+      <configuration>
+        <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
+        <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
+        <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
+        <reportFile implementation="java.io.File">${graphql.validationReport}</reportFile>
+        <mojoExecution implementation="org.apache.maven.plugin.MojoExecution" default-value="${mojoExecution}" />
+        <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
+      </configuration>
+    </mojo>
+    <mojo>
+      <goal>diff</goal>
+      <description>Compares the GraphQL schema with the baseline and fails on breaking changes.</description>
+      <implementation>io.micronaut.graphql.maven.DiffMojo</implementation>
+      <language>java</language>
+      <phase>verify</phase>
+      <instantiationStrategy>per-lookup</instantiationStrategy>
+      <executionStrategy>once-per-session</executionStrategy>
+      <requiresDirectInvocation>false</requiresDirectInvocation>
+      <requiresProject>true</requiresProject>
+      <requiresReports>false</requiresReports>
+      <aggregator>false</aggregator>
+      <requiresOnline>false</requiresOnline>
+      <inheritedByDefault>true</inheritedByDefault>
+      <threadSafe>true</threadSafe>
+      <parameters>
+        <parameter>
+          <name>schemaDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the SDL files of the schema.</description>
+        </parameter>
+        <parameter>
+          <name>schemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories to read instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>codeFirst</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
+          <name>generatedSchemaPath</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
+        </parameter>
+        <parameter>
+          <name>skip</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Skips the GraphQL goals.</description>
+        </parameter>
+        <parameter>
+          <name>baselineFile</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The schema baseline.</description>
+        </parameter>
+        <parameter>
+          <name>allowBreakingChanges</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether the goal passes despite breaking changes.</description>
+        </parameter>
+        <parameter>
+          <name>reportDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the reports.</description>
+        </parameter>
+        <parameter>
+          <name>project</name>
+          <type>org.apache.maven.project.MavenProject</type>
+          <required>true</required>
+          <editable>false</editable>
+          <description>The project.</description>
+        </parameter>
+      </parameters>
+      <configuration>
+        <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
+        <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
+        <baselineFile implementation="java.io.File" default-value="${project.basedir}/graphql/schema-baseline.graphqls">${graphql.baselineFile}</baselineFile>
+        <allowBreakingChanges implementation="boolean" default-value="false">${graphql.allowBreakingChanges}</allowBreakingChanges>
+        <reportDirectory implementation="java.io.File" default-value="${project.build.directory}/graphql/diff">${graphql.reportDirectory}</reportDirectory>
+        <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
+      </configuration>
+    </mojo>
+    <mojo>
+      <goal>update-baseline</goal>
+      <description>Writes the GraphQL schema baseline from the current schema.</description>
+      <implementation>io.micronaut.graphql.maven.UpdateBaselineMojo</implementation>
+      <language>java</language>
+      <instantiationStrategy>per-lookup</instantiationStrategy>
+      <executionStrategy>once-per-session</executionStrategy>
+      <requiresDirectInvocation>false</requiresDirectInvocation>
+      <requiresProject>true</requiresProject>
+      <requiresReports>false</requiresReports>
+      <aggregator>false</aggregator>
+      <requiresOnline>false</requiresOnline>
+      <inheritedByDefault>true</inheritedByDefault>
+      <threadSafe>true</threadSafe>
+      <parameters>
+        <parameter>
+          <name>schemaDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the SDL files of the schema.</description>
+        </parameter>
+        <parameter>
+          <name>schemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories to read instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>codeFirst</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
+          <name>generatedSchemaPath</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
+        </parameter>
+        <parameter>
+          <name>skip</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Skips the GraphQL goals.</description>
+        </parameter>
+        <parameter>
+          <name>baselineFile</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The schema baseline to write.</description>
+        </parameter>
+        <parameter>
+          <name>project</name>
+          <type>org.apache.maven.project.MavenProject</type>
+          <required>true</required>
+          <editable>false</editable>
+          <description>The project.</description>
+        </parameter>
+      </parameters>
+      <configuration>
+        <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
+        <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
+        <baselineFile implementation="java.io.File" default-value="${project.basedir}/graphql/schema-baseline.graphqls">${graphql.baselineFile}</baselineFile>
+        <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
+      </configuration>
+    </mojo>
+    <mojo>
+      <goal>generate-client</goal>
+      <description>Generates Java records for the GraphQL client operations and adds them to the compile source roots.</description>
+      <implementation>io.micronaut.graphql.maven.GenerateClientMojo</implementation>
+      <language>java</language>
+      <phase>generate-sources</phase>
+      <instantiationStrategy>per-lookup</instantiationStrategy>
+      <executionStrategy>once-per-session</executionStrategy>
+      <requiresDirectInvocation>false</requiresDirectInvocation>
+      <requiresProject>true</requiresProject>
+      <requiresReports>false</requiresReports>
+      <aggregator>false</aggregator>
+      <requiresOnline>false</requiresOnline>
+      <inheritedByDefault>true</inheritedByDefault>
+      <threadSafe>true</threadSafe>
+      <parameters>
+        <parameter>
+          <name>schemaDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the SDL files of the schema.</description>
+        </parameter>
+        <parameter>
+          <name>schemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories to read instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>codeFirst</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
+        </parameter>
+        <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
+          <name>generatedSchemaPath</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
+        </parameter>
+        <parameter>
+          <name>skip</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Skips the GraphQL goals.</description>
+        </parameter>
+        <parameter>
+          <name>clientSchemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories of the schema the client operations call, when it is not the schema of the application.</description>
+        </parameter>
+        <parameter>
+          <name>operationsDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the client operation documents.</description>
+        </parameter>
+        <parameter>
+          <name>packageName</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The package of the generated types.</description>
+        </parameter>
+        <parameter>
+          <name>serdeable</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether to annotate the generated types with &#64;Serdeable.</description>
+        </parameter>
+        <parameter>
+          <name>scalars</name>
+          <type>java.util.Map</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The Java types of scalars by scalar name or Type.field.</description>
+        </parameter>
+        <parameter>
+          <name>nullability</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The nullability annotation mode (JSPECIFY or NONE).</description>
+        </parameter>
+        <parameter>
+          <name>failOnUnmappedScalars</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether an unmapped custom scalar fails generation.</description>
+        </parameter>
+        <parameter>
+          <name>style</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The ClientEmitter style name.</description>
+        </parameter>
+        <parameter>
+          <name>outputDirectory</name>
+          <type>java.io.File</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The directory of the generated sources.</description>
+        </parameter>
+        <parameter>
+          <name>mojoExecution</name>
+          <type>org.apache.maven.plugin.MojoExecution</type>
+          <required>false</required>
+          <editable>false</editable>
+          <description>The execution, whose id names the list of the sources it generated.</description>
+        </parameter>
+        <parameter>
+          <name>project</name>
+          <type>org.apache.maven.project.MavenProject</type>
+          <required>true</required>
+          <editable>false</editable>
+          <description>The project.</description>
+        </parameter>
+      </parameters>
+      <configuration>
+        <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
+        <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
+        <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
+        <packageName implementation="java.lang.String" default-value="graphql.client">${graphql.packageName}</packageName>
+        <serdeable implementation="boolean" default-value="false">${graphql.serdeable}</serdeable>
+        <nullability implementation="java.lang.String" default-value="JSPECIFY">${graphql.nullability}</nullability>
+        <failOnUnmappedScalars implementation="boolean" default-value="false">${graphql.failOnUnmappedScalars}</failOnUnmappedScalars>
+        <style implementation="java.lang.String" default-value="records">${graphql.style}</style>
+        <outputDirectory implementation="java.io.File" default-value="${project.build.directory}/generated-sources/graphql">${graphql.outputDirectory}</outputDirectory>
+        <mojoExecution implementation="org.apache.maven.plugin.MojoExecution" default-value="${mojoExecution}" />
+        <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
+      </configuration>
+    </mojo>
+  </mojos>
+</plugin>

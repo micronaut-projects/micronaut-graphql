@@ -4,7 +4,7 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 The module transitively includes `com.graphql-java:graphql-java` and exposes the `/graphql` endpoint through `GraphQLController`.
 
-Optional modules add build-time resolver binding, MicroProfile GraphQL compatibility, and testing support:
+Optional modules add build-time resolver binding, MicroProfile GraphQL compatibility, a GraphQL client, and testing support:
 
 |===
 |Module |Purpose |See
@@ -17,10 +17,16 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |Maps MicroProfile GraphQL annotations onto Micronaut GraphQL at compile time, and its configuration and exceptions at runtime
 |<<microprofile, MicroProfile GraphQL>>
 
+|`micronaut-graphql-client` (`implementation`)
+|Implements `@GraphQLClient` interfaces that call other GraphQL services. Needs `micronaut-graphql-processor`, but not `micronaut-graphql`
+|<<client, Declarative GraphQL Client>>
+
 |`micronaut-graphql-test` (`testImplementation`)
 |Provides `GraphQLTester` for asserting GraphQL responses and subscriptions
 |<<testing, Testing>>
 |===
+
+The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
 
 By default, the GraphQL endpoint is exposed at `/graphql` and accepts specification-compliant HTTP requests:
 

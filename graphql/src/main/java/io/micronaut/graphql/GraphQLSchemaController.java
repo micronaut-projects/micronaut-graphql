@@ -45,6 +45,7 @@ import java.util.Collection;
  * @since 6.0.0
  */
 @Controller("${" + GraphQLConfiguration.PATH_CONFIG + ":" + GraphQLConfiguration.DEFAULT_PATH + "}")
+@RequiresGraphQL
 @Requires(property = GraphQLSchemaConfiguration.PRINTER_ENABLED_CONFIG, value = StringUtils.TRUE, defaultValue = StringUtils.FALSE)
 public class GraphQLSchemaController {
 

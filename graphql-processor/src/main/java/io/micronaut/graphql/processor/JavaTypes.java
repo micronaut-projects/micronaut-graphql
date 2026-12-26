@@ -197,6 +197,7 @@ final class JavaTypes {
      * a class that extends {@code Mono}
      */
     static boolean isSingle(ClassElement type) {
+        // an array of them is not one, though its name is that of its elements
         return singleType(type) != null;
     }
 

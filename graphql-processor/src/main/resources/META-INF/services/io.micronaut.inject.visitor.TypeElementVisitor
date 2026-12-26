@@ -1,4 +1,5 @@
 io.micronaut.graphql.processor.GraphQLApiVisitor
 io.micronaut.graphql.processor.GraphQLCommentsVisitor
 io.micronaut.graphql.processor.GraphQLErrorVisitor
+io.micronaut.graphql.processor.GraphQLClientVisitor
 io.micronaut.graphql.processor.IntrospectedAccessVisitor

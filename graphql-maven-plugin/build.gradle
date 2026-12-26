@@ -1,0 +1,37 @@
+plugins {
+    id("java-library")
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Maven plugin that validates GraphQL schemas and operations, checks schema changes against a baseline and generates Java client records"
+
+dependencies {
+    implementation(projects.micronautGraphqlGenerator)
+    compileOnly(libs.maven.plugin.api)
+    compileOnly(libs.maven.core)
+    compileOnly(libs.maven.plugin.annotations)
+    testCompileOnly(libs.maven.plugin.annotations)
+    testImplementation(libs.maven.plugin.api)
+    testImplementation(libs.maven.core)
+    testImplementation(libs.maven.plugin.testing.harness)
+    testImplementation(mnTest.junit.jupiter.api)
+    testImplementation(mnTest.junit.jupiter.params)
+    testRuntimeOnly(mnTest.junit.jupiter.engine)
+    testRuntimeOnly(mnTest.junit.platform.launcher)
+    // the processor names the directory of the schema that the plugin reads
+    testRuntimeOnly(projects.micronautGraphqlProcessor)
+}
+
+tasks.named("processResources") {
+    inputs.property("projectVersion", project.version.toString())
+    filesMatching("META-INF/maven/plugin.xml") {
+        filter { line -> line.replace('${project.version}', project.version.toString()) }
+    }
+}
+
+tasks.named("processTestResources") {
+    inputs.property("projectVersion", project.version.toString())
+    filesMatching("META-INF/plexus/components.xml") {
+        filter { line -> line.replace('${project.version}', project.version.toString()) }
+    }
+}

@@ -1,0 +1,40 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "A declarative GraphQL client: @GraphQLClient interfaces whose operations are validated against the schema when the application compiles"
+
+dependencies {
+    annotationProcessor(mnSerde.micronaut.serde.processor)
+    api(mn.micronaut.aop)
+    api(mn.reactor)
+    // InputValue, which tells an omitted variable or input field from a null
+    api(projects.micronautGraphqlAnnotations)
+    compileOnly(mnSerde.micronaut.serde.api)
+    implementation(mn.micronaut.http.client.core)
+    implementation(mn.micronaut.json.core)
+    // the WebSocket client is the Netty HTTP client's, which brings micronaut-websocket
+    compileOnly(mn.micronaut.websocket)
+
+    testAnnotationProcessor(mn.micronaut.inject.java)
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testImplementation(mn.micronaut.http.server.netty)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+    // a Flow without micronaut-kotlin-runtime, which the client names in its error
+    testImplementation(mn.kotlinx.coroutines.core)
+    testRuntimeOnly(mn.snakeyaml)
+}
+
+tasks.named("compileTestJava") {
+    // the schema of the test server, and the schema and documents of the test clients
+    inputs.dir("src/test/resources/graphql")
+    inputs.dir("src/test/resources/graphql-client")
+    options.compilerArgs += [
+            "-Amicronaut.graphql.schema.dir=${file("src/test/resources/graphql")}".toString(),
+            "-Amicronaut.graphql.client.dir=${file("src/test/resources/graphql-client")}".toString()
+    ]
+}

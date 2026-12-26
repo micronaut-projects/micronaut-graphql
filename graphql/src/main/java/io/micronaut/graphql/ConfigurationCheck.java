@@ -34,6 +34,7 @@ import java.util.List;
  */
 @Context
 @Internal
+@RequiresGraphQL
 final class ConfigurationCheck {
 
     private static final String LIMITS = GraphQLExecutionConfiguration.PREFIX + "."
