@@ -16,18 +16,10 @@
 package io.micronaut.graphql.processor;
 
 import com.sun.source.tree.AnnotationTree;
-import com.sun.source.tree.AssignmentTree;
-import com.sun.source.tree.BinaryTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.tree.ExpressionTree;
-import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.ImportTree;
-import com.sun.source.tree.LiteralTree;
-import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodTree;
-import com.sun.source.tree.NewArrayTree;
-import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
@@ -41,25 +33,28 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
-import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.ModuleElement;
 import javax.lang.model.element.TypeElement;
-import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.ElementFilter;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
 import javax.tools.ToolProvider;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The source of a class that javac compiles, a stub of kapt included. It tells the access annotations
@@ -76,11 +71,6 @@ final class JavaSource {
 
     private static final String ALIAS_FOR = "io.micronaut.context.annotation.AliasFor";
     private static final String ALIASES = "io.micronaut.context.annotation.Aliases";
-
-    /**
-     * The rule in place of one that the source does not tell, which lets no one in.
-     */
-    private static final String UNKNOWN = "denyAll()";
 
     private final JavaVisitorContext context;
     private final TypeElement type;
@@ -135,9 +125,12 @@ final class JavaSource {
      */
     private boolean declaresMethod(String name) {
         try {
-            return Pattern.compile("\\b" + Pattern.quote(name) + "\\s*\\(").matcher(file.getCharContent(true)).find();
+            CharSequence source = file.getCharContent(true);
+            // white space and comments may be in between, and any character may be a Unicode escape
+            return Pattern.compile(Pattern.quote(name) + "(?>\\s|/\\*.*?\\*/|//[^\n\r]*)*+\\(", Pattern.DOTALL).matcher(source).find()
+                    || source.toString().contains("\\u");
         } catch (IOException e) {
-            return false;
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -151,7 +144,7 @@ final class JavaSource {
         try {
             return task.parse().iterator().next();
         } catch (IOException e) {
-            return null;
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -171,152 +164,59 @@ final class JavaSource {
     }
 
     /**
-     * @return whether an annotation of the source is an access annotation that restricts what it is
-     * on. What cannot be told from the source counts as a restriction
+     * @return whether an annotation of the source is an access annotation, unless it lets everyone in.
+     * The rules that the source gives {@code @Secured}, or an alias for them, are not read: such an
+     * annotation has no effect on a component either way, and belongs on the accessor. An annotation
+     * that cannot be found counts as one
      */
     private boolean restrictsAccess(CompilationUnitTree unit, AnnotationTree annotation) {
-        TypeElement resolved = resolve(unit, annotation.getAnnotationType().toString());
-        ClassElement annotationType = resolved == null ? null
-                : context.getClassElement(resolved.getQualifiedName().toString()).orElse(null);
-        if (resolved == null || annotationType == null) {
-            return true;
-        }
-        String name = annotationType.getName();
-        if (JavaTypes.ACCESS_ANNOTATIONS.contains(name) && !name.equals(JavaTypes.SECURED)) {
-            return !name.equals(JavaTypes.PERMIT_ALL);
-        }
-        Map<String, String> members = name.equals(JavaTypes.SECURED) ? Map.of(AnnotationMetadata.VALUE_MEMBER, name)
-                : accessMembers(resolved, new HashSet<>());
-        if (members.values().stream().anyMatch(target -> !target.equals(JavaTypes.SECURED))) {
-            return true;
-        }
-        List<String> rules = rules(unit, annotation, members.keySet());
-        if (rules != null) {
-            return JavaTypes.restrictsAccess(rules);
-        }
-        return JavaTypes.hasAccessAnnotation(annotationType) ? JavaTypes.restrictsAccess(annotationType) : !members.isEmpty();
+        TypeElement annotationType = resolve(unit, annotation.getAnnotationType().toString());
+        return annotationType == null || restrictsAccess(annotationType, new HashSet<>());
     }
 
     /**
      * @param annotationType an annotation type
-     * @param path           the annotation types whose aliases lead to it
-     * @return the members of the annotation type that Micronaut's {@code @AliasFor} makes a member of an
-     * access annotation, each with the name of that annotation
+     * @param seen           the annotation types looked at before
+     * @return whether it is an access annotation, has one that restricts access, or has a member that
+     * Micronaut's {@code @AliasFor} makes a member of such an annotation
      */
-    private Map<String, String> accessMembers(TypeElement annotationType, Set<TypeElement> path) {
-        Map<String, String> members = new HashMap<>();
-        if (path.add(annotationType)) {
-            for (ExecutableElement member : ElementFilter.methodsIn(annotationType.getEnclosedElements())) {
-                String name = member.getSimpleName().toString();
-                for (Alias alias : aliases(name, member.getAnnotationMirrors())) {
-                    TypeElement target = context.getElements().getTypeElement(alias.annotation.replace('$', '.'));
-                    String access = JavaTypes.ACCESS_ANNOTATIONS.contains(alias.annotation) ? alias.annotation
-                            : target == null ? null : accessMembers(target, path).get(alias.member);
-                    if (access != null) {
-                        members.put(name, access);
-                    }
-                }
-            }
-            path.remove(annotationType);
+    private boolean restrictsAccess(TypeElement annotationType, Set<String> seen) {
+        String name = annotationType.getQualifiedName().toString();
+        if (!seen.add(name)) {
+            return false;
         }
-        return members;
+        if (JavaTypes.ACCESS_ANNOTATIONS.contains(name)) {
+            return !name.equals(JavaTypes.PERMIT_ALL);
+        }
+        ClassElement metadata = context.getClassElement(name).orElse(null);
+        return metadata == null || JavaTypes.hasAccessAnnotation(metadata) && JavaTypes.restrictsAccess(metadata)
+                || ElementFilter.methodsIn(annotationType.getEnclosedElements()).stream()
+                        .flatMap(member -> aliased(member.getAnnotationMirrors()).stream())
+                        .anyMatch(alias -> {
+                            TypeElement target = context.getElements().getTypeElement(alias.replace('$', '.'));
+                            return target == null ? JavaTypes.ACCESS_ANNOTATIONS.contains(alias) : restrictsAccess(target, seen);
+                        });
     }
 
     /**
-     * @param name        the name of a member of an annotation type
-     * @param annotations the annotations of the member
-     * @return what {@code @AliasFor} makes the member an alias for in other annotations
+     * @param annotations the annotations of a member of an annotation type
+     * @return the names of the annotations that {@code @AliasFor} makes the member an alias in
      */
-    private static List<Alias> aliases(String name, List<? extends AnnotationMirror> annotations) {
-        List<Alias> found = new ArrayList<>();
+    private static List<String> aliased(List<? extends AnnotationMirror> annotations) {
+        List<String> found = new ArrayList<>();
         for (AnnotationMirror annotation : annotations) {
             Map<String, Object> values = new HashMap<>();
             annotation.getElementValues().forEach((member, value) -> values.put(member.getSimpleName().toString(), value.getValue()));
             String type = annotation.getAnnotationType().toString();
             if (type.equals(ALIASES) && values.get(AnnotationMetadata.VALUE_MEMBER) instanceof List<?> several) {
-                found.addAll(aliases(name, several.stream().map(alias -> (AnnotationMirror) ((AnnotationValue) alias).getValue()).toList()));
+                found.addAll(aliased(several.stream().map(alias -> (AnnotationMirror) ((AnnotationValue) alias).getValue()).toList()));
             }
             Object target = values.getOrDefault("annotation", values.get("annotationName"));
             if (type.equals(ALIAS_FOR) && target != null) {
-                found.add(new Alias(target.toString(), values.getOrDefault("member", name).toString()));
+                found.add(target.toString());
             }
         }
         return found;
-    }
-
-    /**
-     * @param members the members of the annotation that have the rules
-     * @return the rules that the annotation gives, or {@code null} if it gives none of the members
-     */
-    private @Nullable List<String> rules(CompilationUnitTree unit, AnnotationTree annotation, Set<String> members) {
-        List<String> rules = null;
-        for (ExpressionTree argument : annotation.getArguments()) {
-            boolean named = argument instanceof AssignmentTree;
-            String member = named ? ((AssignmentTree) argument).getVariable().toString() : AnnotationMetadata.VALUE_MEMBER;
-            if (members.contains(member)) {
-                rules = rules == null ? new ArrayList<>() : rules;
-                addValues(unit, named ? ((AssignmentTree) argument).getExpression() : argument, rules);
-            }
-        }
-        return rules;
-    }
-
-    private void addValues(CompilationUnitTree unit, ExpressionTree expression, List<String> values) {
-        if (expression instanceof NewArrayTree array) {
-            array.getInitializers().forEach(element -> addValues(unit, element, values));
-        } else {
-            values.add(constant(unit, expression) instanceof String value ? value : UNKNOWN);
-        }
-    }
-
-    /**
-     * @return the value of a constant expression, or {@code null} if it cannot be told
-     */
-    private @Nullable Object constant(CompilationUnitTree unit, ExpressionTree expression) {
-        return switch (expression) {
-            case LiteralTree literal -> literal.getValue();
-            case ParenthesizedTree parenthesized -> constant(unit, parenthesized.getExpression());
-            case BinaryTree binary when binary.getKind() == Tree.Kind.PLUS ->
-                    constant(unit, binary.getLeftOperand()) instanceof String left
-                            && constant(unit, binary.getRightOperand()) instanceof String right ? left + right : null;
-            case IdentifierTree identifier -> value(field(unit, identifier.getName().toString()));
-            case MemberSelectTree select -> {
-                TypeElement declaring = resolve(unit, select.getExpression().toString());
-                yield declaring == null ? null : value(member(declaring, select.getIdentifier().toString(), ElementFilter::fieldsIn));
-            }
-            default -> null;
-        };
-    }
-
-    private static @Nullable Object value(@Nullable VariableElement field) {
-        return field == null ? null : field.getConstantValue();
-    }
-
-    /**
-     * @return the field that a simple name means in the class: one of the classes around it, or a
-     * statically imported one
-     */
-    private @Nullable VariableElement field(CompilationUnitTree unit, String name) {
-        VariableElement field = null;
-        for (Element outer = type; field == null && outer instanceof TypeElement declaring; outer = outer.getEnclosingElement()) {
-            field = member(declaring, name, ElementFilter::fieldsIn);
-        }
-        field = field != null ? field : importedField(unit, name, "." + name);
-        return field != null ? field : importedField(unit, name, ".*");
-    }
-
-    private @Nullable VariableElement importedField(CompilationUnitTree unit, String name, String suffix) {
-        for (ImportTree imported : unit.getImports()) {
-            String path = imported.getQualifiedIdentifier().toString();
-            if (imported.isStatic() && path.endsWith(suffix)) {
-                TypeElement declaring = context.getElements().getTypeElement(path.substring(0, path.length() - suffix.length()));
-                VariableElement field = declaring == null ? null : member(declaring, name, ElementFilter::fieldsIn);
-                if (field != null) {
-                    return field;
-                }
-            }
-        }
-        return null;
     }
 
     /**
@@ -328,54 +228,75 @@ final class JavaSource {
         String[] names = name.split("\\.");
         TypeElement resolved = resolveSimple(unit, names[0]);
         for (int i = 1; i < names.length && resolved != null; i++) {
-            resolved = member(resolved, names[i], ElementFilter::typesIn);
+            resolved = member(resolved, names[i], true, member -> true);
         }
         return resolved != null ? resolved : context.getElements().getTypeElement(name);
     }
 
     /**
      * @return the type of a simple name: among the types that the classes around the class declare or
-     * inherit, the imported ones, those of the package, and those of the imported packages
+     * inherit, the imported ones, those of the package, those of the imported packages and types, and
+     * those of the imported modules
      */
     private @Nullable TypeElement resolveSimple(CompilationUnitTree unit, String name) {
         for (Element outer = type; outer instanceof TypeElement declaring; outer = outer.getEnclosingElement()) {
-            TypeElement found = declaring.getSimpleName().contentEquals(name) ? declaring : member(declaring, name, ElementFilter::typesIn);
-            if (found != null) {
-                return found;
+            TypeElement found = member(declaring, name, true, member -> true);
+            if (found != null || declaring.getSimpleName().contentEquals(name)) {
+                return found != null ? found : declaring;
             }
         }
-        for (String container : containers(unit, name)) {
-            TypeElement declaring = context.getElements().getTypeElement(container);
-            TypeElement found = declaring != null ? member(declaring, name, ElementFilter::typesIn)
-                    : context.getElements().getTypeElement(container.isEmpty() ? name : container + "." + name);
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * @return the packages and the types that may have the type of a simple name, in the order that
-     * the compiler looks at them
-     */
-    private List<String> containers(CompilationUnitTree unit, String name) {
-        List<String> containers = new ArrayList<>();
-        List<String> onDemand = new ArrayList<>();
+        List<ImportTree> single = new ArrayList<>();
+        List<ImportTree> onDemand = new ArrayList<>();
+        List<String> ofModules = new ArrayList<>();
         for (ImportTree imported : unit.getImports()) {
             String path = imported.getQualifiedIdentifier().toString();
             if (imported.isModule()) {
-                addPackages(context.getElements().getModuleElement(path), onDemand, new HashSet<>());
+                addPackages(context.getElements().getModuleElement(path), ofModules, new HashSet<>());
             } else if (path.endsWith("." + name)) {
-                containers.add(path.substring(0, path.length() - name.length() - 1));
+                single.add(imported);
             } else if (path.endsWith(".*")) {
-                onDemand.add(path.substring(0, path.length() - 2));
+                onDemand.add(imported);
             }
         }
-        containers.add(context.getElements().getPackageOf(type).getQualifiedName().toString());
-        containers.addAll(onDemand);
-        containers.add("java.lang");
-        return containers;
+        return Stream.of(
+                        single.stream().map(imported -> imported(imported, name)),
+                        Stream.of(inPackage(context.getElements().getPackageOf(type).getQualifiedName().toString(), name)),
+                        onDemand.stream().map(imported -> imported(imported, name)),
+                        Stream.of(inPackage("java.lang", name)),
+                        ofModules.stream().map(exported -> inPackage(exported, name)))
+                .flatMap(Function.identity())
+                .flatMap(Optional::stream)
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * @return the type of a simple name that an import of the type, or of all types of its package or
+     * of the class around it, imports. Only a static import imports what the class inherits
+     */
+    private Optional<TypeElement> imported(ImportTree imported, String name) {
+        String path = imported.getQualifiedIdentifier().toString();
+        String container = path.substring(0, path.lastIndexOf('.'));
+        TypeElement declaring = context.getElements().getTypeElement(container);
+        return declaring == null ? inPackage(container, name)
+                : Optional.ofNullable(member(declaring, name, imported.isStatic(), this::isVisible));
+    }
+
+    private Optional<TypeElement> inPackage(String name, String simpleName) {
+        return Optional.ofNullable(context.getElements().getTypeElement(name.isEmpty() ? simpleName : name + "." + simpleName))
+                .filter(this::isVisible);
+    }
+
+    /**
+     * @return whether an import into the source imports the type
+     */
+    private boolean isVisible(TypeElement declared) {
+        return declared.getModifiers().contains(Modifier.PUBLIC)
+                || !declared.getModifiers().contains(Modifier.PRIVATE) && isSamePackage(declared, type);
+    }
+
+    private boolean isSamePackage(Element first, Element second) {
+        return context.getElements().getPackageOf(first).equals(context.getElements().getPackageOf(second));
     }
 
     /**
@@ -397,32 +318,28 @@ final class JavaSource {
 
     /**
      * @param declaring a type
-     * @param name      the simple name of a member
-     * @param kind      filters the members of the kind
-     * @param <E>       the kind of the member
-     * @return the member that the type declares, or else inherits, or {@code null} for none
+     * @param name      the simple name of a type that is its member
+     * @param inherited whether to look for one that it inherits too
+     * @param visible   whether the source sees a member. One that it does not see hides no other
+     * @return the member, or {@code null} for none
      */
-    private <E extends Element> @Nullable E member(TypeElement declaring, String name, Function<List<? extends Element>, List<E>> kind) {
-        for (E member : kind.apply(declaring.getEnclosedElements())) {
-            if (member.getSimpleName().contentEquals(name)) {
+    private @Nullable TypeElement member(TypeElement declaring, String name, boolean inherited, Predicate<TypeElement> visible) {
+        for (TypeElement member : ElementFilter.typesIn(declaring.getEnclosedElements())) {
+            if (member.getSimpleName().contentEquals(name) && visible.test(member)) {
                 return member;
             }
         }
-        for (TypeMirror supertype : context.getTypes().directSupertypes(declaring.asType())) {
-            E inherited = context.getTypes().asElement(supertype) instanceof TypeElement superclass ? member(superclass, name, kind) : null;
-            if (inherited != null) {
-                return inherited;
+        // a class inherits no private members, and those of its package only from a class of the same
+        Predicate<TypeElement> inheritable = visible.and(member -> member.getModifiers().contains(Modifier.PUBLIC)
+                || member.getModifiers().contains(Modifier.PROTECTED)
+                || !member.getModifiers().contains(Modifier.PRIVATE) && isSamePackage(member, declaring));
+        for (TypeMirror supertype : inherited ? context.getTypes().directSupertypes(declaring.asType()) : List.<TypeMirror>of()) {
+            TypeElement found = context.getTypes().asElement(supertype) instanceof TypeElement superclass
+                    ? member(superclass, name, true, inheritable) : null;
+            if (found != null) {
+                return found;
             }
         }
         return null;
-    }
-
-    /**
-     * What a member of an annotation is an alias for.
-     *
-     * @param annotation the name of the other annotation
-     * @param member     its member
-     */
-    private record Alias(String annotation, String member) {
     }
 }
