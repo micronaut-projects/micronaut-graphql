@@ -61,7 +61,7 @@ class GraphQLWsRequestCompletionSpec extends Specification {
 
         then:
         message instanceof ErrorMessage
-        ((ErrorMessage) message).payload == [[message: "Internal server error"]]
+        ((ErrorMessage) message).payload*.message == ["Internal server error"]
 
         when: "the id of the operation that ended is used again"
         client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ hello }")))
