@@ -264,6 +264,28 @@ class FieldTimeoutSpec extends Specification {
         errors(result)*.get(0).sort() == ["charge", "item.echo"]
     }
 
+    void "the timeout of an interface field does not apply to a root field of a mutation"() {
+        given:
+        run("graphql.execution.field-timeouts.Chargeable.charge": "200ms")
+
+        expect: "it applies to the field of another type that implements the interface"
+        errors(execute('{ items { charge } }')).toSet() ==
+                [["items.0.charge", "TIMEOUT", timedOut("Item.charge")], ["items.1.charge", "TIMEOUT", timedOut("Item.charge")]] as Set
+
+        when:
+        def answer = start('mutation { charge ship }')
+
+        then: "the next field waits for the one before"
+        started.await(10, TimeUnit.SECONDS)
+        !cancelled.await(600, TimeUnit.MILLISECONDS)
+
+        when:
+        pending.complete("charged")
+
+        then:
+        answer.toCompletableFuture().get(20, TimeUnit.SECONDS).data == [charge: "charged", ship: "shipped"]
+    }
+
     void "a deferred field that times out is null with its error, and a non-null one fails its fragment"() {
         given:
         run("graphql.execution.field-timeout": "200ms", "graphql.execution.incremental.enabled": true)
@@ -766,8 +788,9 @@ class FieldTimeoutSpec extends Specification {
                              rawFlow: String, rawBoth: String, contextual: String }
                 interface Named { batched: String }
                 interface Other { batched: String }
-                type Item implements Named & Other { name: String, batched: String, echo: String, must: String! }
-                type Mutation { charge: String, ship: String, item: Item }
+                interface Chargeable { charge: String }
+                type Item implements Named & Other & Chargeable { name: String, charge: String, batched: String, echo: String, must: String! }
+                type Mutation implements Chargeable { charge: String, ship: String, item: Item }
                 type Subscription { changes: String, ticks: Item }
             '''))
         }
@@ -906,6 +929,9 @@ class FieldTimeoutSpec extends Specification {
         @Mutation
         @NonBlocking
         Item item() { new Item() }
+
+        @Field
+        CompletionStage<String> charge(@Source Item item) { FieldTimeoutSpec.pending }
 
         @Field
         @NonNull

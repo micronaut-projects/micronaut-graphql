@@ -87,8 +87,10 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
 
     /**
      * Resolves the configured coordinates to fields of object types. A coordinate of an interface
-     * stands for the field of each type that implements it, unless the type has its own. One that
-     * the schema does not have is of another schema, as {@link FieldTimeoutCheck} makes sure.
+     * stands for the field of each type that implements it, unless the type has its own, but not
+     * for that of the mutation type, whose fields only have a timeout if they are named, see
+     * {@link #isMutation}. One that the schema does not have is of another schema, as
+     * {@link FieldTimeoutCheck} makes sure.
      */
     private static Map<String, Map<String, Duration>> timeouts(GraphQLSchema schema, Map<String, Duration> configured) {
         Map<String, Map<String, Duration>> own = new HashMap<>();
@@ -105,6 +107,9 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
             }
             if (type instanceof GraphQLInterfaceType interfaceType) {
                 for (GraphQLObjectType implementation : schema.getImplementations(interfaceType)) {
+                    if (implementation == schema.getMutationType()) {
+                        continue;
+                    }
                     Duration other = inherited.computeIfAbsent(implementation.getName(), name -> new HashMap<>())
                             .put(field, timeout);
                     if (other != null && !other.equals(timeout)) {
