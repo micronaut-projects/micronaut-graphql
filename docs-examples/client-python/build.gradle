@@ -15,6 +15,8 @@ micronaut {
 }
 
 dependencies {
+    // for the Java types in src/main/java
+    annotationProcessor(mnSerde.micronaut.serde.processor)
     implementation(mnSerde.micronaut.serde.jackson)
 
     testImplementation(projects.micronautGraphqlProcessor)

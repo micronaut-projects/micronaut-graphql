@@ -21,6 +21,7 @@ import io.micronaut.inject.ast.Element;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -78,6 +79,16 @@ final class JsonNames {
     }
 
     /**
+     * @param type     a class into which the client reads values
+     * @param databind whether Jackson Databind may read them
+     * @return the names of its properties for each JSON mapper that may read them
+     */
+    static List<JsonNames> possible(ClassElement type, boolean databind) {
+        JsonNames serde = read(type, false);
+        return databind ? List.of(serde, new JsonNames(jacksonStrategy(type), false)) : List.of(serde);
+    }
+
+    /**
      * @param element a property, a parameter or an enum constant
      * @return the name that {@code @JsonProperty} gives it, or {@code null}
      */
@@ -118,7 +129,7 @@ final class JsonNames {
         }
         if (strategies.isEmpty()) {
             // an annotation of Jackson that Micronaut Serialization has not mapped is for another mapper
-            return new JsonNames(JSON_NAMING.stream().anyMatch(type::hasAnnotation) ? null : UnaryOperator.identity(), databind);
+            return new JsonNames(jacksonStrategy(type), databind);
         }
         boolean otherDirectionOnly = type.stringValue(otherDirection, NAMING).isPresent()
             && type.stringValue(direction, NAMING).isEmpty() && type.stringValue(SERDEABLE, NAMING).isEmpty();
@@ -127,6 +138,10 @@ final class JsonNames {
             return new JsonNames(null, databind);
         }
         return new JsonNames(strategy(strategies.iterator().next()), databind);
+    }
+
+    private static @Nullable UnaryOperator<String> jacksonStrategy(ClassElement type) {
+        return JSON_NAMING.stream().anyMatch(type::hasAnnotation) ? null : UnaryOperator.identity();
     }
 
     /**

@@ -42,6 +42,9 @@ class LibraryApi {
     @Query
     fun closed(): String? = throw IllegalStateException("The library is closed")
 
+    @Query
+    fun items(): List<Any> = listOf(Book("1", "Excession", 451), Film("Alien", 117))
+
     @Mutation
     fun addBook(input: BookInput): Book {
         val book = Book((books.size + 1).toString(), input.title, input.pages)

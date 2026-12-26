@@ -1,6 +1,13 @@
 type Query {
     book(id: ID!): Book
     fail: String
+    items: [Item!]!
+}
+
+union Item = Book | Film
+
+type Film {
+    minutes: Int!
 }
 
 type Mutation {

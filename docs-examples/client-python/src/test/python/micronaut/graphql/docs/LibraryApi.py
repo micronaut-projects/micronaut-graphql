@@ -4,6 +4,7 @@ from reactor.core.publisher import Flux
 
 from .Book import Book
 from .BookInput import BookInput
+from .Film import Film
 
 
 @GraphQLApi
@@ -27,6 +28,10 @@ class LibraryApi:
     @Query
     def closed(self) -> str | None:
         raise RuntimeError("The library is closed")
+
+    @Query
+    def items(self) -> list[object]:
+        return [Book("1", "Excession", 451), Film("Alien", 117)]
 
     @Mutation("addBook")
     def add_book(self, input: BookInput) -> Book:

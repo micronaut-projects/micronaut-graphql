@@ -67,6 +67,11 @@ class ClientOnlyTest {
     }
 
     @Test
+    void theTypeNameThatAUnionIsReadByIsAddedToTheDocument() {
+        assertEquals(List.of(new Item.BookItem("Excession"), new Item.FilmItem(90)), client.items());
+    }
+
+    @Test
     void aMutationSendsAnInputObject() {
         assertEquals(new Book("3", "Matter", List.of("culture")), client.addBook(new BookInput("Matter", List.of("culture"), null)));
     }

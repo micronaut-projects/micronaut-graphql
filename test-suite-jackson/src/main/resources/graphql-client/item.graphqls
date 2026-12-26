@@ -1,0 +1,23 @@
+type Query {
+    item: Item!
+    book: Book!
+    box: Item!
+    shelf: Shelf!
+}
+
+interface Item {
+    title: String!
+}
+
+type Shelf {
+    first: Item!
+}
+
+type Book implements Item {
+    title: String!
+}
+
+type Box implements Item {
+    title: String!
+    topItem: Item!
+}

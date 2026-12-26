@@ -17,7 +17,9 @@ package io.micronaut.graphql.processor;
 
 import graphql.language.Document;
 import graphql.language.FragmentDefinition;
+import graphql.language.FragmentSpread;
 import graphql.language.ListType;
+import graphql.language.Node;
 import graphql.language.NonNullType;
 import graphql.language.OperationDefinition;
 import graphql.language.Type;
@@ -37,6 +39,7 @@ import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
 import graphql.schema.idl.TypeInfo;
 import graphql.schema.idl.ScalarInfo;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.Element;
@@ -51,6 +54,7 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.annotation.Annotation;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -61,7 +65,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Checks a method of a GraphQL client against its operation: its parameters against the
@@ -105,10 +111,15 @@ final class ClientOperationChecker {
     // the type arguments with which each input type is being checked against each generic class
     // on the validation path, as the lengths of their descriptions, innermost last
     private final Map<String, Deque<Integer>> activeInputs = new HashMap<>();
+    // by package
+    private final Map<String, List<AnnotationValue<Annotation>>> serdeImportsOf = new HashMap<>();
+    // by package
+    private final Map<String, List<ClassElement>> classesOf = new HashMap<>();
     private final ClientSelectionChecker selectionChecker;
+    private final @Nullable ClientTypenames typenames;
     private boolean failed;
 
-    ClientOperationChecker(VisitorContext context, @Nullable GraphQLSchema schema, Document document, OperationDefinition operation,
+    ClientOperationChecker(VisitorContext context, @Nullable GraphQLSchema schema, String text, Document document, OperationDefinition operation,
                            MethodElement method, SerdeImports serdeImports) {
         this.context = context;
         this.schema = schema;
@@ -121,7 +132,8 @@ final class ClientOperationChecker {
         }
         this.databind = context.getClassElement(DATABIND_MAPPER).isPresent();
         this.serde = !databind && context.getClassElement(SERDEABLE).isPresent();
-        this.selectionChecker = new ClientSelectionChecker(this, schema, operation, method, fragments);
+        this.selectionChecker = new ClientSelectionChecker(this, schema, operation, method, fragments, sharedFragments(document));
+        this.typenames = schema == null ? null : new ClientTypenames(selectionChecker, this, schema, text);
     }
 
     /**
@@ -132,11 +144,36 @@ final class ClientOperationChecker {
             selectionChecker.checkFragmentCycles();
         }
         Variables variables = checkVariables();
-        List<String> path = selectionChecker.checkResult();
+        List<String> path = selectionChecker.checkResult(typenames);
         if (failed || path == null) {
             return null;
         }
-        return new Result(variables.names(), variables.defaulted(), variables.headerParameters(), path, selectionChecker.isElements());
+        return new Result(variables.names(), variables.defaulted(), variables.headerParameters(), path, selectionChecker.isElements(),
+            typenames == null ? null : typenames.changedText());
+    }
+
+    /**
+     * @return whether the return type of the method matches the operation, to which {@code __typename} has been added
+     */
+    boolean checkChanged() {
+        return selectionChecker.checkResult(null) != null && !failed;
+    }
+
+    /**
+     * @return the names of the fragments that a document spreads more than once
+     */
+    private static Set<String> sharedFragments(Document document) {
+        Set<String> spread = new HashSet<>();
+        Set<String> shared = new HashSet<>();
+        Deque<Node<?>> nodes = new ArrayDeque<>(List.of(document));
+        while (!nodes.isEmpty()) {
+            Node<?> node = nodes.pop();
+            if (node instanceof FragmentSpread fragment && !spread.add(fragment.getName())) {
+                shared.add(fragment.getName());
+            }
+            node.getChildren().forEach(nodes::push);
+        }
+        return shared;
     }
 
     private Variables checkVariables() {
@@ -491,6 +528,13 @@ final class ClientOperationChecker {
     }
 
     /**
+     * @return whether Micronaut Serialization, and no other mapper, writes and reads the classes
+     */
+    boolean isSerde() {
+        return serde;
+    }
+
+    /**
      * @param several       whether the type has several properties
      * @param alwaysWritten the properties that are written without a value too, and whether they may have none
      */
@@ -583,6 +627,32 @@ final class ClientOperationChecker {
 
     boolean isSerializable(ClassElement type) {
         return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(SERIALIZABLE);
+    }
+
+    /**
+     * @return the mixins that a {@code @SerdeImport} in the package of the client or of the type gives the type
+     */
+    Stream<ClassElement> mixins(ClassElement type) {
+        return Stream.of(method.getOwningType().getPackageName(), type.getPackageName()).distinct()
+            .flatMap(name -> serdeImportsOf.computeIfAbsent(name, this::serdeImports).stream())
+            .filter(serdeImport -> serdeImport.stringValue().filter(type.getName()::equals).isPresent())
+            .flatMap(serdeImport -> serdeImport.stringValue("mixin").flatMap(this::classElement).stream());
+    }
+
+    private List<AnnotationValue<Annotation>> serdeImports(String packageName) {
+        return Stream.of(context.getClassElements(packageName, GraphQLClientVisitor.SERDE_IMPORT, GraphQLClientVisitor.SERDE_IMPORT_REPEATED))
+            .flatMap(type -> type.getAnnotationMetadata().getAnnotationValuesByName(GraphQLClientVisitor.SERDE_IMPORT).stream()).toList();
+    }
+
+    /**
+     * @return the classes in the package of a type
+     */
+    List<ClassElement> packageClasses(ClassElement type) {
+        return classesOf.computeIfAbsent(type.getPackageName(), name -> List.of(context.getClassElements(name, "*")));
+    }
+
+    Optional<ClassElement> classElement(String name) {
+        return context.getClassElement(name).or(() -> context.getClassElement(name.replace('$', '.')));
     }
 
     boolean isDeserializable(ClassElement type) {
@@ -835,8 +905,11 @@ final class ClientOperationChecker {
      * @param headerParameters header names bound from parameters, or empty strings
      * @param path             the response keys of the value the method returns
      * @param elements         whether the method returns a publisher of list elements
+     * @param changedText      the document with {@code __typename} added, against which the return type is still to be
+     *                         checked, or null if nothing is added
      */
-    record Result(List<String> variables, List<String> defaulted, List<String> headerParameters, List<String> path, boolean elements) {
+    record Result(List<String> variables, List<String> defaulted, List<String> headerParameters, List<String> path, boolean elements,
+                  @Nullable String changedText) {
     }
 
     /**

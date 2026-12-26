@@ -52,6 +52,11 @@ class LibraryApi {
         throw new IllegalStateException("The library is closed")
     }
 
+    @Query
+    List<Object> items() {
+        [new Book("1", "Excession", 451), new Film("Alien", 117)]
+    }
+
     @Mutation
     Book addBook(BookInput input) {
         Book book = new Book(String.valueOf(books.size() + 1), input.title(), input.pages())
