@@ -90,7 +90,7 @@ class GraphQLClientTypenameSpec extends Specification {
      * @return whether the client reads the response in which each field gives an object of a type
      */
     private boolean isRead(ExecutableMethod<?, ?> method, String document, String type) {
-        def object = [is: type, id: "1", title: "Excession"]
+        def object = [is: type, id: "1", title: "Excession", kind: "paper", near: [is: "Book", id: "2"]]
         def result = graphQL.execute(ExecutionInput.newExecutionInput(document)
             .variables(named: false)
             .root([node: object, thing: object, things: [object], shelf: [item: object]]))

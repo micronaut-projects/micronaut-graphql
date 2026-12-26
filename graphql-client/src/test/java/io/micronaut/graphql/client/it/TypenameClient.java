@@ -60,6 +60,12 @@ public interface TypenameClient {
     @GraphQLOperation("{ left: shelf { ...Fields } right: shelf { ...Fields } } fragment Fields on Shelf { item { id } }")
     Shelves inAFragmentThatAStrictClassReadsToo();
 
+    @GraphQLOperation("{ node { near { id } } }")
+    @Nullable NearItem sharedByAStrictSubtype();
+
+    @GraphQLOperation("{ node { __typename: kind near { id } } }")
+    @Nullable KindItem belowAnAliasThatNamesAnotherSubtype();
+
     @GraphQLOperation("{ shelf { item { id } } node { id } }")
     Catalog valuesOfAMap();
 
@@ -154,5 +160,40 @@ public interface TypenameClient {
 
     @Serdeable
     record Catalog(@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename") Map<String, ListedItem> shelf) {
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+    @Serdeable
+    sealed interface NearItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("Book")
+    record NearBook(Item near) implements NearItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("Film")
+    record NearFilm(StrictOpenBook near) implements NearItem {
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+    @Serdeable
+    sealed interface KindItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("Book")
+    record KindBook() implements KindItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("Film")
+    record KindFilm() implements KindItem {
+    }
+
+    @Serdeable
+    @JsonTypeName("paper")
+    record KindPaper(Item near) implements KindItem {
     }
 }

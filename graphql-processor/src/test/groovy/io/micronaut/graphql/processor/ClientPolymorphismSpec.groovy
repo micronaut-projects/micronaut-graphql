@@ -32,9 +32,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
     static final String SCHEMA = '''
         type Query { node: Node nodes: [[Node!]!] thing: Thing things: [Thing!]! book: Book find(q: String): Node shelf: Shelf events: Subscription }
         type Shelf { id: ID! item: Node items: [Node] }
-        interface Node { id: ID! near: Node }
-        type Book implements Node { id: ID! near: Node title: String related: [Thing!] }
-        type Film implements Node { id: ID! near: Node minutes: Int related: [Thing!] }
+        interface Node { id: ID! kind: String near: Node }
+        type Book implements Node & Extra { id: ID! kind: String near(q: String): Node title: String related: [Thing!] }
+        type Film implements Node & Extra { id: ID! kind: String near: Node minutes: Int related: [Thing!] }
+        interface Extra { related: [Thing!] }
         union Thing = Book | Film
         type Subscription { changed: Node }
         directive @stream(if: Boolean = true, label: String, initialCount: Int = 0) on FIELD
@@ -76,10 +77,36 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
     static final String SHELF = SEALED + '@Serdeable record Shelf(@Nullable Named item) {}'
 
+    static final String STREAMED = INFO + '''
+        @JsonSubTypes({@JsonSubTypes.Type(value = B.class, name = "Book"), @JsonSubTypes.Type(value = F.class, name = "Film")})
+        @Serdeable sealed interface Named permits B, F {}
+        @Serdeable record B(java.util.@Nullable List<Named> related) implements Named {}
+        @Serdeable record F(java.util.@Nullable List<Strict> related) implements Named {}
+        @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(@Nullable String id) {}
+        '''
+
     static final String STRICT_MAP = '''
         @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable class Strict {
             private String id; public String getId() { return id; } public void setId(String id) { this.id = id; } }
         @Serdeable record Data(''' + INFO + 'java.util.@Nullable Map<String, Strict> shelf) {}'
+
+    static final String NEAR = INFO + '''
+        @JsonSubTypes({@JsonSubTypes.Type(value = B.class, name = "Book"), @JsonSubTypes.Type(value = F.class, name = "Film")})
+        @Serdeable sealed interface Named permits B, F {}
+        @Serdeable record B(@Nullable Named near) implements Named {}
+        @Serdeable record F(@Nullable Named other) implements Named {}
+        @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(@Nullable String id) {}
+        '''
+
+    // paper is no type of the schema
+    static final String KINDS = INFO + '''
+        @JsonSubTypes({@JsonSubTypes.Type(value = B.class, name = "Book"), @JsonSubTypes.Type(value = F.class, name = "Film"),
+            @JsonSubTypes.Type(value = Paper.class, name = "paper")})
+        @Serdeable sealed interface Named permits B, F, Paper {}
+        @Serdeable record B(String id) implements Named {}
+        @Serdeable record F(String id) implements Named {}
+        @Serdeable record Paper(@Nullable Named near) implements Named {}
+        '''
 
     // a type with the property item that is read by the type name, and one that refuses the type name there
     static final String SHELVES = SHELF + '''
@@ -227,33 +254,67 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["a fragment that another class reads without it",
             SHELVES, "Shelves",
             "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
-            "{ left: shelf { ...F_2 } right: shelf { ...F } } fragment F on Shelf { item { id } }\nfragment F_2 on Shelf { item { __typename id } }"],
+            "{ left: shelf { ... on Shelf { item { __typename } } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
         ["a fragment that two classes read by it",
             SHELVES.replace("StrictShelf right", "Shelf right"), "Shelves",
             "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
-            "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { __typename id } }"],
+            "{ left: shelf { ... on Shelf { item { __typename } } ...F } right: shelf { ... on Shelf { item { __typename } } ...F } } fragment F on Shelf { item { id } }"],
         ["a fragment in a fragment that another class reads without it, under conditions",
             SHELVES, "Shelves",
             "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... # c\r\n,F @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n",
-            "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... # c\r\n,F_3 @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n"
-                + "\nfragment F_2_2 on Shelf { item @skip(if: \$a) { __typename id } }\nfragment F_3 on Shelf { ...F_2_2 }\n# the item"],
-        ["a deferred fragment with a label, of a fragment that another class reads without it",
+            "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... on Shelf @include(if: \$a) { ... on Shelf { item @skip(if: \$a) { __typename } } } ... # c\r\n,F @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n"],
+        ["a fragment with labels that another class reads without it",
             SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
-            '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }',
-            '{ left: shelf { ...F_2 } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }\nfragment F_2 on Shelf { ... @defer(label: "F_2:x") { item { __typename id } } }'],
-        ["labels of a fragment that three classes read in three ways",
-            SHELF + """
-                @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id) {}
-                @Serdeable record Plain(@Nullable Strict a, @Nullable Strict b) {}
-                @Serdeable record ByA(@Nullable Named a, @Nullable Strict b) {}
-                @Serdeable record ByB(@Nullable Strict a, @Nullable Named b) {}
-                @Serdeable record Shelves(@Nullable ByA left, @Nullable Plain middle, @Nullable ByB right) {}
-                """, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
-            '{ left: shelf { ...F } middle: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { a: item { id } ...G @defer(label: """x""") items @stream(label: "s") { id } } fragment G on Shelf { b: item { id } }',
-            '{ left: shelf { ...F_2 } middle: shelf { ...F } right: shelf { ...F_3 } } fragment F on Shelf { a: item { id } ...G @defer(label: """x""") items @stream(label: "s") { id } } fragment G on Shelf { b: item { id } }'
-                + '\nfragment G_2 on Shelf { b: item { __typename id } }'
-                + '\nfragment F_2 on Shelf { a: item { __typename id } ...G @defer(label: """F_2:x""") items @stream(label: "F_2:s") { id } }'
-                + '\nfragment F_3 on Shelf { a: item { id } ...G_2 @defer(label: """F_3:x""") items @stream(label: "F_3:s") { id } }'],
+            '{ left: shelf { ...F } right: shelf { ...F ... @defer(label: "F_2:x") { id } } } fragment F on Shelf { item { id } ... @defer(label: "x") { id } }',
+            '{ left: shelf { ... on Shelf { item { __typename } } ...F } right: shelf { ...F ... @defer(label: "F_2:x") { id } } } fragment F on Shelf { item { id } ... @defer(label: "x") { id } }'],
+        ["a fragment that another operation spreads beside a field with that alias",
+            SHELF, "Shelf",
+            "query A { shelf { ...F } } query B { shelf { ...F item { __typename: id } } } fragment F on Shelf { item { id } }",
+            "query A { shelf { ... on Shelf { item { __typename } } ...F } } query B { shelf { ...F item { __typename: id } } } fragment F on Shelf { item { id } }"],
+        ["a shared fragment on a type, with an alias, an argument of several lines and a fragment within",
+            NEAR, "java.util.Map<String, Named>",
+            '{ a: node { ...F } b: node { ...F } } fragment F on Node { ... on Book { ...G } } fragment G on Book { near(\n# {\nq: """x\n{""") { id } }',
+            '{ a: node { __typename ... on Node { ... on Book { ... on Book { near(\n# {\nq: """x\n{""") { __typename } } } } ...F } b: node { __typename ... on Node { ... on Book { ... on Book { near(\n# {\nq: """x\n{""") { __typename } } } } ...F } } fragment F on Node { ... on Book { ...G } } fragment G on Book { near(\n# {\nq: """x\n{""") { id } }'],
+        ["a shared fragment beside the same field in the operation",
+            SHELVES, "Shelves",
+            "{ left: shelf { item { id } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { item { __typename id } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+        ["a shared deferred fragment beside the same field in the operation",
+            SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
+            "{ left: shelf { ...F @defer item { id } } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { ...F @defer item { __typename id } } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+        ["a deferred fragment that is spread once",
+            SHELF, "io.micronaut.graphql.client.GraphQLResponse<Shelf>",
+            '{ shelf { ...F @defer(label: "x") } } fragment F on Shelf { item { id } }',
+            '{ shelf { ...F @defer(label: "x") } } fragment F on Shelf { item { __typename id } }'],
+        ["a shared fragment in a deferred one of the operation",
+            SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
+            '{ left: shelf { ... @defer(label: "x") { ...F } } right: shelf { ...F } } fragment F on Shelf { item { id } }',
+            '{ left: shelf { ... @defer(label: "x") { ... on Shelf { item { __typename } } ...F } } right: shelf { ...F } } fragment F on Shelf { item { id } }'],
+        ["a shared selection that only one subtype reads by it",
+            NEAR.replace("@Nullable Named other", "@Nullable Strict near"), "Named",
+            "{ node { near { id } } }",
+            "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
+        ["a shared selection that only one subtype reads by it, below another",
+            NEAR.replace("@Nullable Named other", "@Nullable Strict near"), "Named",
+            "query (\$a: Boolean!) { node { near { n: near @include(if: \$a) { id } near { id } } } }",
+            "query (\$a: Boolean!) { node { __typename ... on Book { near { __typename ... on Book { near { __typename } } } } near { n: near @include(if: \$a) { id } near { id } } } }"],
+        ["a shared selection that both subtypes read by it",
+            NEAR.replace("@Nullable Named other", "@Nullable Named near"), "Named",
+            "{ node { near { near { id } } } }",
+            "{ node { __typename near { __typename near { __typename id } } } }"],
+        ["a shared selection that one subtype reads by it, and the other does not read",
+            NEAR, "Named",
+            "{ node { near { id } } }",
+            "{ node { __typename near { __typename id } } }"],
+        ["nested below an alias __typename that names another subtype",
+            KINDS, "Named",
+            "{ node { __typename: kind near { id } } }",
+            "{ node { __typename: kind near { __typename id } } }"],
+        ["nested below an alias __typename of one type, whose name counts for the other",
+            KINDS, "Named",
+            "{ thing { ... on Book { __typename: id near { id } } ... on Film { __typename id near { id } } } }",
+            "{ thing { ... on Book { __typename: id near { __typename id } } ... on Film { __typename id near { id } } } }"],
         ["a field that only one subtype reads by it",
             INFO + """
                 @JsonSubTypes({@JsonSubTypes.Type(value = RB.class, name = "Book"), @JsonSubTypes.Type(value = RF.class, name = "Film")})
@@ -320,6 +381,41 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         returnType << TYPENAME_ADDED*.get(2)
         document << TYPENAME_ADDED*.get(3)
         sent << TYPENAME_ADDED*.get(4)
+    }
+
+    @Unroll
+    void "a selection that only a deferred or streamed fragment has, and that another use reads without __typename, needs it written: #description"() {
+        when:
+        compile(types, "io.micronaut.graphql.client.GraphQLResponse<$returnType>", document)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The client tells the class of a value by __typename, which the operation of PolyClient.named does not select."
+            + " It cannot be added to the selection at 1:$column, which is under @defer or @stream")
+
+        when:
+        def changed = compile(types, "io.micronaut.graphql.client.GraphQLResponse<$returnType>", written)
+
+        then:
+        changed.stringValue(PREPARED, "document").get() == written
+
+        where:
+        description << ["in the fragment", "the spread", "a stream", "a stream for one type"]
+        returnType << ["Shelves", "Shelves", "Shelves", "Named"]
+        types << [SHELVES, SHELVES, SHELVES.replace("@Nullable Named item", "java.util.@Nullable List<Named> items").replace("@Nullable Strict item", "java.util.@Nullable List<Strict> items"), STREAMED]
+        document << [
+            '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }',
+            '{ left: shelf { ...F @defer(label: "x") } right: shelf { ...F } } fragment F on Shelf { item { id } }',
+            '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { items @stream(label: "x") { id } }',
+            '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }'
+        ]
+        written << [
+            '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } } fragment G on Shelf { ... @defer(label: "y") { item { __typename id } } }',
+            '{ left: shelf { ...G @defer(label: "x") } right: shelf { ...F } } fragment F on Shelf { item { id } } fragment G on Shelf { item { __typename id } }',
+            '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf { items @stream(label: "x") { id } } fragment G on Shelf { items @stream(label: "y") { __typename id } }',
+            '{ node { __typename ... on Book { related @stream(label: "x") { __typename ... on Book { id } } } ... on Film { related @stream(label: "y") { ... on Book { id } } } } }'
+        ]
+        column = document.indexOf("{", document.indexOf(description == "in the fragment" || description == "the spread" ? "item " : "@stream")) + 1
     }
 
     void "__typename is added beside a deferred one, for a response that may lack that fragment"() {
@@ -401,6 +497,27 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
         then:
         operation.stringValue(PREPARED, "document").get() == "subscription { changed { __typename id } }"
+    }
+
+    void "__typename is added beside a fragment that two subscriptions share"() {
+        when:
+        def operation = build(SEALED, """@GraphQLOperation(value = "subscription A { ...F } subscription B { ...F } fragment F on Subscription { changed { id } }",
+            operationName = "A") reactor.core.publisher.Flux<Named> named();""").getRequiredMethod("named")
+
+        then:
+        operation.stringValue(PREPARED, "document").get() ==
+            "subscription A { ... on Subscription { changed { __typename } } ...F } subscription B { ...F } fragment F on Subscription { changed { id } }"
+    }
+
+    void "__typename is added beside a shared fragment along a @GraphQLPath"() {
+        when:
+        def operation = build(SEALED,
+            '@GraphQLOperation("{ shelf { ...F } a: shelf { ...F } } fragment F on Shelf { item { id } }") @GraphQLPath("shelf.item") @Nullable Named named();')
+            .getRequiredMethod("named")
+
+        then:
+        operation.stringValue(PREPARED, "document").get() ==
+            "{ shelf { ... on Shelf { item { __typename } } ...F } a: shelf { ...F } } fragment F on Shelf { item { id } }"
     }
 
     void "__typename is added below the root of a subscription"() {

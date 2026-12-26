@@ -11,15 +11,21 @@ type Shelf {
 
 interface Node {
     id: ID!
+    kind: String!
+    near: Node
 }
 
 type Book implements Node {
     id: ID!
+    kind: String!
+    near: Node
     title: String
 }
 
 type Film implements Node {
     id: ID!
+    kind: String!
+    near: Node
 }
 
 union Thing = Book | Film

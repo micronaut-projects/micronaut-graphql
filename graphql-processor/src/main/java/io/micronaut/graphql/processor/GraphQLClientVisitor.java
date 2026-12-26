@@ -230,15 +230,19 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                 + operation.getOperation().name().toLowerCase(Locale.ROOT), method);
             return;
         }
-        ClientOperationChecker checker = new ClientOperationChecker(context, schema, parsed, operation, method, serdeImports);
+        ClientOperationChecker checker = new ClientOperationChecker(context, schema, document, parsed, operation, method, serdeImports);
         ClientOperationChecker.Result result = checker.check();
         if (result == null) {
             return;
         }
-        String sent = schema == null || result.typenames().isEmpty() ? document
-            : withTypenames(method, TypenameInjector.inject(document, parsed, operation, result.typenames()), schema, context);
-        if (sent == null) {
-            return;
+        String sent = result.changedText() == null ? document : result.changedText();
+        if (result.changedText() != null) {
+            Document changed = parseWithTypenames(method, sent, schema, context);
+            // the operations keep their order
+            if (changed == null || !new ClientOperationChecker(context, schema, sent, changed,
+                changed.getDefinitionsOfType(OperationDefinition.class).get(operations.indexOf(operation)), method, serdeImports).checkChanged()) {
+                return;
+            }
         }
         // a document of several operations names the one to run
         String sentName = operations.size() > 1 ? operation.getName() : null;
@@ -271,8 +275,9 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
      * @param text the document with {@code __typename} added
      * @return the document, or null if another field has that key
      */
-    private static @Nullable String withTypenames(MethodElement method, String text, GraphQLSchema schema, VisitorContext context) {
-        List<ValidationError> errors = ParseAndValidate.validate(schema, ClientDocuments.parse(text), Locale.ENGLISH);
+    private static @Nullable Document parseWithTypenames(MethodElement method, String text, GraphQLSchema schema, VisitorContext context) {
+        Document document = ClientDocuments.parse(text);
+        List<ValidationError> errors = ParseAndValidate.validate(schema, document, Locale.ENGLISH);
         if (!errors.isEmpty()) {
             context.fail(documentOf(method) + " gives the key __typename, by which the client tells the class of a value, to another field."
                 + " Choose another alias: " + errors.stream().map(GraphQLClientVisitor::message).collect(Collectors.joining("; ")), method);
@@ -280,7 +285,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         // a server that accepts only known documents needs this text
         context.info(describe(method) + " sends its document with __typename added:\n" + text, method);
-        return text;
+        return document;
     }
 
     /**
