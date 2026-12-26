@@ -161,7 +161,7 @@ Both libraries use `graphql.graphql-ws.enabled` (`false`), `path` (`/graphql-ws`
 
 |`tracing.fields` (empty), `tracing.add-operation-name-to-span-name` (`false`)
 |`graphql.tracing.data-fetchers` (`true`)
-|All data fetchers or none, and all by default. The name of the operation is never in the name of the span.
+|By default, 6.0 records a span for each field whose data fetcher is not a trivial one, which only reads a property, and for each batch of a DataLoader. `false` turns all of them off. There is no choice of single fields. The name of the operation is never in the name of the span.
 |===
 
 == Scalars and client
