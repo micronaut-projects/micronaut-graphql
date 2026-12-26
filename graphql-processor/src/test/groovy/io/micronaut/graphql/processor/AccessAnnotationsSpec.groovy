@@ -100,7 +100,7 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "with another one that is inherited"     | "test.Audited" | '@RolesAllowed("ADMIN") interface Audited { } @Secured("USER") class Base { } @GraphQLApi class Api extends Base implements Audited { ' + RESOLVER + ' }'
     }
 
-    void "a rule that a bean inherits, and that the runtime cannot read, fails the build, as one of its own does: #description"() {
+    void "an unsupported rule that a bean inherits fails the build, as one of its own does: #description"() {
         when:
         build(source)
 
