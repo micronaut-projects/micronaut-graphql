@@ -101,6 +101,7 @@ final class SchemaValidator {
      */
     private Outputs outputs;
     private Inputs inputs = new Inputs(new HashMap<>(), new TreeSet<>());
+    private InputAccessCheck inputAccess;
 
     /**
      * @param context     the visitor context
@@ -125,6 +126,7 @@ final class SchemaValidator {
         this.rootTypes = rootTypes(registry);
         this.outputs = new Outputs(new HashMap<>(), new HashSet<>(), new HashSet<>(), new EnumBindings(registry, files.externalEnumValues(), problems));
         this.objectTypes = new ObjectTypes(context, registry);
+        this.inputAccess = new InputAccessCheck(context, problems);
     }
 
     void validate() {
@@ -160,6 +162,7 @@ final class SchemaValidator {
         }
         checkRootFields();
         checkAddedFields();
+        inputAccess.report(!outputs.untypedTypes().isEmpty());
     }
 
     /**
@@ -423,13 +426,16 @@ final class SchemaValidator {
         int found = problems.size();
         Outputs outputsBefore = outputs;
         Inputs inputsBefore = inputs;
+        InputAccessCheck inputAccessBefore = inputAccess;
         outputs = outputs.copy();
         inputs = inputs.copy();
+        inputAccess = inputAccess.copy();
         check.run();
         if (problems.size() > found) {
             problems.truncate(found);
             outputs = outputsBefore;
             inputs = inputsBefore;
+            inputAccess = inputAccessBefore;
         }
     }
 
@@ -531,30 +537,78 @@ final class SchemaValidator {
         if (!isNewUse(outputs.checked(), typeName, type)) {
             return;
         }
+        inputAccess.addOutputType(type);
+        TypeIntrospection introspection = TypeIntrospection.of(type);
+        checkTypeAccess(type, introspection);
         Map<String, PropertyElement> properties = properties(type);
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
+            PropertyElement property = properties.get(field.getName());
+            String accessProblem = property == null ? null : accessProblem(property, coordinate, introspection);
+            if (accessProblem != null) {
+                problems.fail(accessProblem, property, field);
+            }
             if (resolvedFields.contains(coordinate)) {
                 continue;
             }
-            PropertyElement property = properties.get(field.getName());
             if (property == null) {
                 problems.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
                         + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
             }
-            for (InputValueDefinition argument : field.getInputValueDefinitions()) {
-                problems.fail(THE_FIELD + coordinate + THE_ARGUMENT + argument.getName() + ", but is read from the property "
-                        + property.getName() + " of " + type.getName() + ", which takes no argument. Resolve the field with a @Field"
-                        + " method that has a parameter for it", property, argument);
-            }
-            ClassElement propertyType = property.getGenericType();
-            boolean nullable = JavaTypes.isNullable(property, propertyType);
-            ClassElement value = JavaTypes.unwrapOptional(propertyType);
-            nullable = nullable || value != propertyType;
-            propertyType = value;
-            checkOutput(field.getType(), propertyType, nullable, new Usage(property, field, THE_FIELD + coordinate));
+            inputAccess.addOutputProperty(type, property);
+            checkProperty(type, property, field, coordinate);
         }
+    }
+
+    /**
+     * Checks the property of a class that a field is read from.
+     */
+    private void checkProperty(ClassElement type, PropertyElement property, FieldDefinition field, String coordinate) {
+        for (InputValueDefinition argument : field.getInputValueDefinitions()) {
+            problems.fail(THE_FIELD + coordinate + THE_ARGUMENT + argument.getName() + ", but is read from the property "
+                    + property.getName() + " of " + type.getName() + ", which takes no argument. Resolve the field with a @Field"
+                    + " method that has a parameter for it", property, argument);
+        }
+        ClassElement propertyType = property.getGenericType();
+        ClassElement value = JavaTypes.unwrapOptional(propertyType);
+        boolean nullable = JavaTypes.isNullable(property, propertyType) || value != propertyType;
+        checkOutput(field.getType(), value, nullable, new Usage(property, field, THE_FIELD + coordinate));
+    }
+
+    /**
+     * Checks that the access annotation of a class, if it has one, is one that the default property
+     * fetcher checks when it reads the properties of the class.
+     */
+    private void checkTypeAccess(ClassElement type, TypeIntrospection introspection) {
+        if (JavaTypes.hasAccessAnnotation(type)) {
+            String unchecked = introspection.uncheckedAccess();
+            String problem = unchecked != null ? unchecked : AccessAnnotations.problem(type.getName(), type);
+            if (problem != null) {
+                problems.fail(problem, type);
+            }
+        }
+    }
+
+    /**
+     * @return why the default property fetcher does not check the access annotation of a property when
+     * it reads the property for a field, or {@code null} if it does, or the property has none
+     */
+    private @Nullable String accessProblem(PropertyElement property, String coordinate, TypeIntrospection type) {
+        String missing = AccessAnnotations.missingOnAccessor(property, coordinate, context);
+        if (missing == null && !JavaTypes.hasAccessAnnotation(property)) {
+            return null;
+        }
+        String what = "The property " + property.getName() + " of " + type.name();
+        if (resolvedFields.contains(coordinate)) {
+            return what + " has an access annotation, which has no effect, as a @Field method resolves the field " + coordinate
+                    + ". Annotate the method instead";
+        }
+        if (missing != null) {
+            return missing;
+        }
+        String unchecked = type.uncheckedAccess(what, property.getName());
+        return unchecked != null ? unchecked : AccessAnnotations.problem(what, AccessAnnotations.deciding(property));
     }
 
     /**
@@ -806,6 +860,7 @@ final class SchemaValidator {
             problems.fail(nameless, usage.at());
             return;
         }
+        inputAccess.addInputType(typeName, type);
         Map<String, InputValueDefinition> fields = inputFields(typeName);
         Map<String, InputTarget> targets = inputTargets(typeName, type, fields.keySet());
         for (InputValueDefinition field : fields.values()) {
@@ -815,6 +870,7 @@ final class SchemaValidator {
                         + " has no constructor parameter or writable property named " + field.getName(), type, field);
                 continue;
             }
+            inputAccess.addInputField(typeName, type, target.element(), field);
             Usage fieldUsage = new Usage(target.element(), field, "The input field " + typeName + "." + field.getName());
             InputTarget validated = validated(field.getType(), type, target);
             checkCascade(field.getType(), validated.element(), validated.type(), fieldUsage);

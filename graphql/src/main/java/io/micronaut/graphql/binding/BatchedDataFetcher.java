@@ -23,6 +23,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.InFlightFetches;
+import io.micronaut.graphql.OperationContextProvider;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.http.HttpRequest;
@@ -105,22 +106,13 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         // give a later event the value an equal object had in an earlier one: an object is
         // cached only until its value is loaded, so the objects of one level of an event are
         // still loaded at once
-        CompletableFuture<Object> scoped = new CompletableFuture<>();
-        value.whenComplete((result, error) -> {
-            loader.clear(source);
-            if (error == null) {
-                scoped.complete(result);
-            } else {
-                scoped.completeExceptionally(error);
-            }
-        });
-        return scoped;
+        return value.whenComplete((result, error) -> loader.clear(source));
     }
 
     @SuppressWarnings("unchecked")
     private DataLoader<?, ?> dataLoader(String name, @Nullable GraphQLRequest request, GraphQLContext graphQLContext) {
         DataLoaderOptions options = DataLoaderOptions.newOptions(baseOptions)
-                .setBatchLoaderContextProvider(() -> graphQLContext)
+                .setBatchLoaderContextProvider(new OperationContextProvider(graphQLContext))
                 .build();
         // a batch is dispatched on whichever thread completes the last object of a level
         PropagatedContext propagatedContext = graphQLContext.get(PropagatedContext.class);
@@ -205,19 +197,20 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (type == BatchLoaderEnvironment.class) {
             return (keys, environment, request) -> environment;
         }
-        BatchBinder binder = requestBinder(type);
+        BatchBinder binder = requestBinder(argument);
         if (binder != null) {
             return binder;
         }
-        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest"
-                + " or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest,"
+                + " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter " + argument.getName());
     }
 
     private static Object bindSet(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
         return keys instanceof LinkedHashSet<?> set ? set : new LinkedHashSet<>((Collection<?>) keys);
     }
 
-    private static @Nullable BatchBinder requestBinder(Class<?> type) {
+    private static @Nullable BatchBinder requestBinder(Argument<?> argument) {
+        Class<?> type = argument.getType();
         if (type == GraphQLRequest.class) {
             return (keys, environment, request) -> request;
         }
@@ -225,9 +218,24 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
             return (keys, environment, request) -> request == null ? null : request.getLocale();
         }
         if (HttpRequest.class.isAssignableFrom(type)) {
-            return (keys, environment, request) -> request == null ? null : request.getHttpRequest();
+            return (keys, environment, request) -> httpRequest(environment, request);
+        }
+        PrincipalBinding principal = PrincipalBinding.of(argument);
+        if (principal != null) {
+            return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
+                    ? principal.bind(context) : principal.bind(httpRequest(environment, request));
         }
         return null;
+    }
+
+    /**
+     * @return the HTTP request, as a resolver method that is not batched sees it
+     */
+    private static @Nullable HttpRequest<?> httpRequest(BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+        if (environment.getContext() instanceof GraphQLContext context) {
+            return PrincipalBinding.httpRequest(context);
+        }
+        return request == null ? null : request.getHttpRequest();
     }
 
     /**

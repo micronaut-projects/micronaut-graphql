@@ -14,6 +14,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
+import io.micronaut.websocket.WebSocketSession
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 
@@ -39,6 +40,12 @@ class GraphQLWsFactory {
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("error", new Error()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("partial", new Error()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("unencodable", { env -> new Unencodable() } as DataFetcher))
+                .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("connection", { DataFetchingEnvironment env ->
+                    Map payload = env.graphQlContext.get(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY)
+                    WebSocketSession session = env.graphQlContext.get(GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY)
+                    assert session.open
+                    return payload?.get("token") + "/" + env.graphQlContext.get("user")
+                } as DataFetcher))
                 .scalar(GraphQLScalarType.newScalar()
                         .name("Unencodable")
                         .coercing(new Coercing<Object, Object>() {
@@ -51,6 +58,11 @@ class GraphQLWsFactory {
                         .build())
                 .type(TypeRuntimeWiring.newTypeWiring("MutationRoot").dataFetcher("change", new Change()))
                 .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("counter", new Counter()))
+                .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("failing", { env ->
+                    // a source whose events fail with an HTTP status, as a client of another service may
+                    Flux.just(1).concatWith(Flux.error(new io.micronaut.http.exceptions.HttpStatusException(
+                            io.micronaut.http.HttpStatus.BAD_GATEWAY, "upstream detail")))
+                } as DataFetcher))
                 .build()
 
         return GraphQL

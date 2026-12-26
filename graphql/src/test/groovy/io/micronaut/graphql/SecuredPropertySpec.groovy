@@ -1,0 +1,414 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionInput
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.GraphQLCodeRegistry
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.graphql.security.GraphQLRolesResolver
+import io.micronaut.security.annotation.Secured
+import jakarta.annotation.security.PermitAll
+import jakarta.annotation.security.RolesAllowed
+import spock.lang.Specification
+
+import java.util.concurrent.atomic.AtomicInteger
+
+class SecuredPropertySpec extends Specification {
+
+    static final String SDL = '''
+        type Query { accounts: [Account] }
+        type Account { owner: String balance: Int }
+        '''
+
+    void "the access annotation of a property is checked, with the roles found once for the operation: #roles"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQL graphQL = graphQL({ request, context ->
+            calls.incrementAndGet()
+            roles
+        } as GraphQLRolesResolver, [new Account("alice", 1), new Account("bob", 2)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: balances[0]], [owner: "bob", balance: balances[1]]]]
+        result.errors*.errorType == errors
+        result.errors*.path == (errors.isEmpty() ? [] : [["accounts", 0, "balance"], ["accounts", 1, "balance"]])
+        calls.get() == 1
+
+        where:
+        roles     | balances     | errors
+        null      | [null, null] | [GraphQLErrorType.UNAUTHORIZED, GraphQLErrorType.UNAUTHORIZED]
+        ["USER"]  | [null, null] | [GraphQLErrorType.FORBIDDEN, GraphQLErrorType.FORBIDDEN]
+        ["ADMIN"] | [1, 2]       | []
+    }
+
+    void "the access annotation of a type applies to its properties, unless a property has one of its own"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> null } as GraphQLRolesResolver, [new LockedAccount("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+        result.errors*.path == [["accounts", 0, "balance"]]
+    }
+
+    void "without a roles resolver, a property with an access annotation is denied to every user"() {
+        given:
+        GraphQL graphQL = graphQL(null, [new Account("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+    }
+
+    void "a property with an access annotation whose introspection #description is denied to every user, rather than read unchecked"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+
+        where:
+        description                       | account
+        "has no annotation metadata"      | new BareAccount("alice", 1)
+        "excludes the property"           | new ExcludedAccount("alice", 1)
+        "does not exist"                  | new PlainAccount("alice", 1)
+        "inherits it from an interface"   | new InheritingAccount("alice", 1)
+    }
+
+    void "a property of a type whose reflection metadata is missing is denied to every user, and its getter is not called"() {
+        given: "a type that is not introspected, whose methods cannot be reflected as a type they declare cannot be loaded"
+        // made in Java, as Groovy would reflect the class of an object it passes on
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, UnreflectableAccounts.accounts())
+        UnreflectableAccount.Calls.COUNT.set(0)
+
+        when:
+        UnreflectableAccounts.loaded().getDeclaredMethods()
+
+        then:
+        thrown(NoClassDefFoundError)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { balance } }"))
+
+        then:
+        result.data == [accounts: [[balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+        result.errors*.path == [["accounts", 0, "balance"]]
+        UnreflectableAccount.Calls.COUNT.get() == 0
+    }
+
+    void "a property whose own access annotation permits everyone is read by #user, though the annotation restricts in general"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> roles } as GraphQLRolesResolver, [new AnonymousAccount("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: 1]]]
+        result.errors.isEmpty()
+
+        where:
+        user              | roles
+        "an anonymous user" | null
+        "a user"          | ["USER"]
+    }
+
+    void "an access annotation of the type that permits everyone does not lift the restriction of a getter that an interface declares"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [new PermittedInheritingAccount("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+    }
+
+    void "the access annotation that a property inherits from an interface is checked: #user, #account.class.simpleName"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> roles } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: balance]]]
+        result.errors*.errorType == errors
+
+        where:
+        user               | roles     | account                              | balance | errors
+        "a user"           | ["USER"]  | new SecuredInheritingAccount("alice", 1) | null | [GraphQLErrorType.FORBIDDEN]
+        "an administrator" | ["ADMIN"] | new SecuredInheritingAccount("alice", 1) | 1    | []
+        "a user"           | ["USER"]  | new OverridingAccount("alice", 1)        | 1    | []
+    }
+
+    void "an access annotation of #description that the introspection does not carry denies the properties to every user"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: null, balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN, GraphQLErrorType.FORBIDDEN]
+
+        where:
+        description    | account
+        "an interface" | new RestrictedAssetAccount("alice", 1)
+        "a superclass" | new RestrictedBaseAccount("alice", 1)
+    }
+
+    private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
+        RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
+                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(resolver)))
+                .type("Query", builder -> builder.dataFetcher("accounts", env -> accounts))
+                .build()
+        return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(SDL), wiring)).build()
+    }
+
+    private static ExecutionInput input(String query) {
+        return ExecutionInput.newExecutionInput(query)
+                .graphQLContext([(GraphQLRequest): GraphQLRequest.builder(query).build()])
+                .build()
+    }
+
+    @Introspected
+    static class Account {
+        final String owner
+        private final Integer balance
+
+        Account(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    @RolesAllowed("ADMIN")
+    static class LockedAccount {
+        private final String owner
+        private final Integer balance
+
+        LockedAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @PermitAll
+        String getOwner() {
+            return owner
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected(annotationMetadata = false)
+    static class BareAccount {
+        final String owner
+        private final Integer balance
+
+        BareAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected(excludes = "balance")
+    static class ExcludedAccount {
+        final String owner
+        private final Integer balance
+
+        ExcludedAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    static class PlainAccount {
+        final String owner
+        private final Integer balance
+
+        PlainAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    interface HasBalance {
+        @RolesAllowed("ADMIN")
+        Integer getBalance()
+    }
+
+    @Introspected
+    static class InheritingAccount implements HasBalance {
+        final String owner
+        private final Integer balance
+
+        InheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class AnonymousAccount {
+        final String owner
+        private final Integer balance
+
+        AnonymousAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Secured("isAnonymous()")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    @PermitAll
+    static class PermittedInheritingAccount implements HasBalance {
+        final String owner
+        private final Integer balance
+
+        PermittedInheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    interface HasSecuredBalance {
+        @Secured("ADMIN")
+        Integer getBalance()
+    }
+
+    @Introspected
+    static class SecuredInheritingAccount implements HasSecuredBalance {
+        final String owner
+        private final Integer balance
+
+        SecuredInheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class OverridingAccount implements HasSecuredBalance {
+        final String owner
+        private final Integer balance
+
+        OverridingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        @Secured("USER")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @RolesAllowed("ADMIN")
+    interface RestrictedAsset {
+    }
+
+    @RolesAllowed("ADMIN")
+    static class RestrictedBase {
+    }
+
+    @Introspected
+    static class RestrictedAssetAccount implements RestrictedAsset {
+        final String owner
+        final Integer balance
+
+        RestrictedAssetAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+    }
+
+    @Introspected
+    static class RestrictedBaseAccount extends RestrictedBase {
+        final String owner
+        final Integer balance
+
+        RestrictedBaseAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+    }
+}

@@ -180,6 +180,10 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "two Java enums for one value"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)") | "Java enums bound to the same schema enum must use the same constant name for each value"
         "an ignored primitive input parameter" | SCHEMA                                              | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(LimitedInput input)") | "The constructor parameter limit of test.LimitedInput is ignored with @GraphQLIgnore, but the input type cannot be built without it"
         "an input field of an ignored property" | SCHEMA                                             | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(NoteInput input)") | "The input type BookInput has the field genre, but test.NoteInput has no constructor parameter or writable property named genre"
+        "a @Secured expression"            | SCHEMA                                                  | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"#{ 1 == 1 }\")\n        @Nullable Book book") | "The @Secured rule of a resolver method is an expression, which resolver methods do not support"
+        "@RolesAllowed with a @Secured rule" | SCHEMA                                                | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @jakarta.annotation.security.RolesAllowed(\"USER\")\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
+        "@RolesAllowed with a narrower @Secured" | SCHEMA                                            | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @jakarta.annotation.security.RolesAllowed({\"USER\", \"ADMIN\"})\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
+        "a narrower @Secured, after"       | SCHEMA                                                  | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @jakarta.annotation.security.RolesAllowed({\"USER\", \"ADMIN\"})\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
         "a class for a String" | SCHEMA | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'BookInput author(@Source Book book) { return null; }') | "The field Book.author has the type String in the schema, which test.BookInput does not map to. Use a String, or map the class to the scalar with @GraphQLScalar(\"String\")"
         "an interface for a String" | SCHEMA | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'Comparable<String> author(@Source Book book) { return null; }') | "The field Book.author has the type String in the schema, which java.lang.Comparable does not map to"
@@ -1308,6 +1312,117 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "NOVEL, FICTION"  | [['Genre.FICTION=NOVEL'], ['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']]
     }
 
+    void "@Secured array containing an expression fails compilation"() {
+        given:
+        schema("type Query { secret: String }")
+
+        when:
+        build('''
+            @io.micronaut.security.annotation.Secured({"ADMIN", "#{user.admin}"})
+            @Query
+            String secret() { return "x"; }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("expression")
+    }
+
+    void "an access annotation that the default property fetcher would not check fails the build: #description"() {
+        given:
+        schema("type Query { secret: Secret } type Secret { code: String note: String }")
+
+        when:
+        build('@Query @Nullable Secret secret() { return null; }\n' + resolvers + '\n' + type)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                           | resolvers                                                                    | type                                                                                                                                                                                         | message
+        "a property of a plain type"          | ""                                                         | 'public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }'                               | 'The property code of test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
+        "a plain type"                        | ""                                                         | '@io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }'                  | 'test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
+        "a property a @Field method resolves" | '@Field(type = "Secret") String code(@Source Secret secret) { return ""; }' | '@io.micronaut.core.annotation.Introspected public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which has no effect, as a @Field method resolves the field Secret.code'
+        "an introspection without metadata"   | ""                                                         | '@io.micronaut.core.annotation.Introspected(annotationMetadata = false) public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret is generated without annotation metadata'
+        "a type, without metadata"            | ""                                                         | '@io.micronaut.core.annotation.Introspected(annotationMetadata = false) @io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }' | 'test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret is generated without annotation metadata'
+        "an excluded property"                | ""                                                         | '@io.micronaut.core.annotation.Introspected(excludes = "code") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
+        "a property not included"             | ""                                                         | '@io.micronaut.core.annotation.Introspected(includes = "note") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
+    }
+
+    void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {
+        given:
+        schema("type Query { secret: Secret } type Secret { code: String note: String }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Secret secret() { return null; }
+            @Field(type = "Secret") String code(@Source Secret secret) { return ""; }
+            @io.micronaut.core.annotation.Introspected
+            @io.micronaut.security.annotation.Secured("ADMIN")
+            public static class Secret {
+                public String getCode() { return ""; }
+                @jakarta.annotation.security.PermitAll
+                public String getNote() { return ""; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().size() == 2
+    }
+
+    void "the access annotations are checked for each use of a generic class, and a problem of two uses is reported once"() {
+        given:
+        schema("type Query { open: Page secret: Page } type Page { item: Item cursor: String } type Item { code: String }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import jakarta.annotation.security.RolesAllowed;
+
+            class Page<T> {
+                public T getItem() { return null; }
+                @RolesAllowed("ADMIN") public String getCursor() { return ""; }
+            }
+            class Open { public String getCode() { return ""; } }
+            class Secret { @RolesAllowed("ADMIN") public String getCode() { return ""; } }
+
+            @GraphQLApi
+            class Api {
+                @Query Page<Open> open() { return null; }
+                @Query Page<Secret> secret() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The property code of test.Secret has an access annotation, which is checked only for a type")
+        e.message.count("The property cursor of test.Page has an access annotation") == 1
+    }
+
+    void "the user of the request is bound from the request, not from a field argument"() {
+        given:
+        schema("type Query { me: String } type Book { id: ID! title: String! genre: Genre! author: String! } enum Genre { FICTION HISTORY }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query
+            @Nullable String me(io.micronaut.security.authentication.Authentication authentication,
+                                java.util.Optional<io.micronaut.security.authentication.Authentication> optional,
+                                java.security.@Nullable Principal principal) { return null; }
+
+            @Field
+            @Batched
+            java.util.Map<Book, String> author(@Source java.util.List<Book> books,
+                                               io.micronaut.security.authentication.@Nullable Authentication authentication) { return null; }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName.toSet() == ["me", "author"] as Set
+    }
+
     /**
      * Compiles with a dependency on the classpath whose Java enums bind the given values.
      */
@@ -2014,6 +2129,24 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         noExceptionThrown()
     }
 
+    void "a parameter that is bound from the request needs no name"() {
+        given:
+        classpath << unnamedLibrary()
+        schema("type Query { me: String }")
+
+        when:
+        newJavaParser().generate('test.Api', '''
+            package test;
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api extends lib.User {
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
     /**
      * Compiles classes that name no parameter in their class files.
      */
@@ -2022,6 +2155,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         Map<String, String> sources = [
                 Finder: "public class Finder { @io.micronaut.graphql.annotation.Query public String find(String title) { return title; } }",
                 Named : "public class Named { @io.micronaut.graphql.annotation.Query public String named(@io.micronaut.graphql.annotation.GraphQLName(\"title\") String title) { return title; } }",
+                User  : "public class User { @io.micronaut.graphql.annotation.Query public String me(java.security.Principal principal) { return null; } }",
                 Filter: "@io.micronaut.core.annotation.Introspected public class Filter { private final String title; public Filter(String title) { this.title = title; } public String getTitle() { return title; } }"
         ]
         List<String> files = sources.collect { name, source ->

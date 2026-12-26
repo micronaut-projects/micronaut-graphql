@@ -138,9 +138,10 @@ final class GraphQLErrorMapper {
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
             // a subscription: map the errors of each event, on whatever thread gives it, in the
-            // context of the request
+            // context of the request, as whoever delivers the events subscribes to them and cancels
+            // them on a thread of its own
             PropagatedContext context = PropagatedContext.getOrEmpty();
-            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event -> context.propagate(() ->
+            Flux<ExecutionResult> mappedEvents = ContextFlux.inCurrent(events).map(event -> StreamErrors.signalled(context, () ->
                     event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)));
             return mapped.transform(builder -> builder.data(mappedEvents));
         }

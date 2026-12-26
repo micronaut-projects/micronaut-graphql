@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -121,6 +122,9 @@ final class ResolverMethodBinder {
             reporter.fail("A resolver method must be a non-private instance method", method);
             return false;
         }
+        if (!checkAccess()) {
+            return false;
+        }
         ClassElement returned = method.getGenericReturnType();
         if (JavaTypes.isBlockingFuture(returned)) {
             reporter.fail("A resolver method cannot return a Future that is not a CompletionStage, as it cannot be awaited"
@@ -136,6 +140,34 @@ final class ResolverMethodBinder {
         }
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             reporter.fail("@Batched applies only to @Field methods", method);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * @return whether the access annotations of the method, and those of its bean, are ones that
+     * resolver methods support, and no other one that their supertypes have is needed
+     */
+    private boolean checkAccess() {
+        AnnotationMetadata declared = method.getDeclaredMetadata();
+        AnnotationMetadata bean = method.getOwningType().getDeclaredMetadata();
+        if (AccessAnnotations.hasExpression(declared) || AccessAnnotations.hasExpression(bean)) {
+            // the rules of a resolver are checked for each field, against the roles of the user
+            reporter.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
+            return false;
+        }
+        if (AccessAnnotations.isMixed(declared) || AccessAnnotations.isMixed(bean)) {
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
+            // A @Secured with other values, even only some of the roles, is declared of its own
+            reporter.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
+                    + " which cannot be combined. Use one of them", method);
+            return false;
+        }
+        String notInherited = AccessAnnotations.notInherited(method);
+        if (notInherited != null) {
+            reporter.fail(notInherited, method);
             return false;
         }
         return true;
@@ -186,7 +218,7 @@ final class ResolverMethodBinder {
     private boolean checkParameter(ParameterElement parameter) {
         if (batched && !JavaTypes.isBatchEnvironment(parameter.getGenericType())) {
             reporter.fail("A @Batched method takes no field arguments. Its parameters are the @Source list and,"
-                    + " optionally, a GraphQLRequest, Locale, HttpRequest or BatchLoaderEnvironment", parameter);
+                    + " optionally, a GraphQLRequest, Locale, HttpRequest, Authentication or other Principal, or BatchLoaderEnvironment", parameter);
             return false;
         }
         if (!batched && parameter.getGenericType().getName().equals(JavaTypes.BATCH_LOADER_ENVIRONMENT)) {

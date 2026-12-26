@@ -40,9 +40,10 @@ import java.util.SequencedSet;
 final class Problems {
 
     /**
-     * Without repetitions, as when two uses of a generic class have the same problem.
+     * Without repetitions, like the warnings, as when two uses of a generic class have the same problem.
      */
     private final SequencedSet<Problem> found = new LinkedHashSet<>();
+    private final SequencedSet<Problem> warnings = new LinkedHashSet<>();
 
     /**
      * Records a mismatch.
@@ -90,6 +91,17 @@ final class Problems {
     }
 
     /**
+     * Records what the application may want to correct, but which does not fail the build.
+     *
+     * @param message    the message
+     * @param element    the Java element that causes it
+     * @param definition the SDL definition that it concerns, or {@code null} if none does
+     */
+    void warn(String message, Element element, @Nullable Node<?> definition) {
+        warnings.add(new Problem(location(definition != null ? definition.getSourceLocation() : null) + message, element));
+    }
+
+    /**
      * @return how many mismatches were recorded
      */
     int size() {
@@ -108,13 +120,16 @@ final class Problems {
     }
 
     /**
-     * Reports the mismatches as compilation errors.
+     * Reports the mismatches as compilation errors, and the warnings.
      *
      * @param context the visitor context
      */
     void report(VisitorContext context) {
         for (Problem problem : found) {
             context.fail(problem.message(), problem.element());
+        }
+        for (Problem warning : warnings) {
+            context.warn(warning.message(), warning.element());
         }
     }
 
