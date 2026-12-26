@@ -64,8 +64,9 @@ public record ClientModel(
      * @param oneOf      whether this is a {@code @oneOf} input, which takes exactly one of its fields: for an emitter
      *                   that writes a factory per field rather than a constructor that takes them all
      * @param possibleTypes the object types that a selection on an interface or union can return, given the object types
-     *                   around it, and an empty list if there is none and for any other record: for an emitter that writes a sealed interface with a record per object type
-     *                   in place of this record, whose components are those of all of them
+     *                   around it, or those of fields of different object types that are selected with one key. The list
+     *                   is empty if there is none and for any other record: for an emitter that writes a sealed interface
+     *                   with a record per object type in place of this record, whose components are those of all of them
      */
     public record RecordModel(
         String name,
@@ -88,7 +89,8 @@ public record ClientModel(
     }
 
     /**
-     * An object type that a selection on an interface or union can return. A response tells the types apart only if
+     * An object type that a selection on an interface or union, or on fields of different object types with one key, can
+     * return. A response tells the types apart only if
      * the operation selects {@code __typename}, which the model does not add.
      *
      * @param javaName    a Java name for the type that no record around it or next to it has
