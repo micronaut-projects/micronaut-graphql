@@ -36,69 +36,13 @@ The annotations are in `io.micronaut.graphql.annotation`. `@GraphQLApi` makes th
 
 A method is a resolver only if it has an annotation. Put the annotation on the method of the class: resolver annotations are not inherited from an interface. The field name is the method name, or the value of the annotation. No prefix is removed, so `getBooks()` for the field `books` needs `@Query("books")`.
 
-[source,java]
-----
-@GraphQLApi
-public class BookApi {
+snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="clazz"]
+<1> In place of the resolver interfaces.
+<2> In place of a method of a `GraphQLQueryResolver`.
+<3> `BookInput` is created from the argument `input`.
+<4> In place of a method of a `GraphQLResolver<Book>`. With `@Batched` it takes all the books of a request at once. Without it, it takes one `@Source Book book` and returns one `Author`.
 
-    private final Map<String, Book> books = new ConcurrentHashMap<>();
-
-    @Query("books")
-    public List<Book> getBooks() {
-        return List.copyOf(books.values());
-    }
-
-    @Query
-    public Optional<Book> book(String id) {
-        return Optional.ofNullable(books.get(id));
-    }
-
-    @Mutation
-    public Book addBook(BookInput input) {
-        Book book = new Book(UUID.randomUUID().toString(), input.title());
-        books.put(book.id(), book);
-        return book;
-    }
-
-    @Field
-    public String summary(@Source Book book) {
-        return book.id() + ": " + book.title();
-    }
-}
-----
-
-[source,java]
-----
-@Introspected
-public record Book(String id, String title) {
-}
-
-@Introspected
-public record BookInput(@GraphQLName("name") String title) {
-}
-----
-
-[source,graphql]
-----
-type Query {
-  books: [Book!]!
-  book(id: ID!): Book
-}
-
-type Mutation {
-  addBook(input: BookInput!): Book!
-}
-
-type Book {
-  id: ID!
-  title: String!
-  summary: String!
-}
-
-input BookInput {
-  name: String!
-}
-----
+The schema of this example is in <<annotated-resolvers, Annotated Resolvers>>.
 
 == Check the arguments
 
@@ -108,7 +52,9 @@ A `DataFetchingEnvironment`, a `GraphQLContext` or a `DataLoader` can be at any 
 
 == Annotate the models
 
-The module creates an input object with bean introspection, so annotate its class with `@Introspected` or `@Serdeable`. Annotate the classes that resolvers return too, so that their properties are read without reflection.
+The module creates an input object with bean introspection, so annotate its class with `@Introspected` or `@Serdeable`. Annotate the classes that resolvers return too, so that their properties are read without reflection:
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide", tags="clazz"]
 
 A property binds to the input field of the same name. Jackson annotations such as `@JsonProperty` do not rename it: use `@GraphQLName`.
 

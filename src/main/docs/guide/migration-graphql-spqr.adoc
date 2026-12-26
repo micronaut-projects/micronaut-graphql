@@ -16,40 +16,17 @@ Delete the factory that calls `GraphQLSchemaGenerator`. A `GraphQL` bean that yo
 
 == Move the resolvers
 
-This is a part of the former `todo-spqr` example:
+Annotate each class that you gave to `withOperationsFromSingleton` with `@GraphQLApi`, which also makes it a singleton, and replace the annotations of its methods and parameters as the <<spqr-annotations, table below>> says. A parameter takes the argument of its own name, so most need no annotation:
 
-[source,java]
-----
-@Singleton // and a @Factory that calls withOperationsFromSingleton(toDoService)
-public class ToDoService {
-    @GraphQLQuery
-    public @GraphQLNonNull Iterable<@GraphQLNonNull ToDo> toDos() { return toDoRepository.findAll(); }
+snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="clazz"]
 
-    @GraphQLMutation
-    public ToDo createToDo(@GraphQLNonNull @GraphQLArgument(name = "title") String title) {
-        return toDoRepository.save(new ToDo(title));
-    }
-}
-----
+In the model classes, replace `@GraphQLQuery` and `@GraphQLNonNull` on the getters with JSpecify's `@NonNull`, and annotate the class with `@Introspected` or `@Serdeable`:
 
-After the move, with annotations of `io.micronaut.graphql.annotation` and JSpecify's `@NonNull`:
+snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/code-first", tags="clazz"]
 
-[source,java]
-----
-@GraphQLApi
-public class ToDoService {
-    @Query
-    public @NonNull Iterable<@NonNull ToDo> toDos() { return toDoRepository.findAll(); }
+The new annotations are in `io.micronaut.graphql.annotation`. In Kotlin, the nullability of a type takes the place of `@NonNull`.
 
-    @Mutation
-    public ToDo createToDo(@NonNull String title) {
-        return toDoRepository.save(new ToDo(title));
-    }
-}
-----
-
-In `ToDo`, replace `@GraphQLQuery` and `@GraphQLNonNull` on the getters with `@NonNull`, and annotate the class with `@Introspected`. The generated schema then has the same types, fields and arguments.
-
+[[spqr-annotations]]
 == Replace the annotations
 
 |===
