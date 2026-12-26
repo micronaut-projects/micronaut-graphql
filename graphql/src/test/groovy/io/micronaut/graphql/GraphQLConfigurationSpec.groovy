@@ -60,6 +60,12 @@ class GraphQLConfigurationSpec extends Specification {
         "graphql.execution.limits.max-tokens"        | "15k"     | "Integer"
         "graphql.execution.limits.max-document-length" | "100kb" | "Integer"
         "graphql.execution.limits.max-errors"        | "ten"     | "Integer"
+        // numbers, as YAML gives them, which Micronaut makes an Integer of whatever they are
+        "graphql.execution.limits.max-errors"        | 2147483648L | "Integer"
+        "graphql.execution.limits.max-depth"         | 4294967311L | "Integer"
+        "graphql.execution.limits.max-complexity"    | 0.5       | "Integer"
+        "graphql.execution.limits.max-tokens"        | 1.0e300d  | "Integer"
+        "graphql.execution.limits.max-document-length" | Double.POSITIVE_INFINITY | "Integer"
     }
 
     void "the application starts with settings that are valid, or empty, which turns a limit off"() {
@@ -68,6 +74,8 @@ class GraphQLConfigurationSpec extends Specification {
                                                              "graphql.execution.timeout"                : "5s",
                                                              "graphql.execution.limits.max-depth"       : "7",
                                                              "graphql.execution.limits.maxComplexity"   : 9,
+                                                             "graphql.execution.limits.max-tokens"      : 11L,
+                                                             "graphql.execution.limits.max-document-length": 1.3e2d,
                                                              "graphql.execution.limits.max-errors"      : ""], Environment.TEST)
         def configuration = context.getBean(GraphQLExecutionConfiguration)
 
@@ -75,6 +83,8 @@ class GraphQLConfigurationSpec extends Specification {
         configuration.timeout == Duration.ofSeconds(5)
         configuration.limits.maxDepth == 7
         configuration.limits.maxComplexity == 9
+        configuration.limits.maxTokens == 11
+        configuration.limits.maxDocumentLength == 130
         configuration.limits.maxErrors == null
 
         cleanup:

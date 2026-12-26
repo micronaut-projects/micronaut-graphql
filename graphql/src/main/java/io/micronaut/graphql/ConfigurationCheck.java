@@ -20,6 +20,7 @@ import io.micronaut.context.env.Environment;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
 
@@ -52,9 +53,26 @@ final class ConfigurationCheck {
         for (Setting setting : SETTINGS) {
             // an empty value stands for none
             String value = environment.getProperty(setting.key, String.class).orElse("");
-            if (!value.isEmpty() && environment.getProperty(setting.key, setting.type).isEmpty()) {
+            if (!value.isEmpty() && environment.getProperty(setting.key, setting.type)
+                    .filter(converted -> isExact(value, converted)).isEmpty()) {
                 throw new ConfigurationException(setting.key + ": \"" + value + "\" is no " + setting.type.getSimpleName());
             }
+        }
+    }
+
+    /**
+     * @return whether an integer is the number that is configured. Micronaut makes one of any number,
+     * as YAML gives it: a larger one may become negative, or a fraction zero, which turns a limit off
+     */
+    private static boolean isExact(String value, Object converted) {
+        if (!(converted instanceof Integer integer)) {
+            return true;
+        }
+        try {
+            return new BigDecimal(value).compareTo(BigDecimal.valueOf(integer)) == 0;
+        } catch (NumberFormatException e) {
+            // such as an infinite one
+            return false;
         }
     }
 
