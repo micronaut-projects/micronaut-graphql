@@ -75,11 +75,11 @@ final class ConfigurationCheck {
         if (!(converted instanceof Integer integer)) {
             return true;
         }
-        // the text of a Float or a Double may have fewer digits than its value
+        // the text of a Float may have fewer digits than its value
         Object number = environment.getProperty(setting.key, Object.class).orElse(value);
         try {
-            BigDecimal configured = number instanceof Float || number instanceof Double
-                    ? new BigDecimal(((Number) number).doubleValue())
+            BigDecimal configured = number instanceof Float single
+                    ? BigDecimal.valueOf(single.doubleValue())
                     : new BigDecimal(value);
             return configured.compareTo(BigDecimal.valueOf(integer)) == 0;
         } catch (NumberFormatException e) {
