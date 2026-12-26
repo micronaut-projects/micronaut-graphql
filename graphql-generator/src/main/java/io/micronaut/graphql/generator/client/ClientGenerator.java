@@ -840,7 +840,7 @@ public final class ClientGenerator {
             return List.of(object);
         }
         if (type instanceof GraphQLInterfaceType anInterface) {
-            return schema.getImplementations(anInterface);
+            return List.copyOf(schema.getImplementations(anInterface));
         }
         if (type instanceof GraphQLUnionType union) {
             return union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
