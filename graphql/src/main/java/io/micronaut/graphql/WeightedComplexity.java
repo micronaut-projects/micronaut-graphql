@@ -142,14 +142,14 @@ final class WeightedComplexity {
             return 0L;
         }
         Map<String, Object> arguments = arguments(field, definition);
-        Environment environment = new Environment(field, definition, parentType, arguments == null ? Map.of() : arguments, parent);
+        Environment environment = new Environment(field, definition, parentType, arguments, parent);
         long children = 0L;
         if (GraphQLTypeUtil.unwrapAll(definition.getType()) instanceof GraphQLCompositeType childType) {
             children = measure(childType, environment, field.getSelectionSet());
         }
         if (arguments == null) {
-            // the calculator takes the arguments for those that the schema declares. The fields below
-            // count too: a data fetcher that does not read its arguments succeeds
+            // the calculator takes the arguments for those that the schema declares. It still measures
+            // the fields below: a data fetcher that does not read its arguments succeeds
             return Saturated.add(1L, children);
         }
         return Math.max(0L, calculator.calculate(environment, Saturated.clamp(children)));
@@ -236,19 +236,23 @@ final class WeightedComplexity {
     }
 
     /**
-     * What a calculator is given, which notes how far up the calculator looks.
+     * What a calculator is given, which notes how far up the calculator looks. A field whose arguments
+     * are not valid is given neither by itself nor as the parent of another, which then has none, as a
+     * root field.
      */
     private final class Environment extends FieldComplexityEnvironment {
         private final int depth;
+        private final boolean valid;
 
         Environment(Field field, GraphQLFieldDefinition definition, GraphQLCompositeType parentType,
-                    Map<String, Object> arguments, @Nullable Environment parent) {
-            super(field, definition, parentType, arguments, parent);
+                    @Nullable Map<String, Object> arguments, @Nullable Environment parent) {
+            super(field, definition, parentType, arguments == null ? Map.of() : arguments, parent == null || !parent.valid ? null : parent);
             this.depth = WeightedComplexity.depth(parent) + 1;
+            this.valid = arguments != null;
         }
 
         @Override
-        public FieldComplexityEnvironment getParentEnvironment() {
+        public @Nullable FieldComplexityEnvironment getParentEnvironment() {
             highestRead = Math.min(highestRead, depth - 1);
             return super.getParentEnvironment();
         }
