@@ -23,10 +23,13 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.Environment
+import io.micronaut.context.exceptions.BeanInstantiationException
 import io.micronaut.core.util.StringUtils
 import io.micronaut.http.annotation.Controller
 import jakarta.inject.Singleton
 import spock.lang.Specification
+
+import java.time.Duration
 
 /**
  * @author Marcel Overdijk
@@ -39,6 +42,43 @@ class GraphQLConfigurationSpec extends Specification {
         expect: "no constructor builds a default configuration, which would ignore the configured one"
         GraphQLController.constructors*.parameterTypes == [[GraphQLExecutor, GraphQLJsonSerializer, GraphQLHttpConfiguration,
                                                             GraphQLExecutionConfiguration, java.util.concurrent.ExecutorService] as Class[]]
+    }
+
+    void "the application does not start with a value of #key that is no #type"() {
+        when: "Micronaut would give a setting that may be null none, which turns the limit off"
+        ApplicationContext.run(["spec.name": GraphQLConfigurationSpec.simpleName, (key): value], Environment.TEST)
+
+        then:
+        def e = thrown(BeanInstantiationException)
+        e.message.contains("$key: \"$value\" is no $type")
+
+        where:
+        key                                          | value     | type
+        "graphql.execution.timeout"                  | 5         | "Duration"
+        "graphql.execution.limits.max-depth"         | "abc"     | "Integer"
+        "graphql.execution.limits.max-complexity"    | "1,000"   | "Integer"
+        "graphql.execution.limits.max-tokens"        | "15k"     | "Integer"
+        "graphql.execution.limits.max-document-length" | "100kb" | "Integer"
+        "graphql.execution.limits.max-errors"        | "ten"     | "Integer"
+    }
+
+    void "the application starts with settings that are valid, or empty, which turns a limit off"() {
+        when:
+        ApplicationContext context = ApplicationContext.run(["spec.name"                                : GraphQLConfigurationSpec.simpleName,
+                                                             "graphql.execution.timeout"                : "5s",
+                                                             "graphql.execution.limits.max-depth"       : "7",
+                                                             "graphql.execution.limits.maxComplexity"   : 9,
+                                                             "graphql.execution.limits.max-errors"      : ""], Environment.TEST)
+        def configuration = context.getBean(GraphQLExecutionConfiguration)
+
+        then:
+        configuration.timeout == Duration.ofSeconds(5)
+        configuration.limits.maxDepth == 7
+        configuration.limits.maxComplexity == 9
+        configuration.limits.maxErrors == null
+
+        cleanup:
+        context?.close()
     }
 
     void "test no graphql bean provided"() {

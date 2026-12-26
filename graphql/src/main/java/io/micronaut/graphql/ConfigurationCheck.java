@@ -1,0 +1,67 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql;
+
+import io.micronaut.context.annotation.Context;
+import io.micronaut.context.env.Environment;
+import io.micronaut.context.exceptions.ConfigurationException;
+import io.micronaut.core.annotation.Internal;
+
+import java.time.Duration;
+import java.util.List;
+
+/**
+ * Stops an application from starting with a value that a setting of {@link GraphQLExecutionConfiguration}
+ * cannot have. Micronaut gives a setting that may be {@code null} no value when it cannot convert the
+ * one that is configured, and {@code null} turns the timeout, or a limit, off.
+ *
+ * @since 6.0.0
+ */
+@Context
+@Internal
+final class ConfigurationCheck {
+
+    private static final String LIMITS = GraphQLExecutionConfiguration.PREFIX + "."
+            + GraphQLExecutionConfiguration.LimitsConfiguration.PREFIX + ".";
+
+    /**
+     * The settings that may be {@code null}.
+     */
+    private static final List<Setting> SETTINGS = List.of(
+            new Setting(GraphQLExecutionConfiguration.PREFIX + ".timeout", Duration.class),
+            new Setting(LIMITS + "max-depth", Integer.class),
+            new Setting(LIMITS + "max-complexity", Integer.class),
+            new Setting(LIMITS + "max-tokens", Integer.class),
+            new Setting(LIMITS + "max-document-length", Integer.class),
+            new Setting(LIMITS + "max-errors", Integer.class));
+
+    ConfigurationCheck(Environment environment) {
+        for (Setting setting : SETTINGS) {
+            // an empty value stands for none
+            String value = environment.getProperty(setting.key, String.class).orElse("");
+            if (!value.isEmpty() && environment.getProperty(setting.key, setting.type).isEmpty()) {
+                throw new ConfigurationException(setting.key + ": \"" + value + "\" is no " + setting.type.getSimpleName());
+            }
+        }
+    }
+
+    /**
+     * @param key  the key of the setting
+     * @param type the type of its value
+     */
+    private record Setting(String key, Class<?> type) {
+    }
+}

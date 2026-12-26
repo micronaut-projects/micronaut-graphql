@@ -99,6 +99,16 @@ class BatchedDataFetcherSpec extends Specification {
         field << ["tooFew", "tooMany"]
     }
 
+    void "a batch that throws an Error on the thread of the operation fails its fields, and not the operation"() {
+        when:
+        ExecutionResult result = execute("{ items { nonBlockingError list } }")
+
+        then:
+        result.getData() == [items: (1..3).collect { [nonBlockingError: null, list: "list $it".toString()] }]
+        result.errors*.path as Set == (0..2).collect { ["items", it, "nonBlockingError"] } as Set
+        result.errors*.message.unique() == ["Internal server error"]
+    }
+
     void "a batch that fails for an event of a subscription fails its field of that event"() {
         when:
         ExecutionResult result = execute("subscription { changes { id value: failed } }")
@@ -188,7 +198,7 @@ class BatchedDataFetcherSpec extends Specification {
                     nullList: String, emptyList: String, nullMap: String, stageOfNullList: String, stageOfNullMap: String
                     emptyMono: String, emptyFlux: String
                     nonBlockingList: String, nonBlockingMap: String, nonBlockingNull: String, nonBlockingNullMap: String
-                    tooFew: String, tooMany: String, failed: String
+                    tooFew: String, tooMany: String, failed: String, nonBlockingError: String
                     set: String, setToMap: String
                     request: String, locale: String, path: String
                     limited: String
@@ -229,6 +239,13 @@ class BatchedDataFetcherSpec extends Specification {
         @NonBlocking
         List<String> nonBlockingList(@Source List<Item> items) {
             return values("nonBlockingList", items)
+        }
+
+        @Field
+        @Batched
+        @NonBlocking
+        List<String> nonBlockingError(@Source List<Item> items) {
+            throw new NoClassDefFoundError("example/Missing")
         }
 
         @Field
