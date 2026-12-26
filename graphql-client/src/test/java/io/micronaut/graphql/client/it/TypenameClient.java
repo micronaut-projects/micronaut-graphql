@@ -118,7 +118,8 @@ public interface TypenameClient {
     record StrictMap(@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename") Map<String, StrictBook> items) {
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = false)
+    // refuses others too, as Micronaut Serialization takes it
+    @JsonIgnoreProperties("title")
     @Serdeable
     class StrictOpenBook {
 

@@ -104,8 +104,8 @@ The Python compiler of Micronaut does not compile `@JsonTypeInfo`, so there is n
 The field is inserted into the text of the document, so comments and layout stay. It is inserted only where a class reads it:
 
 * A fragment that the document spreads more than once stays as it is. The field is selected beside the spread, as in `+{ shelf { ... on Shelf { item { __typename } } ...ShelfItem } }+`, and GraphQL merges the two selections of `item`.
-* If the object types share a selection that only the class for one of them reads by `+__typename+`, the field is selected for that type: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`.
-* A selection under `@defer` or `@stream` cannot be repeated that way. If such a selection needs the field, and is in a fragment that is spread more than once or is shared by object types that differ, the build fails and names the place. Select `+__typename+` there, or in a fragment for this use alone.
+* A selection that several object types share gets the field for all of them. If the class for one of them refuses unknown properties, the field is selected only for the types that need it: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`. That is a class with `@JsonIgnoreProperties`, unless it sets `ignoreUnknown = true`. The build does not see that the JSON mapper is configured to refuse them, so add the annotation to such a class.
+* A selection under `@defer` or `@stream` cannot be repeated that way. If one needs the field and is in a fragment that is spread more than once, or is shared with a class that refuses it, the build fails and names the place, even if a default class would take the value. Select `+__typename+` there, or in a fragment for this use alone.
 
 Nothing is added in these cases:
 

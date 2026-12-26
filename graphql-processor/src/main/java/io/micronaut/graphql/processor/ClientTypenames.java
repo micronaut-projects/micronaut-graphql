@@ -16,13 +16,16 @@
 package io.micronaut.graphql.processor;
 
 import graphql.introspection.Introspection;
+import graphql.language.Argument;
 import graphql.language.AstPrinter;
+import graphql.language.BooleanValue;
 import graphql.language.Directive;
 import graphql.language.DirectivesContainer;
 import graphql.language.Field;
 import graphql.language.Node;
 import graphql.language.SelectionSet;
 import graphql.language.SourceLocation;
+import graphql.parser.ParserOptions;
 import graphql.schema.GraphQLCompositeType;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLObjectType;
@@ -50,7 +53,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -59,8 +61,8 @@ import java.util.stream.Stream;
  * {@code @JsonTypeInfo} names that property, and the operation does not always select it. It
  * inserts the field into the text, so that comments and layout stay. A fragment that the document
  * spreads more than once stays as it is too: the field is selected beside the spread, as GraphQL
- * merges the selections of a field. If only one type of object needs it in a selection that others
- * share, it is selected beside that one, on that type.
+ * merges the selections of a field. Where a class that shares a selection refuses unknown properties,
+ * the field is selected beside it, on the types of object that need it.
  *
  * @since 6.0.0
  */
@@ -70,6 +72,7 @@ final class ClientTypenames {
     private static final String TYPE_INFO = "com.fasterxml.jackson.annotation.JsonTypeInfo";
     private static final String SUB_TYPES = "com.fasterxml.jackson.annotation.JsonSubTypes";
     private static final String TYPE_NAME = "com.fasterxml.jackson.annotation.JsonTypeName";
+    private static final String IGNORE_PROPERTIES = "com.fasterxml.jackson.annotation.JsonIgnoreProperties";
     /**
      * The members that name the class of a value whose {@code __typename} is not that of a subtype.
      */
@@ -83,7 +86,8 @@ final class ClientTypenames {
     private final ClientOperationChecker parent;
     private final GraphQLSchema schema;
     private final String text;
-    private final Map<Read, List<Need>> read = new HashMap<>();
+    private final Map<Read, Value> read = new HashMap<>();
+    private final Map<Set<Value>, Needs> needs = new HashMap<>();
     private final Map<SelectionSet, Set<String>> insertions = new LinkedHashMap<>();
 
     ClientTypenames(ClientSelectionChecker checker, ClientOperationChecker parent, GraphQLSchema schema, String text) {
@@ -100,7 +104,14 @@ final class ClientTypenames {
      * @return whether the operation needs the field, which may be an error
      */
     boolean find(GraphQLOutputType type, Selections selections, ClassElement javaType) {
-        add(type, selections, javaType, null).forEach(this::insert);
+        Value value = read(type, selections, javaType, null);
+        List<Need> found = value == null ? List.of() : needs(Set.of(value)).needs();
+        // the parser would refuse it, which needs several tokens for each selection set
+        if (found.stream().mapToLong(Need::size).sum() > ParserOptions.getDefaultParserOptions().getMaxTokens()) {
+            parent.fail(tooLarge(parent.describe()));
+            return true;
+        }
+        found.forEach(this::insert);
         return !insertions.isEmpty();
     }
 
@@ -132,46 +143,41 @@ final class ClientTypenames {
             need.below().forEach(this::insert);
             return;
         }
-        if (repeatsIncremental(need, Spot::own)) {
-            Need target = need;
-            while (!target.typename()) {
-                target = target.below().get(0);
-            }
-            SourceLocation location = target.spot().selectionSet().getSourceLocation();
+        Spot own = own(need.spot().outer());
+        need.typenames().filter(spot -> isIncremental(spot, own)).findFirst().ifPresent(spot -> {
+            SourceLocation location = spot.selectionSet().getSourceLocation();
             parent.fail("The client tells the class of a value by __typename, which the operation of " + parent.describe()
                 + " does not select. It cannot be added to the selection at " + location.getLine() + ":" + location.getColumn()
                 + ", which is under @defer or @stream, and which another spread of its fragment or another type of object"
                 + " shares. Select __typename there, or in a fragment for this use alone");
-        }
-        Spot own = need.spot().outer();
-        while (!own.own()) {
-            own = own.outer();
-        }
-        insert(own, beside(need, Spot::own));
+        });
+        insert(own, beside(need, own));
     }
 
     private void insert(Spot spot, String selection) {
         insertions.computeIfAbsent(spot.selectionSet(), key -> new LinkedHashSet<>()).add(selection);
     }
 
+    static String tooLarge(String method) {
+        return "The GraphQL document of " + method + " gets too large with __typename, by which the client tells the class of a value: it is"
+            + " selected again for each use of a shared fragment, and for each type of object where a class refuses unknown properties."
+            + " Select __typename in the document yourself, or let that class ignore unknown properties";
+    }
+
     /**
-     * @param holder whether a selection set around the need is the one to add to
+     * @param holder the selection set around the need to add to
      * @return the selection of the field again, with only what it needs
      */
-    private String beside(Need need, Predicate<Spot> holder) {
-        String selection = again(need.spot(), selections(need));
+    private String beside(Need need, Spot holder) {
+        String selection = again(need.spot(), Stream.concat(need.typename() ? Stream.of(TYPENAME) : Stream.empty(),
+            need.below().stream().map(below -> beside(below, need.spot()))).distinct().collect(Collectors.joining(" ")));
         if (need.object() != null) {
             selection = "... on " + need.object() + " { " + selection + " }";
         }
-        for (Spot spot = need.spot().outer(); !holder.test(spot); spot = spot.outer()) {
+        for (Spot spot = need.spot().outer(); !spot.equals(holder); spot = spot.outer()) {
             selection = again(spot, selection);
         }
         return selection;
-    }
-
-    private String selections(Need need) {
-        return Stream.concat(need.typename() ? Stream.of(TYPENAME) : Stream.empty(),
-            need.below().stream().map(below -> beside(below, spot -> !spot.isFragment()))).distinct().collect(Collectors.joining(" "));
     }
 
     private String again(Spot spot, String selections) {
@@ -185,16 +191,21 @@ final class ClientTypenames {
     }
 
     /**
+     * @return the nearest selection set, itself included, that nothing else reads
+     */
+    private static Spot own(Spot spot) {
+        return Stream.iterate(spot, Spot::outer).filter(Spot::own).findFirst().orElseThrow();
+    }
+
+    /**
      * GraphQL allows a label of {@code @defer} and {@code @stream} only once, and without one the two parts of a value
      * arrive apart, so what has these directives is not selected again.
      */
-    private static boolean repeatsIncremental(Need need, Predicate<Spot> holder) {
-        return isIncremental(need.spot(), holder) || need.below().stream().anyMatch(below -> repeatsIncremental(below, spot -> !spot.isFragment()));
-    }
-
-    private static boolean isIncremental(Spot inner, Predicate<Spot> holder) {
-        return Stream.iterate(inner, spot -> spot == inner || !holder.test(spot), Spot::outer).flatMap(ClientTypenames::directives)
-            .anyMatch(directive -> directive.getName().equals("defer") || directive.getName().equals("stream"));
+    private static boolean isIncremental(Spot inner, Spot holder) {
+        return Stream.iterate(inner, spot -> !spot.equals(holder), Spot::outer).flatMap(ClientTypenames::directives)
+            .anyMatch(directive -> directive.getName().equals("stream") || directive.getName().equals("defer")
+                && !(directive.getArgument("if") instanceof Argument condition && condition.getValue() instanceof BooleanValue constant
+                && !constant.isValue()));
     }
 
     private static Stream<Directive> directives(Spot spot) {
@@ -218,74 +229,89 @@ final class ClientTypenames {
      * @param selections what the operation selects of it
      * @param javaType   the type its value is read into
      * @param property   the property that holds the value, or null if none does
-     * @return what the selection sets of the value need
+     * @return how it is read, or null if it is a value without fields
      */
-    private List<Need> add(GraphQLOutputType type, Selections selections, ClassElement javaType, @Nullable Element property) {
+    private @Nullable Value read(GraphQLOutputType type, Selections selections, ClassElement javaType, @Nullable Element property) {
         // kapt gives a List<Item> of Kotlin as a List<? extends Item>
         ClassElement valueType = JavaTypes.upperBound(JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL) ? JavaTypes.elementType(javaType) : javaType);
         if (valueType == null) {
-            return List.of();
+            return null;
         }
         return switch (GraphQLTypeUtil.unwrapNonNull(type)) {
             case GraphQLList list when JavaTypes.isCollection(valueType) ->
-                add((GraphQLOutputType) list.getWrappedType(), selections, JavaTypes.elementType(valueType), property);
+                read((GraphQLOutputType) list.getWrappedType(), selections, JavaTypes.elementType(valueType), property);
             case GraphQLCompositeType composite when JavaTypes.isMap(valueType) -> {
                 ClassElement fieldType = valueType.getTypeArguments("java.util.Map").get("V");
-                Map<Spot, Map<String, Need>> needs = new LinkedHashMap<>();
+                Value value = new Value(selections, List.of(), false);
                 if (fieldType != null) {
                     // both mappers take the @JsonTypeInfo of a map for its values
-                    ClientSelectionChecker.possibleTypes(schema, composite).forEach(object -> checker.collectOf(object, selections).values()
-                        .forEach(field -> addField(object, field, fieldType, property, needs)));
+                    ClientSelectionChecker.possibleTypes(schema, composite).forEach(object -> checker.collectOf(object, selections)
+                        .forEach((key, field) -> readField(value, object, key, field, fieldType, property)));
                 }
-                yield needs(selections, List.of(), needs);
+                yield value;
             }
             case GraphQLCompositeType composite when ClientOperationChecker.isBean(valueType) ->
-                addObject(composite, selections, valueType, property);
-            // a value without fields
-            default -> List.of();
+                readObject(composite, selections, valueType, property);
+            default -> null;
         };
     }
 
-    /**
-     * @param needs is given what an object of the type needs in each selection set of the field, though it may be nothing
-     */
-    private void addField(GraphQLObjectType object, Selection field, ClassElement javaType, @Nullable Element property,
-                          Map<Spot, Map<String, Need>> needs) {
-        List<Need> found = add(field.type(), field.selections(), javaType, property);
-        for (Occurrence occurrence : field.selections().occurrences()) {
-            Spot spot = occurrence.spot();
-            Need need = found.stream().filter(each -> each.spot().equals(spot)).findFirst().orElse(new Need(spot, null, false, List.of()));
-            // several classes may read the field
-            needs.computeIfAbsent(spot, key -> new LinkedHashMap<>()).merge(object.getName(), need, (one, other) -> new Need(spot, null,
-                one.typename() || other.typename(), Stream.concat(one.below().stream(), other.below().stream()).distinct().toList()));
+    private void readField(Value holder, GraphQLObjectType object, String key, Selection field, ClassElement javaType,
+                           @Nullable Element property) {
+        Value value = read(field.type(), field.selections(), javaType, property);
+        if (value != null) {
+            holder.fields.computeIfAbsent(key, name -> new LinkedHashMap<>())
+                .computeIfAbsent(object.getName(), name -> new LinkedHashSet<>()).add(value);
         }
     }
 
     /**
-     * @param typenames the selection sets of the value to add {@code __typename} to
-     * @param needs     what each type of object needs in the selection sets of the fields that are read
-     * @return what each selection set of the value needs, on one type of object only where the types differ
+     * @param values what the same part of the operation is read into
+     * @return what its selection sets need: a selection that several types of object share needs it for all of them,
+     * unless one is read into a class that refuses it
      */
-    private List<Need> needs(Selections selections, List<Spot> typenames, Map<Spot, Map<String, Need>> needs) {
+    private Needs needs(Set<Value> values) {
+        Needs known = needs.get(values);
+        if (known != null) {
+            return known;
+        }
+        Set<Spot> typenames = values.stream().flatMap(value -> value.typenames.stream()).collect(Collectors.toSet());
+        boolean refused = values.stream().anyMatch(value -> value.strict && value.spots.stream().anyMatch(typenames::contains));
+        Map<String, Map<String, Set<Value>>> fields = new LinkedHashMap<>();
+        values.forEach(value -> value.fields.forEach((key, byObject) -> byObject.forEach((object, read) ->
+            fields.computeIfAbsent(key, name -> new LinkedHashMap<>()).computeIfAbsent(object, name -> new LinkedHashSet<>()).addAll(read))));
         Map<Spot, List<Need>> below = new HashMap<>();
-        needs.forEach((spot, byObject) -> {
-            Spot holder = spot.outer();
-            while (holder.isFragment()) {
-                holder = holder.outer();
+        for (Map<String, Set<Value>> byObject : fields.values()) {
+            Needs shared = needs(byObject.values().stream().flatMap(Set::stream).collect(Collectors.toCollection(LinkedHashSet::new)));
+            // by the type of object that they are for, or null for all
+            Map<String, Needs> parts = new LinkedHashMap<>();
+            if (shared.refused()) {
+                byObject.forEach((object, read) -> parts.put(object, needs(read)));
             }
-            List<Need> held = below.computeIfAbsent(holder, key -> new ArrayList<>());
-            if (byObject.values().stream().map(this::selections).distinct().count() == 1) {
-                byObject.values().stream().limit(1).filter(Need::isNeeded).forEach(held::add);
-            } else {
-                byObject.forEach((object, need) -> Stream.of(need).filter(Need::isNeeded)
-                    .forEach(each -> held.add(new Need(spot, object, each.typename(), each.below()))));
+            if (parts.values().stream().noneMatch(part -> !part.refused() && !part.needs().isEmpty())) {
+                parts.clear();
+                parts.put(null, shared);
             }
-        });
-        return selections.occurrences().stream().map(Occurrence::spot)
-            .map(spot -> new Need(spot, null, typenames.contains(spot), below.getOrDefault(spot, List.of()))).filter(Need::isNeeded).toList();
+            for (Map.Entry<String, Needs> part : parts.entrySet()) {
+                refused |= part.getValue().refused();
+                for (Need need : part.getValue().needs()) {
+                    boolean condition = part.getKey() != null && byObject.values().stream()
+                        .filter(read -> read.stream().anyMatch(value -> value.spots.contains(need.spot()))).count() > 1;
+                    Spot holder = Stream.iterate(need.spot().outer(), Spot::outer).filter(spot -> !spot.isFragment()).findFirst().orElseThrow();
+                    below.computeIfAbsent(holder, key -> new ArrayList<>())
+                        .add(condition ? new Need(need.spot(), part.getKey(), need.typename(), need.below()) : need);
+                }
+            }
+        }
+        // what a single class reads and refuses cannot be told apart by a type condition further out
+        Needs found = new Needs(values.stream().flatMap(value -> value.spots.stream()).distinct()
+            .map(spot -> new Need(spot, null, typenames.contains(spot), below.getOrDefault(spot, List.of())))
+            .filter(need -> need.typename() || !need.below().isEmpty()).toList(), refused && values.size() > 1);
+        needs.put(values, found);
+        return found;
     }
 
-    private List<Need> addObject(GraphQLCompositeType type, Selections selections, ClassElement javaType, @Nullable Element property) {
+    private Value readObject(GraphQLCompositeType type, Selections selections, ClassElement javaType, @Nullable Element property) {
         // what says how the value is read, the nearest first
         List<Element> sources = Stream.concat(Stream.ofNullable(property),
             JavaTypes.hierarchy(javaType).stream().flatMap(source -> Stream.concat(parent.mixins(source), Stream.of(source)))).toList();
@@ -303,7 +329,7 @@ final class ClientTypenames {
             && !(include.equals("EXTERNAL_PROPERTY") && typeInfo == property);
         // the subtypes of a type may hold the type again
         Read key = new Read(JavaTypes.describe(javaType), byTypename, type.getName(), selections);
-        List<Need> known = read.get(key);
+        Value known = read.get(key);
         if (known != null) {
             return known;
         }
@@ -325,7 +351,9 @@ final class ClientTypenames {
         Map<Subtype, Map<String, Element>> properties = new LinkedHashMap<>();
         subtypes.values().forEach(subtype -> properties.put(subtype,
             readProperties(subtype.type() == javaType ? javaType : withTypeArguments(subtype.type(), javaType))));
-        Map<Spot, Map<String, Need>> needs = new LinkedHashMap<>();
+        boolean strict = !byTypename && properties.entrySet().stream()
+            .anyMatch(entry -> isStrict(entry.getKey().type()) && !entry.getValue().containsKey(TYPENAME));
+        Value value = new Value(selections, typenames, strict);
         for (GraphQLObjectType object : objects) {
             Map<String, Selection> fields = checker.collectOf(object, selections);
             Selection typename = fields.get(TYPENAME);
@@ -338,15 +366,23 @@ final class ClientTypenames {
                     read.forEach((name, holder) -> {
                         Selection field = fields.get(name);
                         if (field != null) {
-                            addField(object, field, ClientSelectionChecker.propertyType(holder), holder, needs);
+                            readField(value, object, name, field, ClientSelectionChecker.propertyType(holder), holder);
                         }
                     });
                 }
             });
         }
-        List<Need> found = needs(selections, typenames, needs);
-        read.put(key, found);
-        return found;
+        read.put(key, value);
+        return value;
+    }
+
+    /**
+     * @return whether a class refuses unknown properties, as Micronaut Serialization takes any
+     * {@code @JsonIgnoreProperties} that does not ignore them. What the mapper is configured to refuse is not known
+     */
+    private boolean isStrict(ClassElement type) {
+        return Stream.concat(parent.mixins(type), Stream.of(type)).filter(source -> source.hasAnnotation(IGNORE_PROPERTIES)).findFirst()
+            .filter(source -> !source.booleanValue(IGNORE_PROPERTIES, "ignoreUnknown").orElse(false)).isPresent();
     }
 
     /**
@@ -356,7 +392,7 @@ final class ClientTypenames {
     private static List<Spot> typenameSpots(Selections selections) {
         List<Occurrence> chosen = new ArrayList<>();
         selections.occurrences().stream().sorted(Comparator.<Occurrence, Boolean>comparing(occurrence -> !occurrence.spot().own())
-                .thenComparing(occurrence -> !occurrence.spot().own() && isIncremental(occurrence.spot(), Spot::own))
+                .thenComparing(occurrence -> isIncremental(occurrence.spot(), own(occurrence.spot())))
                 .thenComparing(occurrence -> occurrence.conditions().size()))
             .filter(occurrence -> occurrence.spot().own()
                 || chosen.stream().noneMatch(other -> occurrence.conditions().containsAll(other.conditions())))
@@ -452,17 +488,49 @@ final class ClientTypenames {
     }
 
     /**
+     * A part of the operation as a class or a map reads it. No record, as others hold it many times over.
+     */
+    private static final class Value {
+        private final List<Spot> spots;
+        // those of the selection sets that need __typename
+        private final List<Spot> typenames;
+        // whether __typename is refused
+        private final boolean strict;
+        // the values of the fields that are read, by key and by the type of the object
+        private final Map<String, Map<String, Set<Value>>> fields = new LinkedHashMap<>();
+
+        Value(Selections selections, List<Spot> typenames, boolean strict) {
+            this.spots = selections.occurrences().stream().map(Occurrence::spot).toList();
+            this.typenames = typenames;
+            this.strict = strict;
+        }
+    }
+
+    /**
+     * @param needs   what the selection sets of values need
+     * @param refused whether one of the values cannot be read with it
+     */
+    private record Needs(List<Need> needs, boolean refused) {
+    }
+
+    /**
      * What a selection set of a field needs.
      *
      * @param spot     the selection set
-     * @param object   the only type of object that needs it, or null
+     * @param object   the only type of object that it is added for, or null
      * @param typename whether it needs {@code __typename}
      * @param below    what the selection sets of its fields need
+     * @param size     the number of selection sets here and below
      */
-    private record Need(Spot spot, @Nullable String object, boolean typename, List<Need> below) {
+    private record Need(Spot spot, @Nullable String object, boolean typename, List<Need> below, long size) {
 
-        boolean isNeeded() {
-            return typename || !below.isEmpty();
+        Need(Spot spot, @Nullable String object, boolean typename, List<Need> below) {
+            // the needs below may be the same for many types of object
+            this(spot, object, typename, below, Math.min(Integer.MAX_VALUE, 1 + below.stream().mapToLong(Need::size).sum()));
+        }
+
+        Stream<Spot> typenames() {
+            return Stream.concat(typename ? Stream.of(spot) : Stream.empty(), below.stream().flatMap(Need::typenames));
         }
     }
 }

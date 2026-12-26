@@ -273,10 +273,16 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
 
     /**
      * @param text the document with {@code __typename} added
-     * @return the document, or null if another field has that key
+     * @return the document, or null if it is too large or another field has that key
      */
     private static @Nullable Document parseWithTypenames(MethodElement method, String text, GraphQLSchema schema, VisitorContext context) {
-        Document document = ClientDocuments.parse(text);
+        Document document;
+        try {
+            document = ClientDocuments.parse(text);
+        } catch (IllegalArgumentException e) {
+            context.fail(ClientTypenames.tooLarge(describe(method)) + ": " + e.getMessage(), method);
+            return null;
+        }
         List<ValidationError> errors = ParseAndValidate.validate(schema, document, Locale.ENGLISH);
         if (!errors.isEmpty()) {
             context.fail(documentOf(method) + " gives the key __typename, by which the client tells the class of a value, to another field."

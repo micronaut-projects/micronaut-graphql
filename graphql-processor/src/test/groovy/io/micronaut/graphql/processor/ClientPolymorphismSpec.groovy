@@ -98,6 +98,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(@Nullable String id) {}
         '''
 
+    static final String LENIENT = NEAR.replace("@Nullable Named other", "@Nullable Plain near") + "@Serdeable record Plain(String id) {}"
+
     // paper is no type of the schema
     static final String KINDS = INFO + '''
         @JsonSubTypes({@JsonSubTypes.Type(value = B.class, name = "Book"), @JsonSubTypes.Type(value = F.class, name = "Film"),
@@ -295,6 +297,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             NEAR.replace("@Nullable Named other", "@Nullable Strict near"), "Named",
             "{ node { near { id } } }",
             "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
+        ["a shared selection that only one subtype reads by it, and a class that ignores only a known property refuses",
+            NEAR.replace("@Nullable Named other", "@Nullable Strict near").replace("ignoreUnknown = false", '"title"'), "Named",
+            "{ node { near { id } } }",
+            "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
         ["a shared selection that only one subtype reads by it, below another",
             NEAR.replace("@Nullable Named other", "@Nullable Strict near"), "Named",
             "query (\$a: Boolean!) { node { near { n: near @include(if: \$a) { id } near { id } } } }",
@@ -307,6 +313,26 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             NEAR, "Named",
             "{ node { near { id } } }",
             "{ node { __typename near { __typename id } } }"],
+        ["a shared selection that one subtype reads by it, and another reads into a class that ignores it",
+            LENIENT, "Named",
+            "{ node { near { id } } }",
+            "{ node { __typename near { __typename id } } }"],
+        ["a shared selection in which a class of another subtype holds one that refuses it",
+            NEAR.replace("@Nullable Named other", "@Nullable Holder near") + "@Serdeable record Holder(@Nullable Strict near) {}", "Named",
+            "{ node { near { near { id } } } }",
+            "{ node { __typename ... on Book { near { __typename near { __typename } } } near { near { id } } } }"],
+        ["a stream that one type reads by it, and another reads into a class that ignores it",
+            STREAMED.replace("ignoreUnknown = false", "ignoreUnknown = true"), "Named",
+            '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }',
+            '{ node { __typename ... on Extra { related @stream(label: "x") { __typename ... on Book { id } } } } }'],
+        ["a stream that one type reads by it, and another reads into maps",
+            STREAMED.replace("List<Strict>", "List<java.util.Map<String, Object>>"), "Named",
+            '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }',
+            '{ node { __typename ... on Extra { related @stream(label: "x") { __typename ... on Book { id } } } } }'],
+        ["a shared fragment that is never deferred",
+            SHELF, "Shelf",
+            "query A { shelf { ...F } } query B { shelf { ...F } } fragment F on Shelf { ... @defer(if: false) { item { id } } }",
+            "query A { shelf { ... on Shelf { item { __typename } } ...F } } query B { shelf { ...F } } fragment F on Shelf { ... @defer(if: false) { item { id } } }"],
         ["nested below an alias __typename that names another subtype",
             KINDS, "Named",
             "{ node { __typename: kind near { id } } }",
@@ -400,20 +426,23 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         changed.stringValue(PREPARED, "document").get() == written
 
         where:
-        description << ["in the fragment", "the spread", "a stream", "a stream for one type"]
-        returnType << ["Shelves", "Shelves", "Shelves", "Named"]
-        types << [SHELVES, SHELVES, SHELVES.replace("@Nullable Named item", "java.util.@Nullable List<Named> items").replace("@Nullable Strict item", "java.util.@Nullable List<Strict> items"), STREAMED]
+        description << ["in the fragment", "the spread", "a stream", "a stream for one type", "a stream after another selection"]
+        returnType << ["Shelves", "Shelves", "Shelves", "Named", "Shelves"]
+        types << [SHELVES, SHELVES, SHELVES.replace("@Nullable Named item", "java.util.@Nullable List<Named> items").replace("@Nullable Strict item", "java.util.@Nullable List<Strict> items"), STREAMED,
+                  SHELVES.replace("item)", "item, java.util.@Nullable List<Named> items)").replace("StrictShelf(@Nullable Strict item, java.util.@Nullable List<Named>", "StrictShelf(@Nullable Strict item, java.util.@Nullable List<Strict>")]
         document << [
             '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }',
             '{ left: shelf { ...F @defer(label: "x") } right: shelf { ...F } } fragment F on Shelf { item { id } }',
             '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { items @stream(label: "x") { id } }',
-            '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }'
+            '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }',
+            'query A { ...R } query B { ...R } fragment R on Query { left: shelf { item { id } items @stream(label: "x") { id } } right: shelf { item { id } items { id } } }'
         ]
         written << [
             '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } } fragment G on Shelf { ... @defer(label: "y") { item { __typename id } } }',
             '{ left: shelf { ...G @defer(label: "x") } right: shelf { ...F } } fragment F on Shelf { item { id } } fragment G on Shelf { item { __typename id } }',
             '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf { items @stream(label: "x") { id } } fragment G on Shelf { items @stream(label: "y") { __typename id } }',
-            '{ node { __typename ... on Book { related @stream(label: "x") { __typename ... on Book { id } } } ... on Film { related @stream(label: "y") { ... on Book { id } } } } }'
+            '{ node { __typename ... on Book { related @stream(label: "x") { __typename ... on Book { id } } } ... on Film { related @stream(label: "y") { ... on Book { id } } } } }',
+            'query A { ...R } query B { ...R } fragment R on Query { left: shelf { item { __typename id } items @stream(label: "x") { __typename id } } right: shelf { item { id } items { id } } }'
         ]
         column = document.indexOf("{", document.indexOf(description == "in the fragment" || description == "the spread" ? "item " : "@stream")) + 1
     }
@@ -625,18 +654,41 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
     }
 
     @Timeout(60)
-    void "each type is checked once for each selection set, however deep they nest"() {
+    void "each type is checked once for each selection set, however deep they nest: the others read #other"() {
         given:
         int depth = 40
         Files.writeString(clientDir.resolve("schema.graphqls"), nestedSchema(12))
         String selection = "id " + "next { id " * depth + "}" * depth
 
         when:
-        def operation = build(nestedTypes(10), "@GraphQLOperation(\"{ node { $selection } }\") @Nullable Named named();")
+        def operation = build(nestedTypes(10, other), "@GraphQLOperation(\"{ node { $selection } }\") @Nullable Named named();")
             .getRequiredMethod("named")
 
         then:
-        operation.stringValue(PREPARED, "document").get().count("__typename") == depth + 1
+        String document = operation.stringValue(PREPARED, "document").get()
+        document.count("__typename") == depth + 1
+        document.replace("__typename ", "") == "{ node { $selection } }"
+
+        where:
+        other << ["Named", "Plain"]
+    }
+
+    @Timeout(60)
+    void "a document that gets too large with __typename for each type is an error of the method"() {
+        given:
+        Files.writeString(clientDir.resolve("schema.graphqls"), nestedSchema(6))
+        String selection = "id " + "next { id " * depth + "}" * depth
+
+        when:
+        build(nestedTypes(5, "Strict"), "@GraphQLOperation(\"{ node { $selection } }\") @Nullable Named named();")
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("error: The GraphQL document of PolyClient.named gets too large with __typename")
+
+        where:
+        // the parser refuses the first, the others are never written
+        depth << [5, 8, 40]
     }
 
     private static String nestedSchema(int types) {
@@ -644,9 +696,12 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             (0..<types).collect { "type T$it implements Node { id: ID! next: Node! }" }.join("\n")
     }
 
-    private static String nestedTypes(int types) {
-        INFO + "@Serdeable sealed interface Named permits ${(0..<types).collect { "S$it" }.join(', ')} {}\n" +
-            (0..<types).collect { "@Serdeable @JsonTypeName(\"T$it\") record S$it(String id, @Nullable Named next) implements Named {}" }.join("\n")
+    private static String nestedTypes(int types, String other) {
+        INFO + "@Serdeable sealed interface Named permits ${(0..types).collect { "S$it" }.join(', ')} {}\n" +
+            (0..types).collect { "@Serdeable @JsonTypeName(\"T$it\") record S$it(String id, @Nullable ${it < types ? "Named" : other} next) implements Named {}" }.join("\n") + """
+            @Serdeable record Plain(String id, @Nullable Plain next) {}
+            @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(String id, @Nullable Strict next) {}
+            """
     }
 
     private List<String> warnings() {
