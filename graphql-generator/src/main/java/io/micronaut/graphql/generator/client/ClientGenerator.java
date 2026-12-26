@@ -748,7 +748,8 @@ public final class ClientGenerator {
         Set<String> javaTypes = new TreeSet<>();
         for (MappedField field : fields) {
             String javaType = config.javaTypeOfFieldScalar(field.typeName(), field.name(), scalar.getName(), classpathScalars);
-            javaTypes.add(javaType == null ? "java.lang.Object"
+            // not the same as a mapping to Object, which neither warns nor fails the generation
+            javaTypes.add(javaType == null ? "no mapping"
                 : LANG_TYPES.contains(javaType) ? "java.lang." + javaType : BOXES.getOrDefault(javaType, javaType));
         }
         return javaTypes;

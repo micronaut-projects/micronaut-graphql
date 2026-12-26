@@ -683,6 +683,8 @@ class ClientGeneratorTest {
         assertPrice("BigDecimal", true, Map.of("Priced.price", decimal), "both", "... on Costed { price }", "... on Priced { price }");
         assertPrice("BigDecimal", true, Map.of("Item.price", decimal, "Gift.price", decimal), "priced", "price",
             "... on Item { price } ... on Gift { price }");
+        // a mapping to Object is a mapping
+        assertPrice("Object", true, Map.of("Priced.price", "java.lang.Object"), "priced", "price", "... on Item { price }");
         // Gift does not have the type of Item
         assertPrice("Object", false, Map.of("Money", "String", "Item.price", decimal), "priced", "price", "... on Item { price }");
         // no object type is an Item and a Gift
