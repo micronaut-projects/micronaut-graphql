@@ -97,8 +97,9 @@ public record ClientModel(
      *                    its interfaces included. They are nullable only if the field of this object type is or a
      *                    directive can leave it out. The object types share the nested records of the
      *                    merged record, where a field that only some of them select is nullable. A scalar has the
-     *                    Java type of the field of this object type, also where it is {@code Object} in the merged
-     *                    record because the fields of the object types are mapped to different ones
+     *                    Java type that the field of this object type is mapped to, or else that of an interface it is
+     *                    selected on, also where the merged record has another one. It is {@code Object} if different
+     *                    fields of this object type have the key and are mapped to different Java types
      */
     public record PossibleTypeModel(
         String javaName,

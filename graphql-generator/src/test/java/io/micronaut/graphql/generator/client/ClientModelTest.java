@@ -257,6 +257,26 @@ class ClientModelTest {
     }
 
     @Test
+    void anInterfaceThatImplementsAnotherNarrowsTheObjectTypes() throws Exception {
+        RecordModel query = lower("""
+            type Query { node: Node }
+            interface Node { id: ID, next: Node }
+            interface Named implements Node { id: ID, next: Named, name: String }
+            type Author implements Named & Node { id: ID!, next: Author, name: String }
+            type Shop implements Named & Node { id: ID, next: Named, name: String! }
+            type Page implements Node { id: ID, next: Page }
+            """, "query Nodes { node { id ... on Named { name next { ... on Node { id } } } other: next { id } } }").operations().getFirst();
+
+        RecordModel node = nested(query, "Node");
+        assertEquals(Map.of("Author", List.of("String id", "String? name", "Next? next", "Other? other"),
+            "Shop", List.of("String? id", "String name", "Next? next", "Other? other"),
+            "Page", List.of("String? id", "Other? other")), possibleTypes(node));
+        assertEquals(Map.of("Author", List.of("String id"), "Shop", List.of("String? id")), possibleTypes(nested(node, "Next")));
+        assertEquals(Map.of("Author", List.of("String id"), "Shop", List.of("String? id"), "Page", List.of("String? id")),
+            possibleTypes(nested(node, "Other")));
+    }
+
+    @Test
     void anEmitterWritesASealedInterfaceWithARecordPerObjectType() throws Exception {
         ClientModel model = lower(LIBRARY, """
             query Search {

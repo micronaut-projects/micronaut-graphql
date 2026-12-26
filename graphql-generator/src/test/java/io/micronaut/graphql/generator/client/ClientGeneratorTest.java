@@ -667,6 +667,43 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void aMergedFieldHasTheJavaTypeThatItsObjectTypesAgreeOnInAnyOrder() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { priced: Priced, both: Both }
+            interface Priced { price: Money }
+            interface Costed { price: Money }
+            interface Both implements Priced & Costed { price: Money }
+            type Item implements Priced & Costed & Both { price: Money }
+            type Gift implements Priced & Costed & Both { price: Money }
+            scalar Money
+            """);
+        // Money itself has no mapping, which must neither fail nor warn: each object type has that of Priced
+        String decimal = "java.math.BigDecimal";
+        assertPrice("BigDecimal", true, Map.of("Priced.price", decimal), "priced", "price", "... on Item { price }");
+        assertPrice("BigDecimal", true, Map.of("Priced.price", decimal), "both", "... on Costed { price }", "... on Priced { price }");
+        assertPrice("BigDecimal", true, Map.of("Item.price", decimal, "Gift.price", decimal), "priced", "price",
+            "... on Item { price } ... on Gift { price }");
+        // Gift does not have the type of Item
+        assertPrice("Object", false, Map.of("Money", "String", "Item.price", decimal), "priced", "price", "... on Item { price }");
+        // no object type is an Item and a Gift
+        assertPrice("String", true, Map.of("Money", "String", "Gift.price", decimal), "priced", "... on Item { price }",
+            "... on Item { ... on Priced { ... on Gift { price } } }");
+    }
+
+    private void assertPrice(String javaType, boolean silent, Map<String, String> scalars, String field, String one, String other) {
+        for (String selection : List.of(one + " " + other, other + " " + one)) {
+            Fixtures.write(dir, "ops/ops.graphql", "query Get { " + field + " { " + selection + " } }");
+
+            ClientGenerator.Result result = ClientGenerator.generate(new ClientGeneratorConfig(List.of(dir.resolve("schema.graphqls")),
+                List.of(dir.resolve("ops")), dir.resolve("out"), "example.client", false, scalars, dir, NullabilityMode.JSPECIFY, true, "records"));
+
+            String source = Fixtures.read(dir.resolve("out/example/client/GetQuery.java"));
+            assertTrue(source.contains("@Nullable " + javaType + " price"), selection + source);
+            assertEquals(silent, result.warnings().isEmpty(), result.warnings().toString());
+        }
+    }
+
+    @Test
     void theMappingOfAnInterfaceAppliesToItsFragmentInAnyOrder() {
         Fixtures.write(dir, "schema.graphqls", """
             type Query { item: Item }
