@@ -194,7 +194,8 @@ class ExtendedScalarsSpec extends Specification {
         [a: [1, "two"], b: true] | '{a: [1, "two"], b: true}' | "map"     | "map"
         "text"                   | '"text"'                 | "String"  | "String"
         7                        | "7"                      | "Integer" | "BigInteger"
-        [1, null]                | "[1, null]"              | "ArrayList" | "ArrayList"
+        [1, null]                | "[1, null]"              | "list"    | "list"
+        true                     | "true"                   | "Boolean" | "Boolean"
     }
 
     void "a JSON object, or null, reaches a Map parameter and a Map input field"() {

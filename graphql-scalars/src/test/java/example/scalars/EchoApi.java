@@ -134,7 +134,11 @@ class EchoApi {
 
     @Query
     String jsonClass(Object value) {
-        return value instanceof Map ? "map" : value.getClass().getSimpleName();
+        return switch (value) {
+            case Map<?, ?> map -> "map";
+            case List<?> list -> "list";
+            default -> value.getClass().getSimpleName();
+        };
     }
 
     @Query
