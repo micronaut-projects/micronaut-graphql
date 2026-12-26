@@ -304,6 +304,20 @@ final class ClientSelectionChecker {
         return "The field " + type.getName() + "." + selection.name() + (key.equals(selection.name()) ? "" : " (" + key + ")");
     }
 
+    /**
+     * @return the type that the document has a selection set on, which the type of an object may narrow
+     */
+    GraphQLCompositeType typeOf(Spot spot) {
+        if (spot.outer() == null) {
+            return rootType();
+        }
+        GraphQLCompositeType outer = typeOf(spot.outer());
+        if (spot.node() instanceof Field field) {
+            return (GraphQLCompositeType) GraphQLTypeUtil.unwrapAll(fieldType(outer, field.getName()));
+        }
+        return spot.typeCondition() == null ? outer : compositeType(spot.typeCondition().getName(), outer);
+    }
+
     private @Nullable GraphQLObjectType rootType() {
         return switch (operation.getOperation()) {
             case QUERY -> schema.getQueryType();
@@ -600,7 +614,7 @@ final class ClientSelectionChecker {
     /**
      * @return the type of a field, one of introspection included, or null if the type has no such field
      */
-    private @Nullable GraphQLOutputType fieldType(GraphQLCompositeType parentType, String name) {
+    @Nullable GraphQLOutputType fieldType(GraphQLCompositeType parentType, String name) {
         if (name.equals(Introspection.TypeNameMetaFieldDef.getName())) {
             return Introspection.TypeNameMetaFieldDef.getType();
         }

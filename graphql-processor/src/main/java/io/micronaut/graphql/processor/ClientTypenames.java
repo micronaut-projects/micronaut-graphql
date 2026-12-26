@@ -172,12 +172,22 @@ final class ClientTypenames {
         String selection = again(need.spot(), Stream.concat(need.typename() ? Stream.of(TYPENAME) : Stream.empty(),
             need.below().stream().map(below -> beside(below, need.spot()))).distinct().collect(Collectors.joining(" ")));
         if (need.object() != null) {
+            // GraphQL merges the selections of a field only if its type is the same in both
+            GraphQLCompositeType type = checker.typeOf(need.spot().outer());
+            String field = ((Field) need.spot().node()).getName();
+            if (!describeType(type, field).equals(describeType((GraphQLCompositeType) schema.getType(need.object()), field))) {
+                selection = "... on " + type.getName() + " { " + selection + " }";
+            }
             selection = "... on " + need.object() + " { " + selection + " }";
         }
         for (Spot spot = need.spot().outer(); !spot.equals(holder); spot = spot.outer()) {
             selection = again(spot, selection);
         }
         return selection;
+    }
+
+    private String describeType(GraphQLCompositeType type, String field) {
+        return GraphQLTypeUtil.simplePrint(checker.fieldType(type, field));
     }
 
     private String again(Spot spot, String selections) {

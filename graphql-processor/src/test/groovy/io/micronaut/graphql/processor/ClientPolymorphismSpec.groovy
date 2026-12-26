@@ -98,6 +98,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         @JsonIgnoreProperties(ignoreUnknown = false) @Serdeable record Strict(@Nullable String id) {}
         '''
 
+    static final String STRICT_NEAR = NEAR.replace("@Nullable Named other", "@Nullable Strict near")
+
     static final String LENIENT = NEAR.replace("@Nullable Named other", "@Nullable Plain near") + "@Serdeable record Plain(String id) {}"
 
     // paper is no type of the schema
@@ -294,15 +296,15 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
             '{ left: shelf { ... @defer(label: "x") { ...F } } right: shelf { ...F } } fragment F on Shelf { item { id } }',
             '{ left: shelf { ... @defer(label: "x") { ... on Shelf { item { __typename } } ...F } } right: shelf { ...F } } fragment F on Shelf { item { id } }'],
         ["a shared selection that only one subtype reads by it",
-            NEAR.replace("@Nullable Named other", "@Nullable Strict near"), "Named",
+            STRICT_NEAR, "Named",
             "{ node { near { id } } }",
             "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
         ["a shared selection that only one subtype reads by it, and a class that ignores only a known property refuses",
-            NEAR.replace("@Nullable Named other", "@Nullable Strict near").replace("ignoreUnknown = false", '"title"'), "Named",
+            STRICT_NEAR.replace("ignoreUnknown = false", '"title"'), "Named",
             "{ node { near { id } } }",
             "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
         ["a shared selection that only one subtype reads by it, below another",
-            NEAR.replace("@Nullable Named other", "@Nullable Strict near"), "Named",
+            STRICT_NEAR, "Named",
             "query (\$a: Boolean!) { node { near { n: near @include(if: \$a) { id } near { id } } } }",
             "query (\$a: Boolean!) { node { __typename ... on Book { near { __typename ... on Book { near { __typename } } } } near { n: near @include(if: \$a) { id } near { id } } } }"],
         ["a shared selection that both subtypes read by it",
@@ -407,6 +409,31 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         returnType << TYPENAME_ADDED*.get(2)
         document << TYPENAME_ADDED*.get(3)
         sent << TYPENAME_ADDED*.get(4)
+    }
+
+    @Unroll
+    void "a field whose type an object type narrows to #type is selected again as the document selects it: #document"() {
+        given:
+        Files.writeString(clientDir.resolve("schema.graphqls"), SCHEMA.replace("near(q: String): Node", "near(q: String): $type"))
+
+        when:
+        def operation = compile(types, returnType, document)
+
+        then:
+        operation.stringValue(PREPARED, "document").get() == sent
+
+        where:
+        [type, returnType, types, document, sent] << [
+            ["Node!", "Named", STRICT_NEAR,
+                "{ node { near { id } } }",
+                "{ node { __typename ... on Book { ... on Node { near { __typename } } } near { id } } }"],
+            ["Book", "Named", STRICT_NEAR,
+                "{ node { near { near { id } } } }",
+                "{ node { __typename ... on Book { ... on Node { near { __typename near { __typename } } } } near { near { id } } } }"],
+            ["Node!", "Named", STRICT_NEAR,
+                'query ($a: Boolean!) { node { ... @include(if: $a) { near { id } } } }',
+                'query ($a: Boolean!) { node { __typename ... @include(if: $a) { ... on Book { ... on Node { near { __typename } } } near { id } } } }']
+        ]
     }
 
     @Unroll
