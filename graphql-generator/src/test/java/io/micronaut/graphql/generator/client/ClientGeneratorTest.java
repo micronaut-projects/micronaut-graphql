@@ -633,92 +633,41 @@ class ClientGeneratorTest {
         assertTrue(source.contains("@Nullable Long tax"), source);
 
         ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", " ")));
-        source = Fixtures.read(pkg.resolve("FragmentOnlyQuery.java"));
-        assertTrue(source.contains("@Nullable BigDecimal price"), source);
-    }
-
-    @Test
-    void fieldsOfDifferentJavaTypesWithOneKeyAreObjectsInAnyOrder() throws Exception {
-        Fixtures.write(dir, "schema.graphqls", """
-            type Query { search: Result }
-            union Result = Book | Shop
-            type Book { published: Date! }
-            type Shop { opened: Date! }
-            scalar Date
-            """);
-        String book = "... on Book { date: published }";
-        String shop = "... on Shop { date: opened }";
-        Map<String, String> scalars = Map.of("Book.published", "java.time.Instant", "Shop.opened", "java.time.LocalDate");
-        for (String selection : List.of(book + shop, shop + book)) {
-            Fixtures.write(dir, "ops/ops.graphql", "query Search { search { " + selection + " } }");
-
-            ClientGenerator.Result result = ClientGenerator.generate(config(false, scalars));
-
-            String source = Fixtures.read(dir.resolve("out/example/client/SearchQuery.java"));
-            assertTrue(source.contains("@Nullable Object date"), source);
-            assertEquals(List.of("The fields Book.published, Shop.opened are selected as date but have different Java types"
-                + " (java.time.Instant, java.time.LocalDate): it is generated as Object, unless they get different aliases"), result.warnings());
-            assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+        for (String operation : List.of("FragmentFirst", "FieldFirst", "FragmentOnly")) {
+            source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable BigDecimal price"), source);
         }
-        ClientGenerator.Result same = ClientGenerator.generate(config(false, Map.of("Date", "java.time.LocalDate",
-            "Shop.opened", "java.time.LocalDate")));
-        assertEquals(List.of(), same.warnings());
-        assertTrue(Fixtures.read(dir.resolve("out/example/client/SearchQuery.java")).contains("@Nullable LocalDate date"));
     }
 
     @Test
-    void aMergedFieldHasTheJavaTypeThatItsObjectTypesAgreeOnInAnyOrder() {
+    void fieldMappingDoesNotDependOnTheOrderOfTheSelections() {
         Fixtures.write(dir, "schema.graphqls", """
-            type Query { priced: Priced, both: Both }
+            type Query { item: Item, priced: Priced }
             interface Priced { price: Money }
             interface Costed { price: Money }
-            interface Both implements Priced & Costed { price: Money }
-            type Item implements Priced & Costed & Both { price: Money }
-            type Gift implements Priced & Costed & Both { price: Money }
+            type Item implements Priced & Costed { price: Money }
             scalar Money
             """);
-        // Money itself has no mapping, which must neither fail nor warn: each object type has that of Priced
-        String decimal = "java.math.BigDecimal";
-        assertPrice("BigDecimal", true, Map.of("Priced.price", decimal), "priced", "price", "... on Item { price }");
-        assertPrice("BigDecimal", true, Map.of("Priced.price", decimal), "both", "... on Costed { price }", "... on Priced { price }");
-        assertPrice("BigDecimal", true, Map.of("Item.price", decimal, "Gift.price", decimal), "priced", "price",
-            "... on Item { price } ... on Gift { price }");
-        // a mapping to Object is a mapping
-        assertPrice("Object", true, Map.of("Priced.price", "java.lang.Object"), "priced", "price", "... on Item { price }");
-        // Gift does not have the type of Item
-        assertPrice("Object", false, Map.of("Money", "String", "Item.price", decimal), "priced", "price", "... on Item { price }");
-        // no object type is an Item and a Gift
-        assertPrice("String", true, Map.of("Money", "String", "Gift.price", decimal), "priced", "... on Item { price }",
-            "... on Item { ... on Priced { ... on Gift { price } } }");
-    }
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query PricedFirst { item { ... on Priced { price } ... on Costed { price } price } }
+            query CostedFirst { item { price ... on Costed { price } ... on Priced { price } } }
+            query InterfaceFirst { priced { price ... on Item { price } } }
+            query ObjectFirst { priced { ... on Item { price } price } }
+            """);
 
-    private void assertPrice(String javaType, boolean silent, Map<String, String> scalars, String field, String one, String other) {
-        for (String selection : List.of(one + " " + other, other + " " + one)) {
-            Fixtures.write(dir, "ops/ops.graphql", "query Get { " + field + " { " + selection + " } }");
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Costed.price", "java.lang.Long")));
 
-            ClientGenerator.Result result = ClientGenerator.generate(new ClientGeneratorConfig(List.of(dir.resolve("schema.graphqls")),
-                List.of(dir.resolve("ops")), dir.resolve("out"), "example.client", false, scalars, dir, NullabilityMode.JSPECIFY, true, "records"));
-
-            String source = Fixtures.read(dir.resolve("out/example/client/GetQuery.java"));
-            assertTrue(source.contains("@Nullable " + javaType + " price"), selection + source);
-            assertEquals(silent, result.warnings().isEmpty(), result.warnings().toString());
+        Path pkg = dir.resolve("out/example/client");
+        // of two interfaces, the first by its name
+        for (String operation : List.of("PricedFirst", "CostedFirst")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
+            assertTrue(source.contains("@Nullable Long price"), source);
         }
-    }
 
-    @Test
-    void theMappingOfAnInterfaceAppliesToItsFragmentInAnyOrder() {
-        Fixtures.write(dir, "schema.graphqls", """
-            type Query { item: Item }
-            interface Priced { price: Money }
-            type Item implements Priced { price: Money }
-            scalar Money
-            """);
-        for (String selection : List.of("price ... on Priced { price }", "... on Priced { price } price")) {
-            Fixtures.write(dir, "ops/ops.graphql", "query Get { item { " + selection + " } }");
-
-            ClientGenerator.generate(config(false, Map.of("Money", "java.lang.String", "Priced.price", "java.math.BigDecimal")));
-
-            String source = Fixtures.read(dir.resolve("out/example/client/GetQuery.java"));
+        ClientGenerator.generate(config(false, Map.of("Priced.price", "java.math.BigDecimal", "Item.price", "java.lang.Long")));
+        // the type of the field that the record is for, which other objects may be of too
+        for (String operation : List.of("InterfaceFirst", "ObjectFirst")) {
+            String source = Fixtures.read(pkg.resolve(operation + "Query.java"));
             assertTrue(source.contains("@Nullable BigDecimal price"), source);
         }
     }

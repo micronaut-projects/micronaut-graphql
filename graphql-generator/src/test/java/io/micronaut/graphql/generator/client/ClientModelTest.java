@@ -201,7 +201,7 @@ class ClientModelTest {
                 RecordModel any = nested(lower(DATES, operation + " Dates { any {" + selection + "} }"
                     + " fragment ShopDates on Shop { date: opened dates: visited created }", DATE_TYPES).operations().getFirst(), "Any");
 
-                assertEquals(List.of("Object? date", "[Object]? dates", "Object? created"), describe(any.components()));
+                assertEquals(List.of("Instant? date", "[Long]? dates", "Instant? created"), describe(any.components()));
                 assertEquals(Map.of("Book", List.of("Instant date", "[Long] dates", "Instant? created"),
                     "Shop", List.of("LocalDate date", "[Integer] dates", "String? created")), possibleTypes(any));
             }
@@ -219,19 +219,18 @@ class ClientModelTest {
         }
         RecordModel book = nested(lower(DATES, "query Dates { dated { ... on Book { ... on Dated { created } } } }", DATE_TYPES)
             .operations().getFirst(), "Dated");
-        assertEquals(List.of("Instant? created"), describe(book.components()));
+        assertEquals(Map.of("Book", List.of("Instant? created"), "Shop", List.of()), possibleTypes(book));
     }
 
     @Test
-    void differentFieldsOfOneObjectTypeBelowOneKeyShareAType() throws Exception {
+    void theRecordOfOneObjectTypeHasNoPossibleTypesAlsoWithDifferentFieldsBelowOneKey() throws Exception {
         String book = " ... on Book { who: first { date: born ... on Life { at: start } } } ";
         String shop = " ... on Shop { who: second { date: died ... on Life { at: end } } } ";
         for (String selection : List.of(book + shop, shop + book)) {
             RecordModel who = nested(nested(lower(DATES, "query Dates { any {" + selection + "} }", DATE_TYPES)
                 .operations().getFirst(), "Any"), "Who");
 
-            // both are a Person, of which nothing tells which of the two fields it has
-            assertEquals(List.of("Object date", "String? at"), describe(who.components()));
+            assertEquals(List.of("LocalDate date", "String? at"), describe(who.components()));
             assertEquals(List.of(), who.possibleTypes());
         }
     }
