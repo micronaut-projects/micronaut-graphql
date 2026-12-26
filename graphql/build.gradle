@@ -10,6 +10,8 @@ dependencies {
     compileOnly(mnSecurity.micronaut.security)
     compileOnly(mnMicrometer.micronaut.micrometer.core)
     compileOnly(mnTracing.micronaut.tracing.opentelemetry)
+    // the development runtime, which the development-only reloader asks to compile a changed SDL file
+    compileOnly(mn.micronaut.dev)
     compileOnly(mn.kotlin.stdlib)
     compileOnly(mn.kotlinx.coroutines.core)
     compileOnly(mn.kotlinx.coroutines.reactive)

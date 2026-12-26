@@ -2,7 +2,7 @@ This guide walks through upgrading an application from Micronaut GraphQL 5.x to 
 
 == Update dependencies
 
-. Micronaut GraphQL 6.0 targets Micronaut Core 5.3.1+. Ensure your Micronaut Platform BOM or version catalog resolves Micronaut Core 5.3.1 or later.
+. Micronaut GraphQL 6.0 targets Micronaut Core 5.3.2+. Ensure your Micronaut Platform BOM or version catalog resolves Micronaut Core 5.3.2 or later.
 . The core module coordinates remain unchanged:
 +
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]

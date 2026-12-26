@@ -26,6 +26,7 @@ import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.BeanRegistration;
+import io.micronaut.context.WatchableBeanContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.async.propagation.ReactorPropagation;
 import io.micronaut.core.order.OrderUtil;
@@ -105,6 +106,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private final Object timeoutLock = new Object();
     private final AtomicReference<@Nullable GraphQL> graphQL = new AtomicReference<>();
     private volatile @Nullable Boolean refreshable;
+    /**
+     * Whether the context can recreate the {@link GraphQL} bean, as in development mode.
+     */
+    private final boolean recreatable;
     @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable List<GraphQLRequestObserver> observers;
     @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
@@ -160,6 +165,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     + " request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName());
         }
         this.beanContext = beanContext;
+        this.recreatable = beanContext instanceof WatchableBeanContext watchable && watchable.isRecreateSupported();
         this.executionInputCustomizer = executionInputCustomizer;
         this.dataLoaderSupport = new OperationDataLoaderSupport(beanContext, dataLoaderRegistry, dataLoaderRegistrars);
         this.configuration = configuration;
@@ -746,8 +752,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
         BeanDefinition<GraphQL> definition = beanContext.getBeanDefinition(GraphQL.class);
         resolved = beanContext.getBean(definition);
-        if (definition.isSingleton()) {
-            // only a singleton is held: a bean of another scope is resolved for each request
+        if (definition.isSingleton() && !recreatable) {
+            // only a singleton is held: a bean of another scope is resolved for each request, and so
+            // is a singleton that a change can replace in development mode
             graphQL.set(resolved);
         }
         return resolved;
