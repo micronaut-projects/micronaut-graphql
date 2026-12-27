@@ -31,13 +31,15 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -61,6 +63,8 @@ final class GraphQLErrorMapper {
     private final List<GraphQLExceptionResolver> exceptionResolvers;
     private final GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration;
     private final @Nullable Integer maxErrors;
+    private final ConcurrentHashMap<Class<?>, List<Handler>> applicableCache = new ConcurrentHashMap<>();
+    private volatile int cachedMethodCount = -1;
 
     GraphQLErrorMapper(List<Handler> handlers,
                        @Nullable GraphQLErrorMethods errorMethods,
@@ -97,7 +101,7 @@ final class GraphQLErrorMapper {
             return ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build();
         }
         if (e instanceof GraphQLError graphQLError) {
-            return ExecutionResult.newExecutionResult().addError(graphQLError).build();
+            return ExecutionResult.newExecutionResult().addError(normalize(graphQLError)).build();
         }
         if (e instanceof RuntimeException runtimeException) {
             throw runtimeException;
@@ -106,6 +110,20 @@ final class GraphQLErrorMapper {
             throw error;
         }
         throw new CompletionException(e);
+    }
+
+    @SuppressWarnings({"java:S2583", "java:S2589"}) // an error class of the application may have no message or type
+    private GraphQLError normalize(GraphQLError error) {
+        if (error.getMessage() != null && error.getErrorType() != null) {
+            return error;
+        }
+        return GraphqlErrorBuilder.newError()
+                .message(error.getMessage() != null ? error.getMessage() : errorsConfiguration.getDefaultMessage())
+                .errorType(error.getErrorType() != null ? error.getErrorType() : graphql.ErrorType.DataFetchingException)
+                .path(error.getPath())
+                .locations(error.getLocations())
+                .extensions(error.getExtensions())
+                .build();
     }
 
     /**
@@ -229,12 +247,7 @@ final class GraphQLErrorMapper {
         if (handlers.isEmpty() && methods.isEmpty()) {
             return null;
         }
-        List<Handler> applicable = new ArrayList<>(2);
-        addApplicable(handlers, exception, applicable);
-        addApplicable(methods, exception, applicable);
-        Class<?> exceptionType = exception.getClass();
-        applicable.sort(Comparator.<Handler>comparingInt(handler -> distance(exceptionType, handler.type()))
-                .thenComparingInt(Handler::order));
+        List<Handler> applicable = applicableHandlers(exception.getClass(), methods);
         for (Handler handler : applicable) {
             List<GraphQLError> handled = handler.handle(exception, error, environment);
             if (handled != null) {
@@ -248,9 +261,27 @@ final class GraphQLErrorMapper {
         return null;
     }
 
-    private static void addApplicable(List<Handler> handlers, Throwable exception, List<Handler> applicable) {
+    private List<Handler> applicableHandlers(Class<?> exceptionType, List<Handler> methods) {
+        int currentCount = methods.size();
+        if (cachedMethodCount != currentCount) {
+            applicableCache.clear();
+            cachedMethodCount = currentCount;
+        }
+        return applicableCache.computeIfAbsent(exceptionType, type -> {
+            List<Handler> matched = new ArrayList<>(2);
+            addApplicable(handlers, type, matched);
+            addApplicable(methods, type, matched);
+            if (matched.size() > 1) {
+                matched.sort(Comparator.<Handler>comparingInt(handler -> distance(type, handler.type()))
+                        .thenComparingInt(Handler::order));
+            }
+            return List.copyOf(matched);
+        });
+    }
+
+    private static void addApplicable(List<Handler> handlers, Class<?> exceptionType, List<Handler> applicable) {
         for (Handler handler : handlers) {
-            if (handler.type().isInstance(exception)) {
+            if (handler.type().isAssignableFrom(exceptionType)) {
                 applicable.add(handler);
             }
         }
@@ -261,6 +292,11 @@ final class GraphQLErrorMapper {
      * supertypes
      */
     static int distance(Class<?> type, Class<?> supertype) {
+        if (type == supertype) {
+            return 0;
+        }
+        Set<Class<?>> visited = new HashSet<>();
+        visited.add(type);
         List<Class<?>> level = List.of(type);
         for (int depth = 0; !level.isEmpty(); depth++) {
             List<Class<?>> next = new ArrayList<>();
@@ -268,10 +304,15 @@ final class GraphQLErrorMapper {
                 if (current == supertype) {
                     return depth;
                 }
-                if (current.getSuperclass() != null) {
-                    next.add(current.getSuperclass());
+                Class<?> superclass = current.getSuperclass();
+                if (superclass != null && visited.add(superclass)) {
+                    next.add(superclass);
                 }
-                next.addAll(Arrays.asList(current.getInterfaces()));
+                for (Class<?> iface : current.getInterfaces()) {
+                    if (visited.add(iface)) {
+                        next.add(iface);
+                    }
+                }
             }
             level = next;
         }

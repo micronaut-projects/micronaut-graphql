@@ -591,9 +591,17 @@ final class SchemaGenerator {
     private List<String> outputFields(String typeName, ClassElement type, boolean withResolvers) {
         Map<String, ResolverBinding> resolved = withResolvers ? fieldBindings.getOrDefault(typeName, Map.of()) : Map.of();
         List<String> fields = new ArrayList<>();
+        Map<String, String> byField = new HashMap<>();
         for (PropertyElement property : type.getBeanProperties()) {
             String name = JavaTypes.graphQLName(property, property.getName());
             if (property.hasAnnotation(GraphQLIgnore.class) || property.isWriteOnly() || resolved.containsKey(name)) {
+                continue;
+            }
+            String previous = byField.putIfAbsent(name, property.getName());
+            if (previous != null) {
+                fail("The field " + typeName + "." + name + " is named by both properties " + previous + " and "
+                        + property.getName() + " of " + type.getName() + ". Give one of them another name with @GraphQLName",
+                        property);
                 continue;
             }
             String field = outputField(typeName, name, property.getGenericType(), descriptions.ofProperty(property, type), property);
@@ -745,7 +753,11 @@ final class SchemaGenerator {
         StringBuilder sdl = new StringBuilder(SchemaFormatting.description(descriptions.of(type), ""))
                 .append("enum ").append(name).append(SchemaFormatting.directives(type)).append(" {\n");
         // KSP gives an enum that is a type argument, such as that of a list, as an element without the constants
-        if (JavaTypes.resolved(type) instanceof EnumElement enumElement) {
+        ClassElement resolved = JavaTypes.resolved(type);
+        if (!(resolved instanceof EnumElement)) {
+            resolved = context.getClassElement(resolved.getName()).orElse(resolved);
+        }
+        if (resolved instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 sdl.append(SchemaFormatting.description(descriptions.of(constant), "  ")).append("  ")
                         .append(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
@@ -1084,6 +1096,8 @@ final class SchemaGenerator {
 
         private final String typeName;
         private final ClassElement type;
+        private final List<PropertyElement> beanProperties;
+        private final Map<String, PropertyElement> propertiesByJavaName;
         private final Map<String, String> byName = new LinkedHashMap<>();
         private final Set<String> constructedJavaNames = new HashSet<>();
         private final Map<String, String> parametersByField = new HashMap<>();
@@ -1092,16 +1106,26 @@ final class SchemaGenerator {
         private InputFields(String typeName, ClassElement type) {
             this.typeName = typeName;
             this.type = type;
+            this.beanProperties = type.getBeanProperties();
+            this.propertiesByJavaName = HashMap.newHashMap(beanProperties.size());
+            for (PropertyElement property : beanProperties) {
+                propertiesByJavaName.putIfAbsent(property.getName(), property);
+            }
         }
 
         private void addParameters(MethodElement constructor) {
             for (ParameterElement parameter : constructor.getParameters()) {
                 constructedJavaNames.add(parameter.getName());
-                if (JavaTypes.isIgnored(type, parameter.getName())) {
+                PropertyElement property = propertiesByJavaName.get(parameter.getName());
+                if (parameter.hasAnnotation(GraphQLIgnore.class)
+                        || property != null && property.hasAnnotation(GraphQLIgnore.class)) {
                     // the schema validator reports one the input cannot be built without
                     continue;
                 }
-                String fieldName = JavaTypes.graphQLName(parameter, parameter.getName());
+                String fieldName = parameter.stringValue(GraphQLName.class).filter(s -> !s.isEmpty())
+                        .or(() -> property == null ? java.util.Optional.empty()
+                                : property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                        .orElse(parameter.getName());
                 String previous = parametersByField.putIfAbsent(fieldName, parameter.getName());
                 if (previous == null) {
                     add(fieldName, parameter.getGenericType(), descriptions.ofConstructorParameter(parameter, constructor, type), parameter);
@@ -1113,7 +1137,7 @@ final class SchemaGenerator {
         }
 
         private void addProperties() {
-            for (PropertyElement property : type.getBeanProperties()) {
+            for (PropertyElement property : beanProperties) {
                 if (property.isReadOnly() || constructedJavaNames.contains(property.getName())
                         || property.hasAnnotation(GraphQLIgnore.class)) {
                     continue;

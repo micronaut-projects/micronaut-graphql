@@ -34,6 +34,7 @@ import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -96,6 +97,7 @@ final class SchemaValidator {
      */
     private final Set<String> resolvedFields = new HashSet<>();
     private final Map<String, Map<String, FieldDefinition>> fieldsByType = new HashMap<>();
+    private final Map<String, Map<String, PropertyElement>> propertiesByClass = new HashMap<>();
     /**
      * What the checks have recorded: a check that may be undone records to a copy.
      */
@@ -772,17 +774,27 @@ final class SchemaValidator {
      * constructor parameter the property of its name, with the type that the property has, unless
      * only the parameter has a {@code @Valid}
      */
-    private static InputTarget validated(Type<?> schemaType, ClassElement type, InputTarget target) {
+    private InputTarget validated(Type<?> schemaType, ClassElement type, InputTarget target) {
         if (target.element() instanceof ParameterElement parameter) {
-            for (PropertyElement property : type.getBeanProperties()) {
-                if (property.getName().equals(parameter.getName())) {
-                    ClassElement propertyType = property.getGenericType();
-                    return hasValid(property.getAnnotationMetadata()) || isValidated(schemaType, propertyType)
-                            ? new InputTarget(property, propertyType) : target;
-                }
+            PropertyElement property = propertiesByJavaName(type).get(parameter.getName());
+            if (property != null) {
+                ClassElement propertyType = property.getGenericType();
+                return hasValid(property.getAnnotationMetadata()) || isValidated(schemaType, propertyType)
+                        ? new InputTarget(property, propertyType) : target;
             }
         }
         return target;
+    }
+
+    private Map<String, PropertyElement> propertiesByJavaName(ClassElement type) {
+        return propertiesByClass.computeIfAbsent(type.getName(), ignored -> {
+            List<PropertyElement> props = type.getBeanProperties();
+            Map<String, PropertyElement> index = HashMap.newHashMap(props.size());
+            for (PropertyElement property : props) {
+                index.putIfAbsent(property.getName(), property);
+            }
+            return index;
+        });
     }
 
     /**
@@ -891,12 +903,18 @@ final class SchemaValidator {
     private Map<String, InputTarget> inputTargets(String typeName, ClassElement type, Set<String> fields) {
         Map<String, InputTarget> targets = new HashMap<>();
         Set<String> constructedJavaNames = new HashSet<>();
+        Map<String, PropertyElement> byJavaName = propertiesByJavaName(type);
         for (ParameterElement parameter : constructorParameters(type)) {
-            if (JavaTypes.isIgnored(type, parameter.getName())) {
+            PropertyElement property = byJavaName.get(parameter.getName());
+            if (parameter.hasAnnotation(GraphQLIgnore.class)
+                    || property != null && property.hasAnnotation(GraphQLIgnore.class)) {
                 checkIgnoredParameter(parameter, type, typeName);
                 continue;
             }
-            String name = JavaTypes.graphQLName(parameter, parameter.getName());
+            String name = parameter.stringValue(GraphQLName.class).filter(s -> !s.isEmpty())
+                    .or(() -> property == null ? Optional.empty()
+                            : property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                    .orElse(parameter.getName());
             constructedJavaNames.add(parameter.getName());
             targets.put(name, new InputTarget(parameter, parameter.getGenericType()));
             if (!fields.contains(name)) {
@@ -904,7 +922,7 @@ final class SchemaValidator {
                         + " has no field in the input type " + typeName, parameter, registry.getTypeOrNull(typeName));
             }
         }
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : byJavaName.values()) {
             String name = JavaTypes.graphQLName(property, property.getName());
             // the runtime never sets an ignored property, so an input field cannot bind to it
             if (!property.isReadOnly() && !constructedJavaNames.contains(property.getName()) && !targets.containsKey(name) && !property.hasAnnotation(GraphQLIgnore.class)) {
@@ -929,12 +947,23 @@ final class SchemaValidator {
     }
 
     /**
-     * Fails for an ignored constructor parameter that cannot be null. It is not an input field:
-     * the runtime passes null, or {@code InputValue.omitted()}, which is not null.
+     * Fails for an ignored constructor parameter that cannot be omitted safely. It is not an input
+     * field: the runtime passes {@code InputValue.omitted()}, an empty {@code Optional*}, or
+     * {@code null} (or invokes the Kotlin default constructor when the parameter has a default).
      */
     private void checkIgnoredParameter(ParameterElement parameter, ClassElement type, String typeName) {
-        boolean inputValue = JavaTypes.isNamed(parameter.getType(), JavaTypes.INPUT_VALUE);
-        if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
+        ClassElement paramType = parameter.getType();
+        String name = paramType.getName();
+        boolean wrapper = JavaTypes.isNamed(paramType, JavaTypes.INPUT_VALUE)
+                || JavaTypes.isNamed(paramType, JavaTypes.OPTIONAL)
+                || JavaTypes.isNamed(paramType, JavaTypes.OPTIONAL_INT)
+                || JavaTypes.isNamed(paramType, JavaTypes.OPTIONAL_LONG)
+                || JavaTypes.isNamed(paramType, JavaTypes.OPTIONAL_DOUBLE);
+        boolean kotlinDefault = parameter instanceof KotlinParameterElement kotlin ? kotlin.hasDefault() : isKotlin(type);
+        if (wrapper || kotlinDefault) {
+            return;
+        }
+        if (paramType.isPrimitive() || JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
             problems.fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
                     + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"
                     + " not ignore it", parameter, registry.getTypeOrNull(typeName));

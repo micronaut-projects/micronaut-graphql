@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.HttpStatus;
 
 /**
@@ -24,6 +25,7 @@ import io.micronaut.http.HttpStatus;
  * @author Graeme Rocher
  * @since 6.0.0
  */
+@Internal
 final class GraphQLRequestException extends RuntimeException {
 
     private final HttpStatus status;

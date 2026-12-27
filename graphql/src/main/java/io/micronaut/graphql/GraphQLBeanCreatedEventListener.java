@@ -30,6 +30,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import jakarta.inject.Singleton;
@@ -60,6 +61,7 @@ import java.util.Set;
  * @since 1.0
  */
 @Singleton
+@Internal
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
     /**
