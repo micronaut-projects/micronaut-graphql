@@ -30,6 +30,9 @@ class LibraryApi:
   @Nullable
   def closed(): String = throw IllegalStateException("The library is closed")
 
+  @Query
+  def items(): java.util.List[Object] = java.util.List.of(Book("1", "Excession", 451), Film("Alien", 117))
+
   @Mutation
   def addBook(input: BookInput): Book =
     val book = Book(s"${lastId.incrementAndGet()}", input.title, input.pages)
