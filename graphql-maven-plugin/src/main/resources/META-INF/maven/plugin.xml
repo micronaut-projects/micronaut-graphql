@@ -296,6 +296,7 @@
     <mojo>
       <goal>generate-client</goal>
       <description>Generates Java records for the GraphQL client operations and adds them to the compile source roots.</description>
+      <requiresDependencyResolution>compile</requiresDependencyResolution>
       <implementation>io.micronaut.graphql.maven.GenerateClientMojo</implementation>
       <language>java</language>
       <phase>generate-sources</phase>
@@ -437,7 +438,7 @@
         <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
         <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
         <packageName implementation="java.lang.String" default-value="graphql.client">${graphql.packageName}</packageName>
-        <serdeable implementation="boolean" default-value="false">${graphql.serdeable}</serdeable>
+        <serdeable implementation="boolean" default-value="true">${graphql.serdeable}</serdeable>
         <nullability implementation="java.lang.String" default-value="JSPECIFY">${graphql.nullability}</nullability>
         <failOnUnmappedScalars implementation="boolean" default-value="false">${graphql.failOnUnmappedScalars}</failOnUnmappedScalars>
         <style implementation="java.lang.String" default-value="records">${graphql.style}</style>

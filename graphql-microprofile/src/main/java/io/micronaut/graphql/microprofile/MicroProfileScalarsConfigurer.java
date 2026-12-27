@@ -28,8 +28,12 @@ import graphql.schema.idl.RuntimeWiring;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.graphql.binding.GraphQLScalarProvider;
+import io.micronaut.graphql.binding.GraphQLSchemaConfiguration;
 import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
 import jakarta.inject.Singleton;
+
+import java.util.List;
 
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -116,15 +120,34 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
 
     private static final int MAX_DESCRIBED = 64;
 
+    private final GraphQLSchemaConfiguration schemaConfiguration;
+    private final List<GraphQLScalarProvider> scalarProviders;
+
+    MicroProfileScalarsConfigurer(GraphQLSchemaConfiguration schemaConfiguration, List<GraphQLScalarProvider> scalarProviders) {
+        this.schemaConfiguration = schemaConfiguration;
+        this.scalarProviders = scalarProviders;
+    }
+
     @Override
     public void configure(RuntimeWiring.Builder builder) {
-        builder.scalar(DATE_TIME);
+        GraphQLSchemaConfiguration.ScalarsConfiguration scalars = schemaConfiguration.getScalars();
+        if (scalars.getDisabled().contains("DateTime") || scalars.getAliases().containsKey("DateTime")) {
+            return;
+        }
+        for (GraphQLScalarProvider provider : scalarProviders) {
+            if (provider.getScalars().stream().anyMatch(scalar -> "DateTime".equals(scalar.getName()))) {
+                return;
+            }
+        }
+        if (!builder.build().getScalars().containsKey("DateTime")) {
+            builder.scalar(DATE_TIME);
+        }
     }
 
     @Override
     public int getOrder() {
-        // first, so that a configurer of the application that wires a DateTime replaces it
-        return Ordered.HIGHEST_PRECEDENCE;
+        // last, so that a configurer, provider, or alias of the application wins over the default
+        return Ordered.LOWEST_PRECEDENCE;
     }
 
     private static OffsetDateTime atUtc(Instant instant) {

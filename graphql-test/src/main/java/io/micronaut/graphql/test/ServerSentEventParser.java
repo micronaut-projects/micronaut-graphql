@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql.test;
 
+import io.micronaut.core.annotation.Internal;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -28,6 +30,7 @@ import java.util.List;
  * line that ends it, so that an event the stream ends in the middle of is discarded. A
  * {@code complete} event is dispatched even without data, which some servers do not send with it.
  */
+@Internal
 final class ServerSentEventParser {
 
     /**

@@ -119,7 +119,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
      * stage
      */
     static String errorType(Throwable error) {
-        return StreamErrors.unwrap(error).getClass().getSimpleName();
+        return nonEmptyClassName(StreamErrors.unwrap(error).getClass(), "unknown");
     }
 
     /**
@@ -133,9 +133,19 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
             if (classification instanceof Enum<?> constant) {
                 return constant.name();
             }
-            return classification == null ? GraphQLMetrics.ERROR : classification.getClass().getSimpleName();
+            return classification == null ? GraphQLMetrics.ERROR : nonEmptyClassName(classification.getClass(), GraphQLMetrics.ERROR);
         }
         return GraphQLMetrics.NONE;
+    }
+
+    private static String nonEmptyClassName(Class<?> type, String fallback) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            String simple = current.getSimpleName();
+            if (!simple.isEmpty()) {
+                return simple;
+            }
+        }
+        return fallback;
     }
 
     /**

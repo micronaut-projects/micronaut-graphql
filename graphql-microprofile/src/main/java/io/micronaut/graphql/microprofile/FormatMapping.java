@@ -23,6 +23,7 @@ import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLFormatLocale;
+import io.micronaut.graphql.annotation.GraphQLInputFormat;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -196,7 +197,60 @@ final class FormatMapping {
                 targets.add(parameter);
             }
         }
-        return map(sources, property.getGenericType(), targets, property, graphQL, context);
+        if (map(sources, property.getGenericType(), targets, property, graphQL, context)) {
+            applySplitInputFormat(property, targets);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * When a property's getter and setter declare different {@code @DateFormat} or
+     * {@code @NumberFormat} patterns or locales, records the setter's format in
+     * {@link GraphQLInputFormat} so input parsing uses it while output formatting keeps the
+     * getter's format.
+     */
+    private static void applySplitInputFormat(PropertyElement property, List<Element> targets) {
+        if (property.getReadMethod().isEmpty() || property.getWriteMethod().isEmpty()) {
+            return;
+        }
+        List<Element> getterSources = new ArrayList<>(2);
+        getterSources.add(property.getReadMethod().get());
+        property.getField().ifPresent(getterSources::add);
+        List<Element> setterSources = new ArrayList<>(2);
+        MethodElement setter = property.getWriteMethod().get();
+        setterSources.addAll(List.of(setter.getParameters()));
+        setterSources.add(setter);
+
+        ClassElement type = IdTypes.leaf(value(property.getGenericType()));
+        boolean number = NUMBER_TYPES.contains(type.getName());
+        if (!number && !DATE_TYPES.contains(type.getName())) {
+            return;
+        }
+        Optional<AnnotationValue<Annotation>> outFmt = firstFormat(getterSources, number);
+        Optional<AnnotationValue<Annotation>> inFmt = firstFormat(setterSources, number);
+        if (outFmt.isEmpty() || inFmt.isEmpty()) {
+            return;
+        }
+        String outPattern = given(outFmt.get(), AnnotationMetadata.VALUE_MEMBER).orElse("");
+        String outLocale = given(outFmt.get(), LOCALE).orElse("");
+        String inPattern = given(inFmt.get(), AnnotationMetadata.VALUE_MEMBER).orElse("");
+        String inLocale = given(inFmt.get(), LOCALE).orElse("");
+        if (!outPattern.equals(inPattern) || !outLocale.equals(inLocale)) {
+            for (Element target : targets) {
+                target.annotate(GraphQLInputFormat.class, builder -> {
+                    builder.value(inPattern);
+                    if (!inLocale.isEmpty()) {
+                        builder.member("locale", inLocale);
+                    }
+                });
+            }
+        }
+    }
+
+    private static Optional<AnnotationValue<Annotation>> firstFormat(List<Element> sources, boolean number) {
+        return declaredFormats(sources).stream().findFirst()
+                .or(() -> serializationFormat(sources, number));
     }
 
     /**

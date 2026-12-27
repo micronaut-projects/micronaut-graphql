@@ -3,6 +3,9 @@
     "includes": [
       {
         "pattern": "\\QMETA-INF/microprofile-config.properties\\E"
+      },
+      {
+        "pattern": "\\QMETA-INF/micronaut/graphql/microprofile/spec-scalars\\E"
       }
     ]
   }

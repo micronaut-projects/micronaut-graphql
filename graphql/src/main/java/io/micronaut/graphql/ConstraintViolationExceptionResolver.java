@@ -20,6 +20,7 @@ import graphql.GraphqlErrorBuilder;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
@@ -51,6 +52,7 @@ import java.util.StringJoiner;
  * @since 6.0.0
  */
 @Singleton
+@Internal
 @RequiresGraphQL
 @Requires(classes = ConstraintViolationException.class)
 final class ConstraintViolationExceptionResolver implements GraphQLExceptionResolver {

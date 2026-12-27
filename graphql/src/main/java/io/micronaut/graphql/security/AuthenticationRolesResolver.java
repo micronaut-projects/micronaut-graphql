@@ -52,10 +52,12 @@ final class AuthenticationRolesResolver implements GraphQLRolesResolver {
             }
             return principal instanceof Principal ? List.of() : null;
         }
-        HttpRequest<?> httpRequest = request.getHttpRequest();
+        HttpRequest<?> httpRequest = RequestPrincipal.httpRequest(request, context);
         if (httpRequest == null) {
             return null;
         }
-        return httpRequest.getUserPrincipal(Authentication.class).map(Authentication::getRoles).orElse(null);
+        return httpRequest.getUserPrincipal()
+                .map(principal -> principal instanceof Authentication authentication ? authentication.getRoles() : List.<String>of())
+                .orElse(null);
     }
 }

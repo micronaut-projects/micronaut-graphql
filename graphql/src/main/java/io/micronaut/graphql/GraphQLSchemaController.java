@@ -56,15 +56,6 @@ public class GraphQLSchemaController {
     private volatile @Nullable CachedSchema cachedSchema;
 
     /**
-     * @param graphQL the GraphQL bean, resolved on each request so that a refreshed bean is printed
-     * @deprecated Use {@link #GraphQLSchemaController(BeanProvider, GraphQLExecutionConfiguration, GraphQLRolesResolver)}
-     */
-    @Deprecated(since = "6.0.0", forRemoval = true)
-    public GraphQLSchemaController(BeanProvider<GraphQL> graphQL) {
-        this(graphQL, new GraphQLExecutionConfiguration(), null);
-    }
-
-    /**
      * @param graphQL                the GraphQL bean, resolved on each request so that a refreshed bean is printed
      * @param executionConfiguration the execution configuration providing the introspection policy
      * @param rolesResolver          the optional roles resolver used when introspection requires roles

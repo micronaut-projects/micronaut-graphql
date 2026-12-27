@@ -1,0 +1,7 @@
+This section covers running Micronaut GraphQL in production:
+
+* <<execution, Interceptors, Errors and Limits>> — interceptors, error mapping, query depth/complexity limits, and timeouts.
+* <<security, Security and Introspection>> — securing resolvers, properties, and schema introspection.
+* <<persisted-documents, Persisted Documents>> — Automatic Persisted Queries (APQ) and trusted document manifests.
+* <<observability, Metrics and Tracing>> — Micrometer metrics and OpenTelemetry/Micronaut Tracing integration.
+* <<native-image, GraalVM Native Image>> — ahead-of-time compilation guidance and resource metadata.

@@ -87,7 +87,7 @@ public class GraphQLClientConfiguration {
      * @param connectionAckTimeout the time to wait
      */
     public void setConnectionAckTimeout(Duration connectionAckTimeout) {
-        this.connectionAckTimeout = connectionAckTimeout;
+        this.connectionAckTimeout = positive("connection-ack-timeout", connectionAckTimeout);
     }
 
     /**
