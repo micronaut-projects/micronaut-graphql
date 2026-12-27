@@ -17,7 +17,6 @@ package io.micronaut.graphql.binding;
 
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.graphql.annotation.GraphQLModule;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;

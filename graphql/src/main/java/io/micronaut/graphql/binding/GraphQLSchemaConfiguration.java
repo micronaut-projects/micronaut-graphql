@@ -108,10 +108,12 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets whether the application fails to start when an SDL file on the classpath is not the
-     * one that the application was compiled with: one that changed, was added or was deleted
+     * Sets whether the {@code GraphQL} schema checks fail when an SDL file on the classpath is not
+     * the one that the application was compiled with: one that changed, was added or was deleted
      * since, which the application would not load, as it builds the schema that the annotation
-     * processor compiled into its classes. Default {@value #DEFAULT_CHECK_FILES}.
+     * processor compiled into its classes. The {@code GraphQL} bean is built lazily on first use
+     * unless an eager bean (such as {@code ManifestDocumentStore} when persisted-document
+     * validation is enabled) requests it during startup. Default {@value #DEFAULT_CHECK_FILES}.
      *
      * @param checkFiles whether the SDL files on the classpath are checked
      */
@@ -120,7 +122,7 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * @return whether unwired schema directives fail startup
+     * @return whether unwired schema directives fail schema initialization
      * @since 6.0.0
      */
     public boolean isCheckUnwiredDirectives() {
@@ -128,11 +130,13 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets whether startup fails when the schema applies a non-built-in directive that has no
-     * {@code SchemaDirectiveWiring} registered and is not listed in
-     * {@code inert-directives}. Default {@value #DEFAULT_CHECK_UNWIRED_DIRECTIVES}.
+     * Sets whether schema initialization fails when the schema applies a non-built-in directive
+     * that has no {@code SchemaDirectiveWiring} registered and is not listed in
+     * {@code inert-directives}. The {@code GraphQL} bean is built lazily on first use unless an
+     * eager bean (such as {@code ManifestDocumentStore} when persisted-document validation is
+     * enabled) requests it during startup. Default {@value #DEFAULT_CHECK_UNWIRED_DIRECTIVES}.
      *
-     * @param checkUnwiredDirectives whether unwired schema directives fail startup
+     * @param checkUnwiredDirectives whether unwired schema directives fail schema initialization
      * @since 6.0.0
      */
     public void setCheckUnwiredDirectives(boolean checkUnwiredDirectives) {
@@ -159,7 +163,7 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * @return whether resolver {@code DataLoader} parameters are verified at startup
+     * @return whether resolver {@code DataLoader} parameters are verified when the schema is built
      * @since 6.0.0
      */
     public boolean isCheckDataLoaders() {
@@ -167,11 +171,13 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets whether startup verifies that resolver {@code DataLoader} parameters have a matching
-     * {@link io.micronaut.graphql.DataLoaderRegistrar} (or custom {@code DataLoaderRegistry}).
-     * Default {@value #DEFAULT_CHECK_DATA_LOADERS}.
+     * Sets whether schema initialization verifies that resolver {@code DataLoader} parameters have
+     * a matching {@link io.micronaut.graphql.DataLoaderRegistrar} (or custom
+     * {@code DataLoaderRegistry}). Because the {@code GraphQL} bean is built lazily on first use
+     * (unless an eager bean such as {@code ManifestDocumentStore} triggers it), the check runs on
+     * first execution by default. Default {@value #DEFAULT_CHECK_DATA_LOADERS}.
      *
-     * @param checkDataLoaders whether resolver {@code DataLoader} parameters are verified at startup
+     * @param checkDataLoaders whether resolver {@code DataLoader} parameters are verified on schema build
      * @since 6.0.0
      */
     public void setCheckDataLoaders(boolean checkDataLoaders) {

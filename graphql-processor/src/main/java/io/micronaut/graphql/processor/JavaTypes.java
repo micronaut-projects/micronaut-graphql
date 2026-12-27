@@ -780,7 +780,16 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the element or its type
      */
     static boolean isNullable(Element element, ClassElement type) {
-        return isNullable(element.getAnnotationMetadata()) || isNullable(typeAnnotationMetadata(type));
+        return isNullable(element.getAnnotationMetadata(), type);
+    }
+
+    /**
+     * @param metadata annotations of the element or direction
+     * @param type     its type
+     * @return whether a nullable annotation marks the metadata or its type
+     */
+    static boolean isNullable(AnnotationMetadata metadata, ClassElement type) {
+        return isNullable(metadata) || isNullable(typeAnnotationMetadata(type));
     }
 
     /**
@@ -816,13 +825,51 @@ final class JavaTypes {
      * without a {@code @Nullable} annotation
      */
     static boolean isNonNull(Element element, ClassElement type) {
-        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(typeAnnotationMetadata(type))) {
+        return isNonNull(element.getAnnotationMetadata(), element, type);
+    }
+
+    /**
+     * @param metadata     annotations of the element or direction
+     * @param scopeElement element defining the {@code @NullMarked} scope
+     * @param type         its type
+     * @return whether the element is explicitly non-null or falls under JSpecify {@code @NullMarked}
+     * without a {@code @Nullable} annotation
+     */
+    static boolean isNonNull(AnnotationMetadata metadata, Element scopeElement, ClassElement type) {
+        if (hasNonNullAnnotation(metadata) || hasNonNullAnnotation(typeAnnotationMetadata(type))) {
             return true;
         }
-        if (isNullable(element, type)) {
+        if (isNullable(metadata, type)) {
             return false;
         }
-        return isNullMarked(element);
+        return isNullMarked(scopeElement);
+    }
+
+    /**
+     * @param type a type
+     * @return whether the type or any of its array/type arguments carries an explicit nullability annotation
+     */
+    static boolean hasTypeNullability(ClassElement type) {
+        return hasTypeNullability(type, 0);
+    }
+
+    private static boolean hasTypeNullability(ClassElement type, int depth) {
+        if (depth > 8) {
+            return false;
+        }
+        AnnotationMetadata meta = typeAnnotationMetadata(type);
+        if (hasNonNullAnnotation(meta) || isNullable(meta)) {
+            return true;
+        }
+        if (type.isArray()) {
+            return hasTypeNullability(elementType(type), depth + 1);
+        }
+        for (ClassElement arg : type.getTypeArguments().values()) {
+            if (arg != type && hasTypeNullability(arg, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -915,13 +962,26 @@ final class JavaTypes {
      * type allows
      */
     static boolean excludesNull(Element at, ClassElement type, boolean nested) {
-        if (isNullableType(type) || !nested && isNullable(at.getAnnotationMetadata())) {
+        return excludesNull(at.getAnnotationMetadata(), at, type, nested);
+    }
+
+    /**
+     * @param metadata     annotations of the element or direction
+     * @param scopeElement element defining the {@code @NullMarked} scope
+     * @param type         its type, or that of the elements of the list that it is
+     * @param nested       whether the type is that of the elements of the list
+     * @return whether the type is declared non-null, by an annotation or as it is in the scope of a
+     * {@code @NullMarked}. A validation constraint does not declare it: it rejects a null that the
+     * type allows
+     */
+    static boolean excludesNull(AnnotationMetadata metadata, Element scopeElement, ClassElement type, boolean nested) {
+        if (isNullableType(type) || !nested && isNullable(metadata)) {
             return false;
         }
         return hasNonNullAnnotation(typeAnnotationMetadata(type), false)
-                || !nested && hasNonNullAnnotation(at.getAnnotationMetadata(), false)
+                || !nested && hasNonNullAnnotation(metadata, false)
                 // whether the value of a type variable is nullable depends on its type argument
-                || !(type instanceof GenericPlaceholderElement) && (isNullMarked(at) || isKotlinNonNull(type));
+                || !(type instanceof GenericPlaceholderElement) && (isNullMarked(scopeElement) || isKotlinNonNull(type));
     }
 
     /**
@@ -1098,6 +1158,7 @@ final class JavaTypes {
 
     private static boolean hasName(Element element) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
-                || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent();
+                || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent()
+                || element.stringValue("org.eclipse.microprofile.graphql.Name").filter(s -> !s.isEmpty()).isPresent();
     }
 }

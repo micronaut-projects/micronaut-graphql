@@ -789,8 +789,9 @@ final class SchemaValidator {
     }
 
     private void checkValue(FieldDefinition field, String coordinate, ReadableProperties.Property read) {
-        ClassElement type = read.type();
-        checkOutput(field.getType(), Result.of(type, JavaTypes.isNullable(read.element(), type)),
+        AnnotationMetadata meta = SchemaGenerator.directionalMetadata(read.element(), true);
+        ClassElement type = SchemaGenerator.directionalType(read.element(), read.type(), true);
+        checkOutput(field.getType(), Result.of(type, JavaTypes.isNullable(meta, type)),
                 new Usage(read.element(), field, THE_FIELD + coordinate));
     }
 
@@ -923,7 +924,9 @@ final class SchemaValidator {
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null");
             return;
         }
-        if (javaType == type && JavaTypes.excludesNull(usage.at(), type, usage.nested()) && !hasDefault(usage)) {
+        if (javaType == type && JavaTypes.excludesNull(SchemaGenerator.directionalMetadata(usage.at(), false),
+                usage.at(), type, usage.nested())
+                && !hasDefault(usage)) {
             problems.fail(usage, " is nullable in the schema, but bound to a " + type.getName() + " that cannot be null. Make it nullable,"
                     + " or make the schema type non-null" + (usage.nested() ? "" : " or give it a default value"));
             return;
@@ -1126,7 +1129,7 @@ final class SchemaValidator {
             Type<?> bound = boundType(field, target.type());
             InputTarget validated = validated(bound, type, target);
             checkCascade(bound, validated.element(), validated.type(), fieldUsage);
-            checkInput(bound, target.type(), fieldUsage);
+            checkInput(bound, SchemaGenerator.directionalType(target.element(), target.type(), false), fieldUsage);
         }
     }
 

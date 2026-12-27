@@ -918,12 +918,12 @@ final class InputConverter {
                 // KSP gives a parameter with a default argument as nullable, but not its property
                 boolean nullTakesDefault = nullTakesDefault(type, arg)
                         || argProperty != null && nullTakesDefault(type, argProperty.asArgument());
-                ctorPlans[i] = new ConstructorArgPlan(arg, constructorInputName(introspection, arg), ignored, nullTakesDefault);
+                ctorPlans[i] = new ConstructorArgPlan(FormattedValues.inputArgument(arg), constructorInputName(introspection, arg), ignored, nullTakesDefault);
             }
             List<PropertyPlan<T>> props = new ArrayList<>();
             for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
                 if (!property.isReadOnly() && !constructed.contains(property.getName()) && !isIgnored(property.getAnnotationMetadata())) {
-                    props.add(new PropertyPlan<>(property, property.asArgument(),
+                    props.add(new PropertyPlan<>(property, FormattedValues.inputArgument(property.asArgument()),
                             inputName(property.getAnnotationMetadata(), property.getName()),
                             nullTakesDefault(type, property.asArgument())));
                 }

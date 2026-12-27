@@ -41,15 +41,19 @@ import graphql.language.UnionTypeDefinition;
 import graphql.language.Value;
 import graphql.parser.InvalidSyntaxException;
 import graphql.parser.Parser;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLId;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -782,8 +786,67 @@ final class SchemaGenerator {
      * A field that a property or an accessor of the class of its type gives the value of.
      */
     private @Nullable FieldDefinition outputField(String typeName, String name, ClassElement type, @Nullable String description, Element at) {
-        Type<?> ref = outputRef(type, isNonNull(at, type), at, describeField(typeName, name));
+        AnnotationMetadata nullMeta = directionalMetadata(at, true);
+        ClassElement nullType = directionalType(at, type, true);
+        Type<?> ref = outputRef(nullType, isNonNull(nullMeta, at, nullType), at, describeField(typeName, name));
         return ref == null ? null : field(name, ref, description, at).build();
+    }
+
+    /**
+     * For a Java bean property with both a getter and a setter, returns metadata carrying only
+     * the requested direction's method (and setter parameter) annotations plus the backing field,
+     * so {@code @NonNull} on a getter does not leak to input types or vice versa.
+     */
+    static AnnotationMetadata directionalMetadata(Element at, boolean output) {
+        if (!(at instanceof PropertyElement property)) {
+            return at.getAnnotationMetadata();
+        }
+        var read = property.getReadMethod();
+        var write = property.getWriteMethod();
+        if (read.isEmpty() || write.isEmpty()) {
+            return at.getAnnotationMetadata();
+        }
+        AnnotationMetadata fieldMeta = property.getField()
+                .map(Element::getDeclaredMetadata)
+                .orElse(AnnotationMetadata.EMPTY_METADATA);
+        if (output) {
+            return new AnnotationMetadataHierarchy(read.get().getMethodAnnotationMetadata(), fieldMeta);
+        }
+        var setter = write.get();
+        AnnotationMetadata paramMeta = setter.getParameters().length == 1
+                ? setter.getParameters()[0].getDeclaredMetadata()
+                : AnnotationMetadata.EMPTY_METADATA;
+        return new AnnotationMetadataHierarchy(paramMeta, setter.getMethodAnnotationMetadata(), fieldMeta);
+    }
+
+    /**
+     * For a Java bean property with both a getter and a setter, returns the getter return type (for
+     * output) or setter parameter type (for input), falling back to the backing field type when the
+     * accessor declares no type-use nullability (for example {@code private List<@NonNull String>}).
+     */
+    static ClassElement directionalType(Element at, ClassElement fallback, boolean output) {
+        if (!(at instanceof PropertyElement property)) {
+            return fallback;
+        }
+        var read = property.getReadMethod();
+        var write = property.getWriteMethod();
+        if (read.isEmpty() || write.isEmpty()) {
+            return fallback;
+        }
+        ClassElement accessorType;
+        if (output) {
+            accessorType = read.get().getGenericReturnType();
+        } else {
+            var setter = write.get();
+            accessorType = setter.getParameters().length == 1 ? setter.getParameters()[0].getGenericType() : fallback;
+        }
+        if (!JavaTypes.hasTypeNullability(accessorType)) {
+            ClassElement fieldType = property.getField().map(FieldElement::getGenericType).orElse(null);
+            if (fieldType != null && JavaTypes.hasTypeNullability(fieldType)) {
+                return fieldType;
+            }
+        }
+        return accessorType;
     }
 
     private @Nullable String abstractType(ClassElement type, Element at, String what) {
@@ -1024,7 +1087,11 @@ final class SchemaGenerator {
     }
 
     private @Nullable Type<?> inputRef(ClassElement declared, Element element, String what) {
-        TypeUse use = typeUse(declared, isNonNull(element, declared), element, JavaTypes.unwrapInput(declared));
+        return inputRef(declared, isNonNull(element, declared), element, what);
+    }
+
+    private @Nullable Type<?> inputRef(ClassElement declared, boolean nonNull, Element element, String what) {
+        TypeUse use = typeUse(declared, nonNull, element, JavaTypes.unwrapInput(declared));
         return reference(use, inputType(use, element, what));
     }
 
@@ -1114,8 +1181,12 @@ final class SchemaGenerator {
      * @return whether an element declares its type non-null, or primitive
      */
     private static boolean isNonNull(Element element, ClassElement type) {
-        return !JavaTypes.isNullable(element, type)
-                && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(element, type));
+        return isNonNull(element.getAnnotationMetadata(), element, type);
+    }
+
+    private static boolean isNonNull(AnnotationMetadata metadata, Element scopeElement, ClassElement type) {
+        return !JavaTypes.isNullable(metadata, type)
+                && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(metadata, scopeElement, type));
     }
 
     private static boolean isRequired(ClassElement element, Element owner) {
@@ -1326,7 +1397,7 @@ final class SchemaGenerator {
                 constructedJavaNames.add(parameter.getName());
                 PropertyElement property = propertiesByJavaName.get(parameter.getName());
                 if (parameter.hasAnnotation(GraphQLIgnore.class)
-                        || property != null && property.hasAnnotation(GraphQLIgnore.class)) {
+                        || property != null && JavaTypes.isIgnoredInput(property)) {
                     // the schema validator reports one the input cannot be built without
                     continue;
                 }
@@ -1380,7 +1451,9 @@ final class SchemaGenerator {
         }
 
         private void add(String fieldName, ClassElement javaType, @Nullable String description, Element element) {
-            Type<?> ref = inputRef(javaType, element, "The " + what(fieldName));
+            AnnotationMetadata nullMeta = directionalMetadata(element, false);
+            ClassElement nullType = directionalType(element, javaType, false);
+            Type<?> ref = inputRef(nullType, isNonNull(nullMeta, element, nullType), element, "The " + what(fieldName));
             if (ref == null) {
                 return;
             }
