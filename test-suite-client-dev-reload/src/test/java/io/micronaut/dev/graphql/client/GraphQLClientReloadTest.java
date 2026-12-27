@@ -519,7 +519,10 @@ class GraphQLClientReloadTest {
             // a link to a link, neither of which the runtime watches
             Path directory = Files.createDirectories(project.resolve("clients"));
             Files.writeString(directory.resolve("schema.graphqls"), SCHEMA);
-            Files.createSymbolicLink(directory.resolve("query.graphql"), Path.of("../src/main/resources/shared/query.graphql"));
+            // through a linked directory, whose parent is that of the directory it leads to
+            Path queries = Files.createDirectories(project.resolve("src/main/resources/shared/queries"));
+            Files.createSymbolicLink(directory.resolve("alias"), queries);
+            Files.createSymbolicLink(directory.resolve("query.graphql"), Path.of("alias/../query.graphql"));
             Files.createSymbolicLink(directory.resolve("book.graphql"), Path.of("query.graphql"));
             harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=clients");
             startSources(harness, "schema.graphqls");

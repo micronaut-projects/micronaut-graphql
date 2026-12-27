@@ -211,7 +211,7 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     private static Path realPath(Path path, int links) {
-        Path absolute = path.toAbsolutePath().normalize();
+        Path absolute = path.toAbsolutePath();
         try {
             return absolute.toRealPath();
         } catch (IOException _) {
@@ -219,7 +219,8 @@ final class DevelopmentGraphQLClientReloader {
             if (directory == null) {
                 return absolute;
             }
-            Path real = realPath(directory, links).resolve(directory.relativize(absolute));
+            // the links of the directory are followed first: the parent of a linked one is that of where it leads to
+            Path real = realPath(directory, links).resolve(absolute.getFileName()).normalize();
             if (links > 0 && Files.isSymbolicLink(real)) {
                 try {
                     // the file that it leads to was deleted
