@@ -1,0 +1,6 @@
+This appendix contains breaking changes, upgrade notes, release history, guides, and repository links.
+
+* <<breaks, Breaking Changes>> — notable changes in Micronaut GraphQL 6.0.
+* <<releaseHistory, Release History>> — links to published release notes.
+* <<graphqlGuides, Guides>> — step-by-step Micronaut Guides.
+* <<repository, Repository>> — source code on GitHub.

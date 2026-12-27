@@ -197,8 +197,10 @@ final class FormatMapping {
                 targets.add(parameter);
             }
         }
+        // before it is described by the format of the object type
+        Optional<String> description = description(property);
         if (map(sources, property.getGenericType(), targets, property, graphQL, context)) {
-            applySplitInputFormat(property, targets);
+            applySplitInputFormat(property, targets, description.orElse(null));
             return true;
         }
         return false;
@@ -209,26 +211,27 @@ final class FormatMapping {
      * {@code @NumberFormat} patterns or locales, records the setter's format in
      * {@link GraphQLInputFormat} so input parsing uses it while output formatting keeps the
      * getter's format.
+     *
+     * @param property    the property
+     * @param targets     the elements that have the format of the property
+     * @param description the description of the property without a format, if any
      */
-    private static void applySplitInputFormat(PropertyElement property, List<Element> targets) {
-        if (property.getReadMethod().isEmpty() || property.getWriteMethod().isEmpty()) {
+    private static void applySplitInputFormat(PropertyElement property, List<Element> targets, @Nullable String description) {
+        if (property.getReadMethod().isEmpty() || property.getWriteMethod().isEmpty()
+            // mapped already, as the classes of a module are, in each of its annotation processors
+            || targets.stream().anyMatch(target -> target.hasDeclaredAnnotation(GraphQLInputFormat.class))) {
             return;
         }
         List<Element> getterSources = new ArrayList<>(2);
         getterSources.add(property.getReadMethod().get());
         property.getField().ifPresent(getterSources::add);
-        List<Element> setterSources = new ArrayList<>(2);
-        MethodElement setter = property.getWriteMethod().get();
-        setterSources.addAll(List.of(setter.getParameters()));
-        setterSources.add(setter);
-
         ClassElement type = IdTypes.leaf(value(property.getGenericType()));
         boolean number = NUMBER_TYPES.contains(type.getName());
         if (!number && !DATE_TYPES.contains(type.getName())) {
             return;
         }
         Optional<AnnotationValue<Annotation>> outFmt = firstFormat(getterSources, number);
-        Optional<AnnotationValue<Annotation>> inFmt = firstFormat(setterSources, number);
+        Optional<AnnotationValue<Annotation>> inFmt = firstFormat(setterSources(property.getWriteMethod().get()), number);
         if (outFmt.isEmpty() || inFmt.isEmpty()) {
             return;
         }
@@ -237,9 +240,10 @@ final class FormatMapping {
         String inPattern = given(inFmt.get(), AnnotationMetadata.VALUE_MEMBER).orElse("");
         String inLocale = given(inFmt.get(), LOCALE).orElse("");
         if (!outPattern.equals(inPattern) || !outLocale.equals(inLocale)) {
+            String described = described(description, inPattern, inLocale);
             for (Element target : targets) {
                 target.annotate(GraphQLInputFormat.class, builder -> {
-                    builder.value(inPattern);
+                    builder.value(inPattern).member("description", described);
                     if (!inLocale.isEmpty()) {
                         builder.member("locale", inLocale);
                     }
@@ -265,6 +269,30 @@ final class FormatMapping {
             sources.add(setter);
             sources.addAll(List.of(setter.getParameters()));
         });
+        return sources;
+    }
+
+    /**
+     * @return the elements that may have the format that the input field of a property is parsed
+     * with, those of its setter first
+     */
+    static List<Element> inputSources(PropertyElement property) {
+        List<Element> sources = new ArrayList<>();
+        property.getWriteMethod().ifPresent(setter -> sources.addAll(setterSources(setter)));
+        for (Element source : sources(property)) {
+            if (!sources.contains(source)) {
+                sources.add(source);
+            }
+        }
+        return sources;
+    }
+
+    /**
+     * @return the elements of a setter that may have its format: its parameter, and itself
+     */
+    private static List<Element> setterSources(MethodElement setter) {
+        List<Element> sources = new ArrayList<>(List.of(setter.getParameters()));
+        sources.add(setter);
         return sources;
     }
 
@@ -378,8 +406,7 @@ final class FormatMapping {
             locale.ifPresent(value -> target.annotate(GraphQLFormatLocale.class, builder -> builder.value(value)));
             target.annotate(GraphQLScalar.class, builder -> builder.value("String"));
         }
-        String described = Stream.of(pattern, locale.orElse("")).filter(value -> !value.isEmpty()).collect(Collectors.joining(" "));
-        describe(sources, targets, describes, described);
+        describe(sources, targets, describes, described(null, pattern, locale.orElse("")));
     }
 
     /**
@@ -415,9 +442,7 @@ final class FormatMapping {
      * annotations of the field and the accessors of a property are not merged.
      */
     private static void describe(List<Element> sources, List<Element> targets, Element describes, String described) {
-        String description = description(describes)
-            .map(value -> value + " (" + described + ")")
-            .orElse(described);
+        String description = described(description(describes).orElse(null), described);
         if (description.isEmpty()) {
             return;
         }
@@ -425,6 +450,14 @@ final class FormatMapping {
             source.removeAnnotation(GraphQLDescription.class);
         }
         targets.get(0).annotate(GraphQLDescription.class, builder -> builder.value(description));
+    }
+
+    /**
+     * @return a description, if any, followed by the parts of a format that are not empty
+     */
+    private static String described(@Nullable String description, String... format) {
+        String formatted = Stream.of(format).filter(value -> !value.isEmpty()).collect(Collectors.joining(" "));
+        return description == null ? formatted : description + " (" + formatted + ")";
     }
 
     /**
@@ -520,10 +553,15 @@ final class FormatMapping {
     record ValueFormat(String pattern, @Nullable Locale locale) {
 
         /**
-         * @param element an element whose format has been mapped
-         * @return its format
+         * @param element an argument or an input field whose format has been mapped
+         * @return the format that its value is parsed with
          */
         static ValueFormat of(Element element) {
+            AnnotationValue<GraphQLInputFormat> input = element.getAnnotation(GraphQLInputFormat.class);
+            if (input != null) {
+                return new ValueFormat(input.stringValue().orElse(""),
+                    input.stringValue(LOCALE).filter(tag -> !tag.isEmpty()).map(Locale::forLanguageTag).orElse(null));
+            }
             return new ValueFormat(element.stringValue(Format.class).orElse(""),
                 element.stringValue(GraphQLFormatLocale.class).map(Locale::forLanguageTag).orElse(null));
         }

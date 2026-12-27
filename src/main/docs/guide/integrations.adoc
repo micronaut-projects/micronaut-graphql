@@ -1,0 +1,5 @@
+This section covers integrations and tools for Micronaut GraphQL:
+
+* <<microprofile, MicroProfile GraphQL>> — compile-time support for MicroProfile GraphQL annotations and configuration.
+* <<graphiql, GraphiQL>> — embedded interactive GraphQL IDE.
+* <<testing, Testing>> — testing the API with `GraphQLTester`.
