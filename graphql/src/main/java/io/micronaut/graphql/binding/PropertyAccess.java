@@ -19,6 +19,7 @@ import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
@@ -148,11 +149,9 @@ public final class PropertyAccess {
     private static RecordComponent[] recordComponents(Class<?> type) {
         try {
             return type.getRecordComponents();
-        } catch (LinkageError e) {
-            throw e;
         } catch (Error e) {
-            if (e.getClass().getSimpleName().equals("UnsupportedFeatureError")) {
-                // what a native image throws for a record that is not registered for reflection
+            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof VirtualMachineError)) {
+                // an error of its own for a record that is not registered for reflection
                 throw new LinkageError("The components of the record " + type.getName() + " are not registered for reflection", e);
             }
             throw e;
