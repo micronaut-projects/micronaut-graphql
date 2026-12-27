@@ -223,18 +223,21 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
             wirings << [(type == "long" ? "Long" : "BigInteger"): ["BigDecimal"], BigDecimal: []]
         }
 
+        and: "a fraction for a type of integers is left to the scalar that the schema names"
+        Closure<Boolean> isUnread = { String number, String literal ->
+            boolean integer = new BigDecimal(number).stripTrailingZeros().scale() <= 0
+            wirings.any { (!it || integer) && !wiredReads(scalar, literal, it) }
+        }
+
         when:
         Map<String, Value> accepted = numbers.collectEntries { [it, literal(scalar, it, javaType)] }.findAll { it.value != null }
-        List<String> unread = accepted.findAll { number, value ->
-            boolean integer = new BigDecimal(number).stripTrailingZeros().scale() <= 0
-            wirings.any { (!it || integer) && !wiredReads(scalar, AstPrinter.printAst(value), it) }
-        }*.key
+        List<String> unread = accepted.findAll { number, value -> isUnread(number, AstPrinter.printAst(value)) }*.key
         List<String> unreadInFile = accepted.collectMany { number, value ->
             BigDecimal decimal = new BigDecimal(number)
             [number, decimal.toString(), decimal.toPlainString(), decimal.stripTrailingZeros().toString(), decimal.toEngineeringString()]
                     .collectMany { [it, '"' + it + '"'] }.unique()
                     .findAll { written -> parsed(written).with { it != null && SchemaValidator.isSameDefault(value, it, scalar, javaType) } }
-                    .findAll { written -> !wiredReads(scalar, written, NOT_RENAMED) }
+                    .findAll { written -> isUnread(number, written) }
         }
 
         then:
@@ -249,22 +252,28 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
 
     void "a schema file with a number that the scalar does not read fails the build: #type on #scalar, #literal"() {
         expect:
-        !wiredReads(scalar, literal, NOT_RENAMED)
+        !wiredReads(scalar, literal, renamed)
         refusals(type, scalar, value, literal, false, false)[0].contains("has the default value " + literal + " in the schema, but the @Bindable of value gives it " + expected)
 
         where:
-        type                   | scalar       | value   | literal  | expected
-        "java.math.BigInteger" | "BigInteger" | "1" + "0" * 100 | "1E+100" | '"1' + "0" * 100 + '"'
-        "java.math.BigInteger" | "BigInteger" | "100"   | "1E+2"   | "100"
-        "long"                 | "Long"       | "10"    | "10.0"   | "10"
+        type                   | scalar       | value   | renamed                                    | literal  | expected
+        "java.math.BigInteger" | "BigInteger" | "1" + "0" * 100 | NOT_RENAMED                        | "1E+100" | '"1' + "0" * 100 + '"'
+        "java.math.BigInteger" | "BigInteger" | "100"   | NOT_RENAMED                                | "1E+2"   | "100"
+        "long"                 | "Long"       | "10"    | NOT_RENAMED                                | "10.0"   | "10"
+        "long"                 | "BigDecimal" | "100"   | [Long: ["BigDecimal"], BigDecimal: []]     | "1E+2"   | "100"
+        "java.math.BigInteger" | "BigDecimal" | "1e100" | [BigInteger: ["BigDecimal"], BigDecimal: []] | "1E+100" | '"1' + "0" * 100 + '"'
     }
 
-    void "a schema file may write a number that is too long for a literal with an exponent or as a string: #literal"() {
+    void "a schema file may write a number that is too long for a literal with an exponent or as a string: #type, #literal"() {
         expect:
-        refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false) == [null]
+        refusals(type, "BigDecimal", "1e400", literal, false, false) == [null]
 
         where:
-        literal << ["1E+400", '"1E+400"', "10e399", '"1' + '0' * 400 + '"']
+        type                   | literal
+        "java.math.BigDecimal" | "1E+400"
+        "java.math.BigDecimal" | "10e399"
+        "java.math.BigInteger" | '"1E+400"'
+        "java.math.BigInteger" | '"1' + '0' * 400 + '"'
     }
 
     void "a schema file with another number than one that is too long for a literal fails the build: #literal"() {
@@ -272,7 +281,7 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false)[0].contains("has the default value " + literal + " in the schema")
 
         where:
-        literal << ["1E+401", '"ten"', "true"]
+        literal << ["1E+401", '"1E+401"', '"ten"', "true"]
     }
 
     void "a default value of a type that has no scalar to rename fails the build under a scalar of the application: #type on #scalar"() {

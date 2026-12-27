@@ -357,7 +357,8 @@ final class BindableDefaults {
 
     /**
      * Whether the scalar of an input field reads a number as a schema file writes it. A scalar of
-     * integers reads no literal with a fraction or an exponent, even if it is an integer.
+     * integers reads no literal with a fraction or an exponent, even if it is an integer, and the
+     * scalar of a Java type of integers can be one, whatever its name.
      *
      * @param literal  a number, or a string with one
      * @param scalar   the name of the scalar
@@ -370,10 +371,9 @@ final class BindableDefaults {
         }
         return !(literal instanceof FloatValue decimal) || switch (scalar) {
             case "Float" -> true;
-            case "BigDecimal" -> isInLimits(decimal.getValue());
             case "Int", "Long", "BigInteger" -> false;
-            // the scalar of the Java type, under another name
-            default -> !isIntegral(JavaTypes.resolved(JavaTypes.unwrapInput(declared)));
+            default -> isInLimits(decimal.getValue()) && (decimal.getValue().stripTrailingZeros().scale() > 0
+                    || !isIntegral(JavaTypes.resolved(JavaTypes.unwrapInput(declared))));
         };
     }
 
