@@ -195,9 +195,7 @@ public class GraphQLController {
         // request could be one that a browser sends cross-origin, with cookies, without a CORS
         // preflight: a form post, a text/plain body, or a POST with no body at all.
         if (!json && !(httpConfiguration.isLegacyContentTypes() && APPLICATION_GRAPHQL_TYPE.equals(contentType))) {
-            return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
-                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"
-                    : "GraphQL POST requests must use the " + APPLICATION_JSON + " content type"));
+            return CompletableFuture.completedFuture(unsupportedContentType());
         }
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody(httpRequest), body -> {
@@ -220,36 +218,18 @@ public class GraphQLController {
         }, null);
     }
 
+    private MutableHttpResponse<byte[]> unsupportedContentType() {
+        return statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
+                ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"
+                : "GraphQL POST requests must use the " + APPLICATION_JSON + " content type");
+    }
+
     private CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
         // a filter may continue with a wrapper of the request received, which is not a server
         // request itself: unless it sets a body, the bytes received are still the body
         ServerHttpRequest<?> serverRequest = setsBody(httpRequest) ? null : serverRequest(httpRequest);
         if (serverRequest != null) {
-            // the body is decoded from the buffer it arrived in, without converting it to a String
-            CompletableFuture<byte[]> bytes = new CompletableFuture<>();
-            serverRequest.byteBody().buffer().whenComplete((body, e) -> {
-                if (e != null) {
-                    bytes.completeExceptionally(e);
-                } else if (bytes.isDone()) {
-                    // the response was cancelled while the body was buffered: release it unread
-                    body.close();
-                } else {
-                    byte[] data;
-                    try {
-                        data = body.toByteArray();
-                    } catch (Throwable ex) {
-                        try {
-                            body.close();
-                        } catch (Throwable closeEx) {
-                            ex.addSuppressed(closeEx);
-                        }
-                        bytes.completeExceptionally(ex);
-                        return;
-                    }
-                    bytes.complete(data);
-                }
-            });
-            return bytes;
+            return readReceivedBody(serverRequest);
         }
         // the body that a filter set, which replaces the bytes received, or the body of a request
         // that is not a server request
@@ -269,6 +249,36 @@ public class GraphQLController {
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
+    }
+
+    /**
+     * Reads the body from the buffer it arrived in, without converting it to a String.
+     */
+    private static CompletionStage<byte[]> readReceivedBody(ServerHttpRequest<?> serverRequest) {
+        CompletableFuture<byte[]> bytes = new CompletableFuture<>();
+        serverRequest.byteBody().buffer().whenComplete((body, e) -> {
+            if (e != null) {
+                bytes.completeExceptionally(e);
+            } else if (bytes.isDone()) {
+                // the response was cancelled while the body was buffered: release it unread
+                body.close();
+            } else {
+                byte[] data;
+                try {
+                    data = body.toByteArray();
+                } catch (Throwable ex) {
+                    try {
+                        body.close();
+                    } catch (Throwable closeEx) {
+                        ex.addSuppressed(closeEx);
+                    }
+                    bytes.completeExceptionally(ex);
+                    return;
+                }
+                bytes.complete(data);
+            }
+        });
+        return bytes;
     }
 
     /**

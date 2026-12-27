@@ -415,6 +415,15 @@ final class InputConverter {
         }
 
         T bean = plan.instantiate(arguments, masks);
+        setProperties(bean, plan, values, typeVariables, objectType, environment, depth);
+        return bean;
+    }
+
+    /**
+     * Sets the properties of an input object that its constructor does not.
+     */
+    private <T> void setProperties(T bean, InputPlan<T> plan, Map<?, ?> values, Map<String, Argument<?>> typeVariables,
+                                   @Nullable GraphQLInputObjectType objectType, @Nullable DataFetchingEnvironment environment, int depth) {
         for (PropertyPlan<T> propPlan : plan.writableProperties) {
             Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
             if (values.containsKey(propPlan.graphQLName)) {
@@ -427,7 +436,6 @@ final class InputConverter {
                 propPlan.property.set(bean, InputValue.omitted());
             }
         }
-        return bean;
     }
 
     /**
