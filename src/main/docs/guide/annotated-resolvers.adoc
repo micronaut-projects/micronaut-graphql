@@ -134,7 +134,7 @@ The processor lists the resolver methods of each module, schema-first or code-fi
 +Query.count = example.CountApi#count()
 ----
 
-A line shows the access rule that applies to the method, its own or else that of its class, and the executor of `@ExecuteOn`. Their values are in quotes, with the escapes of a Java string for a quote, a backslash, a line break and any other character that is not visible. A placeholder, such as `${app.role}`, is not resolved. A field without a line is read from a property, or resolved by a dependency, whose own file lists it. The application does not read the file.
+A line shows the access rule that applies to the method, its own or else that of its class, and the executor of `@ExecuteOn`. Their values are in quotes, with the escapes of a Java string for a quote, a backslash, a line break and any other character that is not visible. A placeholder, such as `${app.role}`, is not resolved. The file lists the annotated resolver methods of the module, and not how the application resolves each field. A field without a line is read from a property, resolved by a dependency, whose own file lists it, or resolved by a data fetcher that a `RuntimeWiringConfigurer` registers, which also replaces the method of a field that has a line. The application does not read the file.
 
 [[recompiling-sdl]]
 == Recompiling when an SDL file changes
