@@ -4,6 +4,21 @@ Add the annotation processor:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add it to the compile classpath instead, as described in <<scala-setup, Setup>>. Pass the options of the processor to the compiler plugin, with `-P:micronaut-scala:` in place of the `-A` of `javac`:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileScala") {
+    scalaCompileOptions.additionalParameters.add("-P:micronaut-scala:micronaut.graphql.schema.mode=schema-first")
+    inputs.dir("src/main/resources/graphql") // <1>
+}
+----
+<1> Recompiles the classes when an SDL file changes, as <<recompiling-sdl, below>>.
+--
+
 In Kotlin, add it to the `ksp` configuration with KSP, or to the `kapt` configuration with kapt. With KSP, pass the processor options with `ksp { arg(...) }`, and declare the schema directory as an input of `kspKotlin`, as <<recompiling-sdl, below>>.
 
 The processor supports incremental compilation: with Gradle, pass `-Amicronaut.processing.incremental=true` to `javac`, or `kapt { arguments { arg("micronaut.processing.incremental", "true") } }` to kapt, as the Micronaut Gradle plugin does; KSP compiles incrementally with `ksp.incremental=true`, its default. An incremental compilation reads the resolvers of all the `@GraphQLApi` classes, the unchanged ones included, and compiles a module again when the GraphQL module of a dependency changes. When a dependency that had no `@GraphQLApi` classes gets some, compile the modules that depend on it again from clean: Gradle does not tell the processor about a class that is new on the classpath.
