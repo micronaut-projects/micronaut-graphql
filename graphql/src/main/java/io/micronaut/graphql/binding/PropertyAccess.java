@@ -110,11 +110,35 @@ public final class PropertyAccess {
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
         Set<Class<?>> hierarchy = hierarchy(type);
         for (Class<?> current : hierarchy) {
+            checkReflection(current);
             own = own.and(declaredAccess(current, propertyName, accessors));
         }
         // the annotation of a property takes precedence over an annotation of the type
         return own != Access.NONE ? own == Access.RESTRICTED
                 : hierarchy.stream().anyMatch(current -> access(current) == Access.RESTRICTED);
+    }
+
+    /**
+     * A native image gives a type that is not registered for reflection no methods or fields, as if
+     * it declared none.
+     *
+     * @throws LinkageError if the members of the type cannot be read
+     */
+    private static void checkReflection(Class<?> type) {
+        if (NativeImageUtils.inImageRuntimeCode() && !type.getName().startsWith("java.") && !isRegistered(type)) {
+            throw new LinkageError(type.getName() + " is not registered for reflection");
+        }
+    }
+
+    private static boolean isRegistered(Class<?> type) {
+        try {
+            Class.forName(type.getName(), false, type.getClassLoader());
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+        // a class has a constructor at least, but an interface may declare nothing
+        return type.isInterface() || type.getDeclaredConstructors().length > 0 || type.getDeclaredMethods().length > 0
+                || type.getDeclaredFields().length > 0;
     }
 
     /**
