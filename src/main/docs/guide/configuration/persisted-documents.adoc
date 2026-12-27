@@ -35,7 +35,7 @@ A manifest lists the documents the application trusts, which a request names in 
 {"documentId": "sha256:ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38", "variables": {}}
 ----
 
-A request cannot have both a `query` and a `documentId`. The manifest is a JSON object of documents by identifier, as the client preset of GraphQL Code Generator writes, or an Apollo persisted query manifest. By default, `META-INF/graphql/persisted-documents.json` is read from the classpath if it exists. Configure others with:
+A request cannot have both a `query` and a `documentId`, nor a `documentId` together with a `persistedQuery` extension. The manifest is a JSON object of documents by identifier, as the client preset of GraphQL Code Generator writes, or an Apollo persisted query manifest. By default, `META-INF/graphql/persisted-documents.json` is read from the classpath if it exists. Configure others with:
 
 [configuration]
 ----

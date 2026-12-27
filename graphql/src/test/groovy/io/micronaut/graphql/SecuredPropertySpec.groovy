@@ -192,6 +192,23 @@ class SecuredPropertySpec extends Specification {
         "a superclass" | new RestrictedBaseAccount("alice", 1)
     }
 
+    void "a rule that an annotation names twice is read once: #account.class.simpleName"() {
+        given: "types that are not introspected, whose annotations are read by reflection"
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { balance } }"))
+
+        then:
+        result.data == [accounts: [[balance: balance]]]
+        result.errors*.errorType == errors
+
+        where:
+        account                              | balance | errors
+        new TwiceSecuredAccount("alice", 1)  | null    | [GraphQLErrorType.FORBIDDEN]
+        new TwiceAnonymousAccount("alice", 1) | 1      | []
+    }
+
     private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
         RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
                 .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(resolver)))
@@ -285,6 +302,36 @@ class SecuredPropertySpec extends Specification {
         }
 
         @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    static class TwiceSecuredAccount {
+        final String owner
+        private final Integer balance
+
+        TwiceSecuredAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Secured(["ADMIN", "ADMIN"])
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    static class TwiceAnonymousAccount {
+        final String owner
+        private final Integer balance
+
+        TwiceAnonymousAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Secured(["isAnonymous()", "isAnonymous()"])
         Integer getBalance() {
             return balance
         }
