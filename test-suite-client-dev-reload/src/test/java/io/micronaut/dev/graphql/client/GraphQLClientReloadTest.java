@@ -24,6 +24,9 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.env.DevelopmentMode;
 import io.micronaut.dev.tck.ReloadHarness;
 import io.micronaut.dev.tck.ReloadTck;
+import io.micronaut.graphql.client.annotation.GraphQLClient;
+import io.micronaut.graphql.client.interceptor.PreparedOperation;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -42,9 +45,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -67,6 +72,28 @@ class GraphQLClientReloadTest {
 
         @io.micronaut.serde.annotation.Serdeable
         public record Book(String title) {
+        }
+        """;
+
+    /**
+     * An interface that the client reads by the type name, which the annotation processor adds to the document.
+     */
+    private static final String BOOK_INTERFACE = """
+        package example;
+
+        import com.fasterxml.jackson.annotation.JsonTypeInfo;
+        import com.fasterxml.jackson.annotation.JsonTypeName;
+        import io.micronaut.serde.annotation.Serdeable;
+
+        @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")
+        @Serdeable
+        public sealed interface Book {
+            String title();
+
+            @JsonTypeName("Novel")
+            @Serdeable
+            record Novel(String title) implements Book {
+            }
         }
         """;
 
@@ -193,6 +220,30 @@ class GraphQLClientReloadTest {
             await("The document compiles again", () -> harness.runtime().lastFailure().isEmpty());
             assertEquals(generation, harness.generation());
             assertEquals("first", title(harness));
+        }
+    }
+
+    @Test
+    void aCompiledDocumentThatTheProcessorAddsTheTypeNameToIsNotStale() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource(SCHEMA_FILE, "type Query { book: Book } interface Book { title: String subtitle: String }"
+                + " type Novel implements Book { title: String subtitle: String }");
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            startSources(harness, "schema.graphqls", CLIENT, BOOK_INTERFACE);
+
+            // the client sends another document than the one of the file, which it was compiled with all the same
+            for (String document : List.of(CHANGED_DOCUMENT, DOCUMENT)) {
+                int generation = harness.generation();
+                harness.resource(DOCUMENT_FILE, document);
+                harness.reload();
+                harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+                assertEquals(document.replace("{ book { ", "{ book { __typename "), sentDocument(harness));
+                harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            }
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
+        } finally {
+            detachAppender(appender);
         }
     }
 
@@ -465,8 +516,12 @@ class GraphQLClientReloadTest {
     }
 
     private void startSources(ReloadHarness harness, String schema, String client) {
+        startSources(harness, schema, client, BOOK);
+    }
+
+    private void startSources(ReloadHarness harness, String schema, String client, String book) {
         harness.property("micronaut.server.port", "-1");
-        harness.source("example.Book", BOOK);
+        harness.source("example.Book", book);
         harness.source("example.BookClient", client.formatted(serviceUrl(), schema));
         harness.source("example.Caller", CALLER);
         harness.start();
@@ -478,6 +533,16 @@ class GraphQLClientReloadTest {
 
     private static String title(ReloadHarness harness) {
         return (String) harness.context().getBean(Supplier.class).get();
+    }
+
+    /**
+     * The document that the client sends. The client is not called for it: the threads of this test do not have the class
+     * loader of the application as their context class loader, with which the subtypes of an interface are looked for.
+     */
+    private static String sentDocument(ReloadHarness harness) {
+        return harness.context().getBeanDefinitions(Qualifiers.byStereotype(GraphQLClient.class)).iterator().next()
+            .getExecutableMethods().iterator().next()
+            .stringValue(PreparedOperation.class, "document").orElseThrow();
     }
 
     private static ListAppender<ILoggingEvent> attachAppender() {

@@ -1,6 +1,6 @@
 [versions]
 managed-graphql-java = "26.2"
-managed-graphql-java-extended-scalars = "24.0"
+managed-graphql-java-extended-scalars = "24.1"
 managed-microprofile-graphql = "2.0"
 
 graal-svm = "25.0.5"

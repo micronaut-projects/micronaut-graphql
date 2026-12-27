@@ -208,7 +208,9 @@ final class DevelopmentGraphQLClientReloader {
         for (BeanDefinition<Object> client : clients) {
             for (ExecutableMethod<Object, ?> method : client.getExecutableMethods()) {
                 String name = documentName(method);
-                String compiled = method.stringValue(PreparedOperation.class, "sha256").orElse("");
+                // the document that is sent has another hash when the processor added the type name to it
+                String compiled = method.stringValue(PreparedOperation.class, "sourceSha256").filter(hash -> !hash.isEmpty())
+                    .or(() -> method.stringValue(PreparedOperation.class, "sha256")).orElse("");
                 if (!compiled.isEmpty() && directories.stream()
                         .anyMatch(directory -> isDocument(file, directory, name) && !isHidden(file, directory, name)
                             && !compiled.equals(sha256(document(directory, name))))) {

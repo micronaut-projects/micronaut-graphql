@@ -71,7 +71,7 @@ Do not put the user, or anything else that belongs to one connection, in the `We
 
 The payload of the `connection_init` message is in the `GraphQLContext` of every operation of the connection too, under `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY` (an empty map when the client sent none), and the `WebSocketSession` under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY`. The `GraphQLContext` is built by the executor, after the api:graphql.GraphQLInterceptor[] beans have run, so `@ContextValue` is for resolver parameters, not for interceptors.
 
-A client must negotiate the `graphql-transport-ws` subprotocol: a connection that did not is closed with `4406`. A message larger than 64 KiB closes the connection with `1009`.
+A client must negotiate the `graphql-transport-ws` subprotocol: a connection that did not is closed with `4406`. For clients of the older `subscriptions-transport-ws` protocol, see <<legacy-websocket, The older Apollo protocol>>. A message larger than 64 KiB closes the connection with `1009`.
 
 A `subscribe` message sent before any `connection_init` message closes the socket with code `4401`. Once the client has sent `connection_init`, no further message is read until the interceptors have finished: a `subscribe` message sent meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, the socket is closed and the waiting messages never run. If the interceptors have not finished when `connection-init-wait-timeout` elapses, the connection is closed with `4408` and the interceptors are cancelled. A duplicate `connection_init` message closes it with `4429`.
 
@@ -85,6 +85,34 @@ Field errors that occur while producing data are emitted inside a `next` message
 A field error also fails an event of a subscription, and so ends it, when every field above the one that failed is non-null, up to the subscription field, as in `bookAdded: Book!` with `title: String!`. GraphQL Java then gives no result for the event: the client gets an `error` message, or, over <<http-sse, server-sent events>>, a last `next` event with the default error message, and not the events after it. The exception of the field is lost: it is not logged, and no api:graphql.GraphQLExceptionHandler[] or api:graphql.GraphQLExceptionResolver[] is called for it; the log has only the path of the subscription field. Make the subscription field nullable, as in `bookAdded: Book`: the event is then sent with `null` and its errors, whose exceptions are handled as those of a query are, and the later events arrive.
 
 IMPORTANT: *Authentication and token expiration*: Credentials verified during the WebSocket HTTP upgrade (including JWTs) or inside `GraphQLWsConnectionInterceptor` are bound to the session when the connection starts. A long-lived subscription does not automatically abort if a token expires after the connection is established; if you require periodic re-validation or session expiration, enforce it explicitly in your `GraphQLInterceptor`, resolver logic, or WebSocket session lifecycle.
+
+[[legacy-websocket]]
+== The older Apollo protocol
+
+The Apollo `subscriptions-transport-ws` protocol, whose WebSocket subprotocol is `graphql-ws`, was removed in 5.0. If released clients still use it, serve it with a `@ServerWebSocket` of your own that has `subprotocols = "graphql-ws"`. Each message is a JSON object with a `type`:
+
+[cols="1,2"]
+|===
+|The client sends |The handler does
+
+|`connection_init`, which can have a `payload`
+|Accepts the connection and sends `connection_ack`. Clients can wait for it before they send `start`, and a `start` that comes earlier has to wait for it too. To refuse the connection, send `connection_error` and close it.
+
+|`start`, with an `id`, and a `payload` with `query`, `variables`, `operationName` and `extensions`
+|Runs the operation. Sends a `data` message for each result, with the result as its `payload`, then one `complete` message. A query or a mutation has one result. A result without data, such as that of an invalid document, or the failure of a subscription, is an `error` message instead, whose `payload` is one error object with a `message`. It ends the operation, without `complete`. Each of these messages has the `id` of the `start` message.
+
+|`stop`, with the `id` of the operation
+|Cancels the operation.
+
+|`connection_terminate`
+|Closes the connection.
+|===
+
+* Run each operation with api:graphql.GraphQLExecutor[]. Build the api:graphql.GraphQLRequest[] with `transport(GraphQLRequest.Transport.WEBSOCKET)` and with `httpRequest(...)` of the upgrade request. The data of a subscription's result is a `Publisher` of results.
+* Subscribe to that `Publisher` in the handler, and do not return it from the `@OnMessage` method. Micronaut cancels a returned publisher after its first item, and reads no further message of the connection until a returned publisher has ended, so a `stop` message would have to wait.
+* Check the `Origin` header, limit the time to `connection_init` and the number of operations, and cancel them when the connection closes. The settings under `graphql.graphql-ws` and the `GraphQLWsConnectionInterceptor` beans do not apply to your handler. If `connection_init` authenticates a user, put it in the `GraphQLContext` of each operation, under `GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY`, with `configureExecutionInput` of the request.
+* Keep the connection open with WebSocket ping frames, which `WebSocketSession.sendPingAsync` sends and the client's WebSocket library answers. Clients do not answer the `ka` message of this protocol, so it does not stop the server from closing the connection after its <<graphql-ws-keep-alive, read idle timeout>>.
+* If the clients connect to `/graphql-ws`, move the module's own endpoint with `graphql.graphql-ws.path`.
 
 == Examples
 

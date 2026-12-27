@@ -66,6 +66,12 @@ public class StubGraphQLApi {
             // the JSON of the patch, as a text
             return graphql(HttpStatus.OK, "{\"data\":{\"updateBook\":" + write(write(variables.get("patch"))) + "}}");
         }
+        if (query.contains("items")) {
+            // as a service does, the type is named only when the document asks for it
+            boolean typed = query.contains("__typename");
+            return graphql(HttpStatus.OK, "{\"data\":{\"items\":[{" + (typed ? "\"__typename\":\"Book\"," : "") + "\"title\":\"Excession\"},{"
+                + (typed ? "\"__typename\":\"Film\"," : "") + "\"minutes\":90}]}}");
+        }
         if (query.contains("fail")) {
             return graphql(HttpStatus.OK, "{\"errors\":[{\"message\":\"Boom\",\"path\":[\"fail\"]}],\"data\":{\"fail\":null}}");
         }
