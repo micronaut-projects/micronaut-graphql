@@ -119,8 +119,8 @@ public class GraphQLExecutionConfiguration {
     /**
      * Sets the timeouts of single fields, keyed by schema coordinate, {@code Type.field}. The type
      * is an object type, or an interface, which stands for each type that implements it, except the
-     * mutation type. The application does not start when no schema has such a field. A timeout of zero exempts the
-     * field from {@link #getFieldTimeout()}. Default none.
+     * mutation and the subscription type. The application does not start when no schema has such a
+     * field. A timeout of zero exempts the field from {@link #getFieldTimeout()}. Default none.
      *
      * @param fieldTimeouts the timeouts
      * @since 6.0.0

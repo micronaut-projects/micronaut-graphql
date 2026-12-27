@@ -1584,6 +1584,42 @@ class IncrementalDeliverySpec extends Specification {
         DEFERRED                                             | ["graphql.execution.field-timeouts.Book.slow": "200ms"] | "REQUEST_ERROR"
     }
 
+    void "the last payload that the caller gets gives the request its outcome, when #end and an interceptor makes it a #change"() {
+        given:
+        start(true, ["spec.incremental-last-payload": change, "spec.incremental-tracing": "true", "spec.incremental-metrics": "true",
+                "graphql.execution.timeout": timeout])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        state.release = new CountDownLatch(1)
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        CompletableFuture<List<DelayedIncrementalPartialResult>> payloads = Flux.from(result.incrementalItemPublisher).collectList().toFuture()
+        if (end == "the executor closes") {
+            assert eventually { state.slowCalls.get() == 1 }
+            executor.close()
+        }
+
+        then:
+        payloads.get(20, TimeUnit.SECONDS)*.hasNext() == [false]
+        payloads.get()[0].incremental[0].errors*.message == messages
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, outcome).timer()?.count() == 1
+        spans.finishedSpanItems.findAll { it.name == "query" }*.attributes*.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == [outcome]
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        end                   | timeout | change       || messages      | outcome
+        "the deadline passes" | "2s"    | "fallback"   || []            | "SUCCESS"
+        "the deadline passes" | "2s"    | "rewording"  || ["Try again"] | "TIMEOUT"
+        "the executor closes" | "30s"   | "fallback"   || []            | "SUCCESS"
+        "the executor closes" | "30s"   | "rewording"  || ["Try again"] | "CANCELLED"
+    }
+
     void "cancelling the payloads of an operation that defers fragments ends its request as cancelled"() {
         given:
         start(true, ["spec.incremental-metrics": "true"])

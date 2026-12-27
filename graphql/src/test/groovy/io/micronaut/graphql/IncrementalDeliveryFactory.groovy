@@ -20,10 +20,16 @@ import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.ExceptionWhileDataFetching
 import graphql.GraphQLContext
+import graphql.GraphQLError
+import graphql.GraphqlErrorBuilder
 import graphql.execution.DataFetcherResult
 import org.reactivestreams.Publisher
+import graphql.incremental.DeferPayload
+import graphql.incremental.DelayedIncrementalPartialResult
+import graphql.incremental.DelayedIncrementalPartialResultImpl
 import graphql.incremental.IncrementalExecutionResult
 import graphql.incremental.IncrementalExecutionResultImpl
+import graphql.incremental.IncrementalPayload
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -40,6 +46,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import groovy.transform.CompileStatic
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
@@ -217,6 +224,49 @@ class IncrementalDeliveryFactory {
                         .incrementalItemPublisher(Flux.empty())
                         .build()
             }
+        }
+    }
+
+    /**
+     * Changes the last payload of each result it intercepts, as the property says: to one without
+     * errors, or to one that tells the same errors in other words.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-last-payload")
+    static class LastPayloadInterceptor implements GraphQLInterceptor {
+        private final boolean fallback
+
+        LastPayloadInterceptor(@Property(name = "spec.incremental-last-payload") String change) {
+            fallback = change == "fallback"
+        }
+
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            chain.proceed(request).thenApply { result ->
+                def incremental = (IncrementalExecutionResult) result
+                (ExecutionResult) IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
+                        .incrementalItemPublisher(Flux.from(incremental.incrementalItemPublisher)
+                                .map { DelayedIncrementalPartialResult payload -> payload.hasNext() ? payload : change(payload) })
+                        .build()
+            }
+        }
+
+        private DelayedIncrementalPartialResult change(DelayedIncrementalPartialResult last) {
+            DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
+                    .incrementalItems(last.incremental.collect { IncrementalPayload item -> change(item) })
+                    .hasNext(false)
+                    .build()
+        }
+
+        private IncrementalPayload change(IncrementalPayload item) {
+            DeferPayload.Builder changed = DeferPayload.newDeferredItem().path(item.path).label(item.label)
+            if (fallback) {
+                return changed.data([slow: "fallback"]).build()
+            }
+            List<GraphQLError> errors = item.errors.collect { GraphQLError error ->
+                GraphqlErrorBuilder.newError().message("Try again").errorType(error.errorType).path(error.path).build()
+            }
+            changed.errors(errors).build()
         }
     }
 

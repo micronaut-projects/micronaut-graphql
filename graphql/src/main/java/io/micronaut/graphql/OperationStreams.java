@@ -143,19 +143,14 @@ final class OperationStreams {
         // cancelled, is not delivered
         Flux<DelayedIncrementalPartialResult> mapped = source.filter(payload -> !cancelled.get()).map(mapErrors);
         Flux<DelayedIncrementalPartialResult> payloads = stop.end(
-                        threads == null ? mapped : withinDeadline(mapped, executionInput, fragments, threads, unsubscribed, mapErrors, observing),
+                        threads == null ? mapped : withinDeadline(mapped, executionInput, fragments, threads, unsubscribed, mapErrors),
                         payload -> !payload.hasNext(),
                         subscribed,
                         () -> {
                             InFlightFetches.cancel(executionInput);
                             endOnShutdown.run();
                         },
-                        () -> {
-                            if (observing != null) {
-                                observing.stopped(GraphQLRequestOutcome.CANCELLED);
-                            }
-                            return mapErrors.apply(shutDown(fragments));
-                        })
+                        () -> mapErrors.apply(shutDown(fragments)))
                 // no payload follows one whose errors could not be mapped
                 .doOnError(error -> InFlightFetches.cancel(executionInput))
                 .doOnSubscribe(subscription -> subscribed.set(true))
@@ -326,8 +321,7 @@ final class OperationStreams {
                                                                          @Nullable DeferredFragments fragments,
                                                                          OwnThreads threads,
                                                                          AtomicReference<TimeoutSweeper.@Nullable Entry> unsubscribed,
-                                                                         UnaryOperator<DelayedIncrementalPartialResult> mapErrors,
-                                                                         @Nullable Observations observing) {
+                                                                         UnaryOperator<DelayedIncrementalPartialResult> mapErrors) {
         long deadlineNanos = threads.deadlineNanos();
         // what is left is measured when the payloads are subscribed, which a caller may do well
         // after it got the initial result, and again after each payload
@@ -359,9 +353,6 @@ final class OperationStreams {
             threads.stop();
             InFlightFetches.cancel(executionInput);
             threads.interrupt();
-            if (observing != null) {
-                observing.stopped(GraphQLRequestOutcome.TIMEOUT);
-            }
             return Mono.just(mapErrors.apply(timedOut(fragments, threads)));
         });
     }

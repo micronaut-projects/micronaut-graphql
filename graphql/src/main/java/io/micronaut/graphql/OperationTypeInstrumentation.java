@@ -254,16 +254,18 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         if (fetches != null && fetchState.hasDeferred() && fetchState.removeDeferred(parameters.getExecutionStepInfo().getPath())) {
             return environment -> fetchDeferred(dataFetcher, environment, fetches);
         }
-        boolean subscription = parameters.getExecutionContext().isSubscriptionOperation();
+        // the publisher of the root field gives the events. That of a field of an event gives its value
+        boolean source = fetches != null && parameters.getExecutionContext().isSubscriptionOperation()
+                && parameters.getExecutionStepInfo().getPath().getLevel() == 1;
         DataFetcher<?> fetcher = dataFetcher;
         if (fetches != null && !parameters.isTrivialDataFetcher()) {
-            fetcher = environment -> fetch(dataFetcher, environment, fetches, !subscription);
+            fetcher = environment -> fetch(dataFetcher, environment, fetches, !source);
         }
-        if (fetches != null && subscription && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+        if (source) {
             // only the executor, which holds the fetches, reports the failure that is recorded
-            DataFetcher<?> source = fetcher;
+            DataFetcher<?> events = fetcher;
             GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
-            return environment -> recordingFailure(source.get(environment), context);
+            return environment -> recordingFailure(events.get(environment), context);
         }
         return fetcher;
     }
