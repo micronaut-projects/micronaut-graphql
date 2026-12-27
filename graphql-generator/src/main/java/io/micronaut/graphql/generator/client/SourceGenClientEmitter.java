@@ -171,7 +171,10 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         return switch (typeRef) {
             case TypeRef.Primitive primitive -> toPrimitive(primitive.name());
             case TypeRef.ClassRef classRef -> {
-                ClassTypeDef raw = ClassTypeDef.of(classRef.qualifiedName(), classRef.nested());
+                TypeDef raw = classRef.nested() ? null : JavaTypeSyntax.parse(classRef.qualifiedName());
+                if (raw == null) {
+                    raw = ClassTypeDef.of(classRef.qualifiedName(), classRef.nested());
+                }
                 yield classRef.nullable() && nullability == NullabilityMode.JSPECIFY
                     ? raw.annotated(NULLABLE_DEF)
                     : raw;
