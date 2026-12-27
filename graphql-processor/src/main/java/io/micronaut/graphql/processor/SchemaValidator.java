@@ -42,7 +42,6 @@ import graphql.parser.Parser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
 import io.micronaut.core.annotation.AnnotationMetadata;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -1150,7 +1149,7 @@ final class SchemaValidator {
         for (ParameterElement parameter : constructorParameters(type)) {
             parameters.add(parameter.getName());
             PropertyElement property = byJavaName.get(parameter.getName());
-            if (parameter.hasAnnotation(GraphQLIgnore.class)
+            if (JavaTypes.isIgnoredInput(parameter)
                     || property != null && JavaTypes.isIgnored(type, parameter.getName())) {
                 checkIgnoredParameter(parameter, type, typeName);
                 continue;

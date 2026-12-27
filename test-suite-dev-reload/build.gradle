@@ -24,7 +24,7 @@ dependencies {
     testImplementation(platform(mnTest.micronaut.test.bom))
     testImplementation(mnTest.junit.jupiter.api)
     testRuntimeOnly(mnTest.junit.jupiter.engine)
-    testRuntimeOnly('org.junit.platform:junit-platform-launcher')
+    testRuntimeOnly(mnTest.junit.platform.launcher)
     // the reloader's warnings are read through a logback appender
     testImplementation(mnLogging.logback.classic)
 }

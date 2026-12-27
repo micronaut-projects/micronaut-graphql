@@ -743,7 +743,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         Boolean isRefreshable = refreshable;
         if (isRefreshable == null) {
             isRefreshable = beanContext.findProxyTargetBeanDefinition(GraphQL.class, null).isPresent();
-            refreshable = isRefreshable;
+            if (!recreatable) {
+                refreshable = isRefreshable;
+            }
         }
         if (isRefreshable) {
             // a refreshable bean is replaced on refresh, so it is resolved every time

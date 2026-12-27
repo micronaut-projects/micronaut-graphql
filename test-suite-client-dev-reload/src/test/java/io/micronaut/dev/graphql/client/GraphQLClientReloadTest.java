@@ -154,6 +154,13 @@ class GraphQLClientReloadTest {
     static void initializeNetty() {
         // loaded here, Netty does not keep the classes of the first generation: see GraphQLReloadTest
         PlatformDependent.hasUnsafe();
+        // Parent-tier bean definitions whose static $FAILURE records a missing optional class
+        // (such as $HealthResultDeserializer$Definition when micronaut-management is absent)
+        // capture the call stack in Throwable.backtrace. Warming them here keeps generation one's
+        // Application class off those static exception backtraces.
+        try (ApplicationContext ignored = ApplicationContext.run(Map.of("micronaut.server.port", "-1"))) {
+            // intentionally empty
+        }
     }
 
     @BeforeEach

@@ -20,6 +20,7 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.BeanDefinition;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -140,8 +141,12 @@ public final class CompiledSchema {
                 .filter(candidate -> paths.contains(candidate.path()))
                 .toList();
         if (Files.isRegularFile(file)) {
-            String sha256 = SchemaFilesCheck.sha256(file);
-            return !paths.isEmpty() && compiled.stream().noneMatch(candidate -> candidate.sha256().equals(sha256));
+            try {
+                String sha256 = SchemaFilesCheck.sha256(file);
+                return !paths.isEmpty() && compiled.stream().noneMatch(candidate -> candidate.sha256().equals(sha256));
+            } catch (UncheckedIOException e) {
+                return true;
+            }
         }
         return compiled.stream().anyMatch(candidate -> classLoader.getResource(candidate.path()) == null);
     }

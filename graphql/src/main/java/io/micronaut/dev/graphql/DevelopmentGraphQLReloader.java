@@ -16,6 +16,8 @@
 package io.micronaut.dev.graphql;
 
 import graphql.GraphQL;
+import graphql.analysis.FieldComplexityCalculator;
+import graphql.execution.instrumentation.Instrumentation;
 import graphql.schema.DataFetcher;
 import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
@@ -39,6 +41,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLController;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
+import io.micronaut.graphql.GraphQLProtectionListener;
 import io.micronaut.graphql.GraphQLSchemaController;
 import io.micronaut.graphql.GraphiQLController;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -51,6 +54,7 @@ import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer;
 import io.micronaut.graphql.micrometer.GraphQLMetricsConfiguration;
 import io.micronaut.graphql.persisted.PersistedDocumentsConfiguration;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.graphql.tracing.GraphQLTracingConfiguration;
 import io.micronaut.graphql.ws.GraphQLWsConfiguration;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -61,6 +65,8 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -154,7 +160,11 @@ final class DevelopmentGraphQLReloader {
         GraphQLScalarProvider.class,
         GraphQLFieldDecorator.class,
         RuntimeWiringConfigurer.class,
-        ExecutableSchemaFactory.class
+        ExecutableSchemaFactory.class,
+        Instrumentation.class,
+        FieldComplexityCalculator.class,
+        GraphQLProtectionListener.class,
+        GraphQLRolesResolver.class
     );
 
     /**
@@ -368,16 +378,17 @@ final class DevelopmentGraphQLReloader {
     private ReloadingConfigurationWatcher.Outcome recreate(boolean wiring, String reason) {
         // taken first: recreating one destroys the beans that received it, as the graph records them
         List<Held> beans = new ArrayList<>();
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         if (wiring) {
             for (BeanRegistration<?> registration : beanContext.getActiveBeanRegistrations(Qualifiers.byStereotype(GraphQLApi.class))) {
                 if (registration.getBeanDefinition().isSingleton()) {
-                    add(beans, registration, registration.getBeanDefinition().getBeanType());
+                    add(beans, seen, registration, registration.getBeanDefinition().getBeanType());
                 }
             }
-            WIRING_TYPES.forEach(type -> addActive(beans, type));
+            WIRING_TYPES.forEach(type -> addActive(beans, seen, type));
         }
-        SCHEMA_TYPES.forEach(type -> addActive(beans, type));
-        addActive(beans, GraphQL.class);
+        SCHEMA_TYPES.forEach(type -> addActive(beans, seen, type));
+        addActive(beans, seen, GraphQL.class);
         if (!beans.isEmpty() && CompiledSchema.of(beanContext).filter(schema -> !schema.isCreatable()).isPresent()) {
             LOG.warn("Not recreating the GraphQL bean after {}: a GraphQL schema file changed since it was compiled into the application."
                 + " Compiling its module restarts the application with both changes", reason);
@@ -395,7 +406,8 @@ final class DevelopmentGraphQLReloader {
      */
     private ReloadingConfigurationWatcher.Outcome recreateTypes(List<Class<?>> types, String reason) {
         List<Held> beans = new ArrayList<>();
-        types.forEach(type -> addActive(beans, type));
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        types.forEach(type -> addActive(beans, seen, type));
         return recreate(beans, reason);
     }
 
@@ -433,15 +445,15 @@ final class DevelopmentGraphQLReloader {
         return beanContext.getActiveBeanRegistrations(held.type()).stream().anyMatch(registration -> registration.bean() == held.bean());
     }
 
-    private void addActive(List<Held> beans, Class<?> type) {
+    private void addActive(List<Held> beans, Set<Object> seen, Class<?> type) {
         for (BeanRegistration<?> registration : beanContext.getActiveBeanRegistrations(type)) {
-            add(beans, registration, type);
+            add(beans, seen, registration, type);
         }
     }
 
-    private static void add(List<Held> beans, BeanRegistration<?> registration, Class<?> type) {
+    private static void add(List<Held> beans, Set<Object> seen, BeanRegistration<?> registration, Class<?> type) {
         Object bean = registration.bean();
-        if (beans.stream().noneMatch(taken -> taken.bean() == bean)) {
+        if (seen.add(bean)) {
             beans.add(new Held(bean, type));
         }
     }

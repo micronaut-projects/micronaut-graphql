@@ -97,6 +97,7 @@ final class DevelopmentGraphQLClientReloader {
 
     private final BeanContext beanContext;
     private final ChangedFilesCompiler compiler;
+    private final Path projectDir;
     /**
      * The resource roots of every kind, as the watches tell them.
      */
@@ -108,12 +109,15 @@ final class DevelopmentGraphQLClientReloader {
      */
     DevelopmentGraphQLClientReloader(BeanContext beanContext, DevRuntime runtime) {
         this.beanContext = beanContext;
+        this.projectDir = normalizePath(runtime.manifest().projectDir());
         this.compiler = new ChangedFilesCompiler(runtime, "GraphQL client files",
             (context, files) -> warnIfStale(files, directories(), clients(context)));
         if (beanContext instanceof WatchableBeanContext watchable) {
-            // every file, as a client may name a schema of any extension, in a resource root of any kind
-            for (ResourceKind kind : ResourceKind.values()) {
-                watchable.resources(kind).watch(this::onChange);
+            if (!clients(beanContext).isEmpty()) {
+                // every file, as a client may name a schema of any extension, in a resource root of any kind
+                for (ResourceKind kind : ResourceKind.values()) {
+                    watchable.resources(kind).watch(this::onChange);
+                }
             }
             watchable.configuration(GraphQLClientConfiguration.PREFIX).watchReloading(_ -> {
                 LOG.debug("The configuration of the GraphQL clients changed: a restart applies it");
@@ -159,13 +163,13 @@ final class DevelopmentGraphQLClientReloader {
      * @return Whether the annotation processor reads the file for a client: a file of the directory of the client files,
      * or one outside it, or of another extension, that a client names
      */
-    private static boolean isClientFile(Path file, Set<Path> directories, Collection<BeanDefinition<Object>> clients) {
+    private boolean isClientFile(Path file, Set<Path> directories, Collection<BeanDefinition<Object>> clients) {
         for (Path directory : directories) {
             if (file.startsWith(directory) && (hasExtension(file, DOCUMENT_EXTENSIONS) || hasExtension(file, SCHEMA_EXTENSIONS))) {
                 return true;
             }
             for (BeanDefinition<Object> client : clients) {
-                if (isSchema(file, directory, client) || client.getExecutableMethods().stream()
+                if (isSchema(file, directory, projectDir, client) || client.getExecutableMethods().stream()
                         .anyMatch(method -> isDocument(file, directory, documentName(method)))) {
                     return true;
                 }
@@ -174,18 +178,40 @@ final class DevelopmentGraphQLClientReloader {
         return false;
     }
 
-    private static boolean isSchema(Path file, Path directory, BeanDefinition<Object> client) {
+    private static boolean isSchema(Path file, Path directory, Path projectDir, BeanDefinition<Object> client) {
         String name = client.stringValue(GraphQLClient.class, "schema").orElse("").strip();
         if (name.isEmpty()) {
             return false;
         }
-        Path schema = directory.resolve(name).normalize();
+        Path root = normalizePath(directory);
+        Path boundary = root.startsWith(projectDir) ? projectDir : root;
+        Path schema = normalizePath(root.resolve(name));
+        if (!schema.startsWith(boundary)) {
+            return false;
+        }
+        Path target = normalizePath(file);
         // the schema of a client is a file, or the schema files of a directory
-        return file.equals(schema) || file.startsWith(schema) && hasExtension(file, SCHEMA_EXTENSIONS);
+        return target.equals(schema) || target.startsWith(schema) && hasExtension(target, SCHEMA_EXTENSIONS);
+    }
+
+    private static Path normalizePath(Path path) {
+        Path normalized = path.toAbsolutePath().normalize();
+        if (Files.exists(normalized)) {
+            try {
+                return normalized.toRealPath();
+            } catch (IOException _) {
+                return normalized;
+            }
+        }
+        return normalized;
     }
 
     private static boolean hasExtension(Path file, List<String> extensions) {
-        String name = file.getFileName().toString();
+        Path fileName = file.getFileName();
+        if (fileName == null) {
+            return false;
+        }
+        String name = fileName.toString();
         return extensions.stream().anyMatch(name::endsWith);
     }
 

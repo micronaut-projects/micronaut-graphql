@@ -1,5 +1,34 @@
 In development mode (`./gradlew mnDev` or `mvn mn:dev`), a change to the schema, to what resolves it or to the configuration of GraphQL reaches the running application without starting it again by hand. A development-only bean, which does not exist outside development mode, applies the change in place where it can, and otherwise has the application restarted.
 
+[cols="2,1,2"]
+|===
+|Change |Action |Notes
+
+|SDL file parsed at runtime (`graphql.schema.locations` or custom `GraphQL` bean)
+|Reload in place
+|Recreates schema beans and `GraphQL` without closing WebSocket connections.
+
+|SDL file compiled by `@GraphQLApi` processor
+|Recompile + restart
+|Triggers recompilation so generated module classes stay in sync.
+
+|Declarative `@GraphQLClient` document or schema
+|Recompile + restart
+|Validates and recompiles client documents when `@GraphQLClient` beans exist.
+
+|Resolver, wiring, scalar, instrumentation, or security SPI bean change
+|Reload in place
+|Recreates `GraphQL` and schema beans on added/removed definitions or retired classloaders.
+
+|`graphql.path`, `graphql.graphiql.path`, or `graphql.graphiql.*`
+|Reload in place
+|Recreates affected controllers and rebuilds the development router table.
+
+|`graphql.enabled`, `graphql.execution.*`, `graphql.graphql-ws.*`, `graphql.persisted-documents.*`, `graphql.metrics.*`, `graphql.tracing.*`, `graphql.client.*`
+|Restart
+|Read at startup or copied when serving beans are created.
+|===
+
 [.multi-language-text.lang-scala]
 --
 The development runtime does not compile Scala. After a change to an SDL file or a client document of a module written in Scala, compile the module with the build tool, as for any other module that the development runtime does not compile. Schemas that the application parses, and the configuration, are followed as described below.

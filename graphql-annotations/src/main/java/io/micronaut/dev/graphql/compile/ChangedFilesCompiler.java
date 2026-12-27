@@ -24,14 +24,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -102,6 +105,9 @@ public final class ChangedFilesCompiler {
         }
         runtime.whenReady().thenRunAsync(this::compileChanged, task -> Thread.ofVirtual().name("graphql-compiler").start(task))
             .exceptionally(e -> {
+                synchronized (changed) {
+                    requested = false;
+                }
                 LOG.warn("Could not compile the changed {}: {}", description, e.getMessage(), e);
                 return null;
             });
@@ -132,50 +138,68 @@ public final class ChangedFilesCompiler {
     }
 
     private void compileChanged() {
-        int compilation;
-        List<Path> compiling;
-        synchronized (changed) {
-            // a file changed from now on asks for another compilation
-            requested = false;
-            compilation = ++compilations;
-            compiling = List.copyOf(changed);
-        }
-        Map<Path, String> contents = new HashMap<>();
-        compiling.forEach(file -> contents.put(file, content(file)));
-        runtime.reload();
-        if (!awaitCompiled(compilation)) {
-            return;
-        }
-        List<Path> files;
-        boolean savedAgain;
-        synchronized (changed) {
-            if (requested || compilation != compilations) {
-                // handed on once the later compilation has run
+        while (true) {
+            int compilation;
+            List<Path> compiling;
+            synchronized (changed) {
+                // a file changed from now on asks for another compilation
+                requested = false;
+                compilation = ++compilations;
+                compiling = List.copyOf(changed);
+            }
+            try {
+                // Read and hash outside the monitor so file I/O never blocks incoming watch events.
+                Map<Path, Optional<String>> digests = new HashMap<>(compiling.size());
+                for (Path file : compiling) {
+                    digests.put(file, digest(file));
+                }
+                runtime.reload();
+                if (!awaitCompiled(compilation)) {
+                    return;
+                }
+                List<Path> snapshot;
+                synchronized (changed) {
+                    if (requested || compilation != compilations) {
+                        // handed on once the later compilation has run
+                        return;
+                    }
+                    snapshot = List.copyOf(changed);
+                }
+                boolean savedAgain = false;
+                for (Path file : snapshot) {
+                    if (!digest(file).equals(digests.getOrDefault(file, Optional.empty()))) {
+                        savedAgain = true;
+                        break;
+                    }
+                }
+                if (savedAgain) {
+                    continue;
+                }
+                synchronized (changed) {
+                    if (requested || compilation != compilations) {
+                        return;
+                    }
+                    changed.clear();
+                }
+                runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, snapshot));
+                return;
+            } catch (RuntimeException | Error e) {
+                LOG.warn("Could not compile the changed {}: {}", description, e.getMessage(), e);
                 return;
             }
-            files = List.copyOf(changed);
-            savedAgain = files.stream().anyMatch(file -> !content(file).equals(contents.get(file)));
-            if (!savedAgain) {
-                changed.clear();
-            }
         }
-        if (savedAgain) {
-            // one of them was not compiled as it is now. If the application restarted, the runtime tells the new context of
-            // that change, so nothing else has the files of this one handed on
-            compileChanged();
-            return;
-        }
-        runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, files));
     }
 
     /**
-     * @return The content of a file, to compare: byte for byte, whatever its encoding. Empty if there is no such file
+     * @return The SHA-256 digest of a file, or empty if it does not exist or cannot be read
      */
-    private static String content(Path file) {
+    private static Optional<String> digest(Path file) {
         try {
-            return Files.readString(file, StandardCharsets.ISO_8859_1);
+            return Optional.of(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
         } catch (IOException _) {
-            return "";
+            return Optional.empty();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 

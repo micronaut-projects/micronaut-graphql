@@ -291,9 +291,11 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             return null;
         }
         Path root = directory.toAbsolutePath().normalize();
+        Path projectDir = context.getProjectDir().map(p -> p.toAbsolutePath().normalize()).orElse(null);
+        Path boundary = projectDir != null && root.startsWith(projectDir) ? projectDir : root;
         Path path = root.resolve(schemaFile).normalize();
-        if (!path.startsWith(root)) {
-            context.fail("The GraphQL client schema path escapes " + directory + ": " + schemaFile, client);
+        if (!path.startsWith(boundary)) {
+            context.fail("The GraphQL client schema path escapes " + boundary + ": " + schemaFile, client);
             return null;
         }
         ClientFiles.Schema schema = files.schema(path);
@@ -450,7 +452,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         Path file;
         try {
-            file = ClientFiles.document(directory, documentName.strip());
+            file = ClientFiles.document(directory, documentName.strip(), context.getProjectDir().orElse(null));
         } catch (IllegalArgumentException e) {
             context.fail(e.getMessage(), method);
             return null;

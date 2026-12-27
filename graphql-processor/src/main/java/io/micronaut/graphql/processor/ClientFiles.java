@@ -82,11 +82,23 @@ final class ClientFiles {
      * @return the document file, or null if there is none
      */
     static @Nullable Path document(Path directory, String name) {
+        return document(directory, name, null);
+    }
+
+    /**
+     * @param directory  the directory of the GraphQL client files
+     * @param name       the name of a document, without its extension
+     * @param projectDir the project directory bounding relative {@code ../} paths, or {@code null}
+     * @return the document file, or null if there is none
+     */
+    static @Nullable Path document(Path directory, String name, @Nullable Path projectDir) {
         Path root = directory.toAbsolutePath().normalize();
+        Path normalizedProject = projectDir != null ? projectDir.toAbsolutePath().normalize() : null;
+        Path boundary = normalizedProject != null && root.startsWith(normalizedProject) ? normalizedProject : root;
         for (String extension : DOCUMENT_EXTENSIONS) {
             Path file = root.resolve(name + extension).normalize();
-            if (!file.startsWith(root)) {
-                throw new IllegalArgumentException("GraphQL client document path escapes " + directory + ": " + name);
+            if (!file.startsWith(boundary)) {
+                throw new IllegalArgumentException("GraphQL client document path escapes " + boundary + ": " + name);
             }
             if (Files.isRegularFile(file)) {
                 return file;
