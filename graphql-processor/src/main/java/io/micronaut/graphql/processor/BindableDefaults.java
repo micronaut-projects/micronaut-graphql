@@ -62,6 +62,11 @@ import java.util.function.Function;
 final class BindableDefaults {
 
     /**
+     * The length of the longest number that the parser of GraphQL Java reads.
+     */
+    static final int MAX_LITERAL = 100;
+
+    /**
      * The {@code @DefaultValue} of MicroProfile GraphQL, which Micronaut GraphQL for MicroProfile
      * gives as {@code @Bindable} when the default is a simple value.
      */
@@ -71,10 +76,6 @@ final class BindableDefaults {
      * The most digits that a number scalar of Micronaut GraphQL reads.
      */
     private static final int MAX_DIGITS = 1000;
-    /**
-     * The length of the longest number that the parser of GraphQL Java reads.
-     */
-    private static final int MAX_LITERAL = 100;
 
     private BindableDefaults() {
     }
@@ -177,7 +178,7 @@ final class BindableDefaults {
         return switch (scalar) {
             case "String" -> string(raw, javaType);
             case "ID" -> id(raw, stripped, javaType);
-            case "Int", "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
+            case "Int", "Long", "BigInteger" -> integer(scalar, new BigDecimal(integer(stripped, javaType)), javaType);
             case "Float", "BigDecimal" -> number(scalar, stripped, javaType);
             case "Boolean" -> bool(stripped);
             case "Date" -> temporal(stripped, LocalDate.class, LocalDate::parse);
@@ -295,13 +296,29 @@ final class BindableDefaults {
         BigDecimal decimal = decimal(scalar, value, javaType);
         BigDecimal stripped = decimal.stripTrailingZeros();
         if (isIntegral(javaType) && stripped.scale() <= 0) {
-            if ((long) stripped.precision() - stripped.scale() > MAX_DIGITS) {
-                throw new IllegalArgumentException("an integer of more than " + MAX_DIGITS + " digits");
-            }
-            BigInteger integer = inRange(stripped.toBigIntegerExact(), javaType);
-            return integer.toString().length() <= MAX_LITERAL ? new IntValue(integer) : new FloatValue(stripped);
+            return integer(scalar, stripped, javaType);
         }
-        return new FloatValue(decimal);
+        return decimal.toString().length() <= MAX_LITERAL ? new FloatValue(decimal) : longNumber(scalar, decimal, decimal.toString());
+    }
+
+    private static Value<?> integer(String scalar, BigDecimal value, ClassElement javaType) {
+        // before an exponent such as 1e999999999 is expanded to a billion digits
+        if ((long) value.precision() - value.scale() > MAX_DIGITS) {
+            throw new IllegalArgumentException("an integer of more than " + MAX_DIGITS + " digits");
+        }
+        BigInteger integer = inRange(value.toBigIntegerExact(), javaType);
+        if (scalar.equals("Int") && integer.bitLength() >= Integer.SIZE) {
+            throw new IllegalArgumentException("out of the range of the type Int");
+        }
+        return integer.toString().length() <= MAX_LITERAL ? new IntValue(integer) : longNumber(scalar, value, integer.toString());
+    }
+
+    /**
+     * @return a number that is too long for a literal as a string, which every number scalar of Micronaut
+     * GraphQL reads, whatever its name; GraphQL Java reads a {@code Float} from a literal only, as a double
+     */
+    private static Value<?> longNumber(String scalar, BigDecimal value, String text) {
+        return scalar.equals("Float") ? new FloatValue(BigDecimal.valueOf(value.doubleValue())) : new StringValue(text);
     }
 
     private static BigDecimal decimal(String scalar, String value, ClassElement javaType) {
