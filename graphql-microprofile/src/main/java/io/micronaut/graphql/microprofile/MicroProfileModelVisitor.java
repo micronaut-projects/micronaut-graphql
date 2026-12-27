@@ -310,14 +310,21 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         Optional<? extends Element> field = property.getField();
         Optional<? extends Element> getter = property.getReadMethod();
         Optional<? extends Element> setter = property.getWriteMethod();
-        // as MicroProfile GraphQL reads it, @Query on a getter names the field, unless @Name does
-        Optional<String> onGetter = getter.flatMap(g -> declaredName(g).or(() -> declaredValue(g, QUERY)));
-        Optional<String> onSetter = setter.flatMap(MicroProfileModelVisitor::declaredName);
-        if (onGetter.isEmpty() && onSetter.isEmpty()) {
-            // on its field, or nowhere: the property has the same name in both types
+        // as MicroProfile GraphQL reads it, @Query on a getter names the field, unless @Name does;
+        // @JsonbProperty acts as a fallback on field/getter/setter
+        Optional<String> onGetter = getter.flatMap(g -> declaredName(g)
+            .or(() -> declaredValue(g, QUERY))
+            .or(() -> declaredValue(g, JSONB_PROPERTY)));
+        Optional<String> onSetter = setter.flatMap(s -> declaredName(s).or(() -> declaredValue(s, JSONB_PROPERTY)));
+        Optional<String> onField = field.flatMap(f -> declaredName(f).or(() -> declaredValue(f, JSONB_PROPERTY)));
+        if (onGetter.isEmpty() && onSetter.isEmpty() && onField.isEmpty()) {
+            // nowhere: the property keeps its Java name in both types
             return;
         }
-        Optional<String> onField = field.flatMap(MicroProfileModelVisitor::declaredName);
+        if (onGetter.isEmpty() && onSetter.isEmpty()) {
+            // @Name or @JsonbProperty on the field applies to both types
+            return;
+        }
         String output = onGetter.or(() -> onField).orElse(null);
         String input = onSetter.or(() -> onField).orElse(property.getName());
         field.ifPresent(f -> f.removeAnnotation(GraphQLName.class));

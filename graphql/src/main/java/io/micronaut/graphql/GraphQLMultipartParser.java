@@ -23,6 +23,7 @@ import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -59,14 +60,44 @@ final class GraphQLMultipartParser {
     }
 
     static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body) {
+        return collectParts(body, GraphQLHttpConfiguration.MultipartConfiguration.DEFAULT_MAX_PARTS);
+    }
+
+    static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body, int maxParts) {
+        Map<String, CompletedPart> collected = new LinkedHashMap<>();
         return Flux.from(body)
-                .<Map<String, CompletedPart>>collect(LinkedHashMap::new, (map, part) -> {
-                    if (map.putIfAbsent(part.getName(), part) != null) {
-                        throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
+                .doOnNext(part -> {
+                    synchronized (collected) {
+                        if (collected.size() >= maxParts) {
+                            discardQuietly(part);
+                            throw new GraphQLRequestException(BAD_REQUEST, "Multipart request has more than " + maxParts + " parts");
+                        }
+                        if (collected.putIfAbsent(part.getName(), part) != null) {
+                            discardQuietly(part);
+                            throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
+                        }
                     }
                 })
+                .then(Mono.fromSupplier(() -> collected))
+                .doOnError(e -> discardAll(collected))
+                .doOnCancel(() -> discardAll(collected))
                 .onErrorMap(GraphQLMultipartParser::requestException)
                 .toFuture();
+    }
+
+    private static void discardAll(Map<String, CompletedPart> parts) {
+        synchronized (parts) {
+            parts.values().forEach(GraphQLMultipartParser::discardQuietly);
+            parts.clear();
+        }
+    }
+
+    private static void discardQuietly(CompletedPart part) {
+        try {
+            part.close();
+        } catch (IOException _) {
+            // best-effort cleanup of rejected or cancelled multipart parts
+        }
     }
 
     private static Throwable requestException(Throwable e) {

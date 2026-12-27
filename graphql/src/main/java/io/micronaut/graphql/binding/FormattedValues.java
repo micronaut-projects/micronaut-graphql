@@ -16,12 +16,15 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLFormatLocale;
+import io.micronaut.graphql.annotation.GraphQLInputFormat;
+import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
@@ -36,6 +39,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 /**
  * Formats the values of the fields, and parses those of the arguments and input fields, whose
@@ -93,6 +99,15 @@ public final class FormattedValues {
         }
         if (value instanceof Optional<?> optional) {
             return format(optional.orElse(null), formatting, conversionService);
+        }
+        if (value instanceof OptionalInt optionalInt) {
+            return optionalInt.isPresent() ? format(optionalInt.getAsInt(), formatting, conversionService) : null;
+        }
+        if (value instanceof OptionalLong optionalLong) {
+            return optionalLong.isPresent() ? format(optionalLong.getAsLong(), formatting, conversionService) : null;
+        }
+        if (value instanceof OptionalDouble optionalDouble) {
+            return optionalDouble.isPresent() ? format(optionalDouble.getAsDouble(), formatting, conversionService) : null;
         }
         if (value instanceof Iterable<?> values) {
             List<Object> formatted = new ArrayList<>();
@@ -183,6 +198,23 @@ public final class FormattedValues {
             throw new IllegalArgumentException("'" + text + "' has more than " + BuiltInScalars.MAX_DIGITS + " digits");
         }
         return number;
+    }
+
+    /**
+     * Returns an argument whose format annotations reflect {@link GraphQLInputFormat} when present,
+     * so an input setter with a different format than its getter parses with its own pattern and locale.
+     */
+    @SuppressWarnings("java:S1452")
+    static Argument<?> inputArgument(Argument<?> argument) {
+        AnnotationValue<GraphQLInputFormat> inputFormat = argument.getAnnotationMetadata().getAnnotation(GraphQLInputFormat.class);
+        if (inputFormat == null) {
+            return argument;
+        }
+        MutableAnnotationMetadata metadata = new MutableAnnotationMetadata();
+        metadata.addAnnotation(Format.class.getName(), java.util.Map.of(AnnotationMetadata.VALUE_MEMBER, inputFormat.stringValue().orElse("")));
+        inputFormat.stringValue("locale").filter(tag -> !tag.isEmpty())
+                .ifPresent(tag -> metadata.addAnnotation(GraphQLFormatLocale.class.getName(), java.util.Map.of(AnnotationMetadata.VALUE_MEMBER, tag)));
+        return Argument.of(argument.getType(), argument.getName(), metadata, argument.getTypeParameters());
     }
 
     /**

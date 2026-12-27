@@ -112,14 +112,23 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     @Override
     public CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
         String documentId = request.getDocumentId();
+        Object persistedQuery = request.getExtensions().get(PERSISTED_QUERY);
+        if (documentId != null && persistedQuery != null) {
+            return error(GraphQLErrorType.BAD_REQUEST, "A request cannot have both a documentId and a persistedQuery extension", null);
+        }
         if (documentId != null) {
             return byIdentifier(documentId, request, chain);
         }
-        Object persistedQuery = request.getExtensions().get(PERSISTED_QUERY);
         if (persistedQuery != null) {
             return byHash(persistedQuery, request, chain);
         }
-        return trustedOnly ? ifTrusted(DocumentIds.sha256(request.getDocument()), request, chain) : chain.proceed(request);
+        if (trustedOnly) {
+            if (request.getDocument().isEmpty()) {
+                return error(GraphQLErrorType.PERSISTED_DOCUMENT_REQUIRED, "Only persisted documents may be executed", null);
+            }
+            return ifTrusted(DocumentIds.sha256(request.getDocument()), request, chain);
+        }
+        return chain.proceed(request);
     }
 
     private CompletionStage<ExecutionResult> byIdentifier(String documentId, GraphQLRequest request, Chain chain) {
@@ -139,6 +148,13 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         String document = request.getDocument();
         if (document.isEmpty()) {
             return then(trusted(hash), found -> proceedWith(found != null ? found : registered(hash), request, chain));
+        }
+        if (!trustedOnly && registered != null && !registered.containsKey(hash) && document.length() > maxDocumentLength) {
+            // reject oversized untrusted documents before hashing them
+            return then(trusted(hash), found -> document.equals(found)
+                    ? chain.proceed(request)
+                    : error(GraphQLErrorType.BAD_REQUEST,
+                            "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null));
         }
         String mismatch = DocumentIds.mismatch(hash, document);
         if (mismatch != null) {
