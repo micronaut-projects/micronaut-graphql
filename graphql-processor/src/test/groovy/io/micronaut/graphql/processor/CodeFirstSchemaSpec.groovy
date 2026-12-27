@@ -2506,6 +2506,39 @@ enum Genre {
             }""".stripIndent())
     }
 
+    void "a wildcard with a lower bound stands for any value, whatever the scalar of the field's type: #annotation"() {
+        when:
+        generate("""
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            @Introspected
+            class Shelf {
+                private List<$annotation Long> books;
+
+                public List<? super Long> getBooks() { return books; }
+                public void setBooks(List<Long> books) { this.books = books; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf shelf() { return null; }
+            }
+            """)
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The field Shelf.books element has the type ? super java.lang.Long, which stands for any value."
+                + " Declare java.lang.Long or ? extends java.lang.Long")
+
+        where:
+        annotation << ['@GraphQLScalar("Isbn")', '@GraphQLId']
+    }
+
     void "a property has the type of its accessor, also where the field, which has a nullability, has another"() {
         when:
         String sdl = generate('''
