@@ -76,7 +76,11 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "long"                     | "BigDecimal"    | "1e2"                      | false     | '100'
         "java.math.BigInteger"     | "BigDecimal"    | "1.50e2"                   | false     | '150'
         "java.math.BigInteger"     | "BigDecimal"    | "1e99"                     | false     | '1' + '0' * 99
-        "java.math.BigInteger"     | "BigDecimal"    | "10e399"                   | false     | '1E+400'
+        "java.math.BigInteger"     | "BigDecimal"    | "10e399"                   | false     | '"1' + '0' * 400 + '"'
+        "java.math.BigInteger"     | "BigInteger"    | "9" * 101                  | true      | '"' + '9' * 101 + '"'
+        "java.math.BigDecimal"     | "BigDecimal"    | "0." + "3" * 99            | true      | '"0.' + '3' * 99 + '"'
+        "java.math.BigInteger"     | "Float"         | "1e200"                    | false     | '1.0E+200'
+        "double"                   | "Float"         | "0." + "5" * 200           | true      | '0.5555555555555556'
         "long"                     | "Float"         | "1e2"                      | false     | '100'
         "java.math.BigDecimal"     | "BigDecimal"    | "1e2"                      | true      | '1E+2'
         "java.util.Optional<java.time.LocalDate>" | "Date" | "2020-01-31"         | true      | '"2020-01-31"'
@@ -144,6 +148,8 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         type                | scalar       | value               | properties                                                                                       | read
         "java.time.Instant" | "Timestamp"  | "2020-01-31T10:15Z" | ["graphql.schema.scalars.aliases.DateTime": "Timestamp"]                                         | "2020-01-31T10:15:00Z"
         "long"              | "BigDecimal" | "1e2"               | ["graphql.schema.scalars.aliases.Long": "BigDecimal", "graphql.schema.scalars.disabled": "BigDecimal"] | "100"
+        "java.math.BigInteger" | "BigDecimal" | "1e400"          | ["graphql.schema.scalars.aliases.BigInteger": "BigDecimal", "graphql.schema.scalars.disabled": "BigDecimal"] | "1" + "0" * 400
+        "java.math.BigInteger" | "BigDecimal" | "1e400"          | [:]                                                                                              | "1" + "0" * 400
     }
 
     void "a default value of a scalar of the application is written as the type has it: #type on #scalar"() {
@@ -191,7 +197,24 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "double"               | "BigDecimal" | "1e400"  | "out of the range of a double"
         "float"                | "Float"      | "1e39"   | "out of the range of a float"
         "long"                 | "BigDecimal" | "1e19"   | "out of the range of a long"
+        "long"                 | "Int"        | "3000000000" | "out of the range of the type Int"
         "java.math.BigInteger" | "BigDecimal" | "1e1000" | "an integer of more than 1000 digits"
+    }
+
+    void "a schema file may write a number that is too long for a literal with an exponent or as a string: #literal"() {
+        expect:
+        refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false) == [null]
+
+        where:
+        literal << ["1E+400", '"1E+400"', "10e399", '"1' + '0' * 400 + '"']
+    }
+
+    void "a schema file with another number than one that is too long for a literal fails the build: #literal"() {
+        expect:
+        refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false)[0].contains("has the default value " + literal + " in the schema")
+
+        where:
+        literal << ["1E+401", '"ten"', "true"]
     }
 
     void "a default value of a type that has no scalar to rename fails the build under a scalar of the application: #type on #scalar"() {
