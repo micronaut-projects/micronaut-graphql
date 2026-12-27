@@ -394,7 +394,7 @@ class GraphQLRequestContextSpec extends Specification {
         [[description, document, expected, properties], accept] << [[
                 ["the result of a query", "{ fetched }", '{"data":{"fetched":"/graphql?n=1"}}', ["context.interceptor": "result"]],
                 ["an event", "subscription { ticks }", '{"data":{"ticks":{"at":"/graphql?n=1"}}}', [:]],
-                ["the error of a source that fails", "subscription { broken }", "Internal server error", [:]]
+                ["the error of a source that fails", "subscription { broken }", '"message":"/graphql?n=1"', [:]]
         ], ["text/event-stream", "application/json, text/event-stream"]].combinations()
     }
 

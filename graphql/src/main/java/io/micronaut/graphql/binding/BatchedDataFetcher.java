@@ -113,7 +113,9 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         DataLoaderRegistry registry = environment.getDataLoaderRegistry();
         GraphQLContext graphQLContext = environment.getGraphQlContext();
         GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
-        DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
+        registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
+        // loaded through the environment, so that GraphQL Java sees the load in each of its dispatch modes
+        DataLoader<Object, Object> loader = environment.getDataLoader(key);
         Object source = environment.getSource();
         CompletableFuture<Object> value = loader.load(source);
         if (partialResults != null) {
@@ -126,8 +128,9 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (operation == null || operation.getOperation() != OperationDefinition.Operation.SUBSCRIPTION) {
             return value;
         }
-        // GraphQL Java executes each event of a subscription with the same data loader, whose
-        // cache would hold the objects of every event for as long as the subscription lasts, and
+        // The events of a subscription have data loaders of their own, unless the application
+        // replaces the registry of the operation. GraphQL Java then executes each event with the
+        // same data loader, whose cache would hold the objects of every event for as long as the subscription lasts, and
         // give a later event the value an equal object had in an earlier one: an object is
         // cached only until its value is loaded, so the objects of one level of an event are
         // still loaded at once

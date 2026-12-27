@@ -24,6 +24,8 @@ dependencies {
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mn.micronaut.http.client)
     testImplementation(mn.micronaut.websocket)
+    // a Flow without micronaut-kotlin-runtime, which the client names in its error
+    testImplementation(mn.kotlinx.coroutines.core)
     testRuntimeOnly(mn.snakeyaml)
 }
 

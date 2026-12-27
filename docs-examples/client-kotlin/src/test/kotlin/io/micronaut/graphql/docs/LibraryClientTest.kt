@@ -19,6 +19,7 @@ package io.micronaut.graphql.docs
 import io.micronaut.graphql.client.GraphQLClientException
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -59,6 +60,14 @@ class LibraryClientTest {
     fun asynchronous() {
         runBlocking {
             assertEquals("Excession", client.booksAsync()[0].title)
+        }
+    }
+
+    @Test
+    fun flow() {
+        runBlocking {
+            assertEquals("Excession", client.booksFlow().toList()[0].title)
+            assertEquals(listOf(1, 2, 3), client.ticksFlow(3).toList())
         }
     }
 

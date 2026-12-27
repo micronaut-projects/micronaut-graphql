@@ -30,11 +30,8 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
-import io.micronaut.inject.writer.GeneratedFile;
 import org.jspecify.annotations.Nullable;
 
-import java.io.IOException;
-import java.io.Writer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -173,6 +170,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (file != null) {
             kspFiles.put(element.getName(), file);
         }
+        ResolverContracts.checkKapt(element, context);
     }
 
     @Override
@@ -185,6 +183,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (!ResolverMethodBinder.bindings(method, context, context::fail).isEmpty() && AccessAnnotations.isDecided(method, context)) {
             method.annotate(GraphQLAccessChecked.class);
         }
+        ResolverContracts.warn(method, context);
     }
 
     /**
@@ -318,12 +317,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * are picked, and {@link #SCALARS_OPTION} map Java types to, of which the last takes precedence
      */
     private static ScalarTypes scalarTypes(ScalarNames names, VisitorContext context, ClassElement fallback) {
-        Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, fallback));
+        Map<String, String> configured = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback);
+        ScalarDescriptors.Discovered discovered = ScalarDescriptors.load(context, fallback, configured.keySet());
+        Map<String, String> scalars = new LinkedHashMap<>(discovered.scalars());
         if (names == ScalarNames.MICROPROFILE) {
             MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
         }
-        scalars.putAll(configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback));
-        return new ScalarTypes(context, scalars);
+        scalars.putAll(configured);
+        return new ScalarTypes(context, scalars, discovered.conflicts());
     }
 
     /**
@@ -517,17 +518,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     .append("    \"allDeclaredConstructors\": true\n  }");
         }
         json.append("\n]\n");
-        String content = json.toString();
-        String path = INPUTS_REFLECT_CONFIG + id + "/reflect-config.json";
-        GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
-        if (file == null) {
-            return;
-        }
-        try (Writer writer = file.openWriter()) {
-            writer.write(content);
-        } catch (IOException e) {
-            context.fail("Unable to write META-INF/" + path + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
-        }
+        ModuleWriter.writeResource(context, "META-INF/" + INPUTS_REFLECT_CONFIG + id + "/reflect-config.json", json.toString(), originating);
     }
 
     /**

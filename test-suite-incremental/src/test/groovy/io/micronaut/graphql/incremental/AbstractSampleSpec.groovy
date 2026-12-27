@@ -65,6 +65,27 @@ abstract class AbstractSampleSpec extends Specification {
     }
 
     /**
+     * @param module the directory of a module of the sample, empty for a sample without modules
+     * @return the schema that the processor generated for the module
+     */
+    String outputSchema(String module = "") {
+        Path build = projectDir.resolve(module).resolve("build")
+        // the processor's output, and its copies in the compiler's output, but not in the caches of KSP
+        List<Path> files = Files.walk(build).withCloseable { paths ->
+            paths.filter {
+                // a path on Windows separates its names with backslashes
+                String path = build.relativize(it).toString().replace('\\', '/')
+                path.contains("META-INF/micronaut/graphql/generated/") && path.endsWith("/schema.graphqls") && !path.contains("kspCaches")
+            }.toList()
+        }
+        assert !files.isEmpty(): "No generated schema in $build"
+        // the directory of a schema is the module's id, so one of an earlier build differs even with the same text
+        Set<List<String>> schemas = files.collect { [it.parent.fileName.toString(), Files.readString(it)] } as Set
+        assert schemas.size() == 1: "The generated schemas differ: $files"
+        return schemas.first()[1]
+    }
+
+    /**
      * @return the id of the module, which names the classes that the processor generated for it
      */
     String moduleId() {

@@ -151,14 +151,22 @@ graphql:
 
 include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$ScalarsConfiguration.adoc[]
 
+These settings are read when the application runs. A schema file names the new scalar itself, as in `scalar LocalDate`, and needs nothing else, except for some <<input-field-defaults, default values>>. A schema generated from classes is written at compile time, so give the same names to the annotation processor too, with its `micronaut.graphql.schema.scalars` option. List every Java type of a renamed scalar:
+
+----
+-Amicronaut.graphql.schema.scalars=java.time.LocalDate=LocalDate,java.time.OffsetDateTime=OffsetDateTime,java.time.ZonedDateTime=OffsetDateTime,java.time.Instant=OffsetDateTime
+----
+
+Without the option, the schema cannot be built (see <<schema-errors, When the schema is built>>), and the error names both settings.
+
 Libraries that ship `GraphQLScalarProvider` beans can also declare their compile-time scalar mappings in two ways so code-first schema generation discovers them automatically:
 
 * On the **compile classpath** (seen across Java, Kotlin KSP/kapt, and Groovy): annotate a class in package `io.micronaut.graphql.scalars` with api:graphql.annotation.GraphQLScalars[] listing `fully.qualified.JavaType=ScalarName` entries.
 * On the **annotation processor** or **generator** classpath: include a `META-INF/micronaut/graphql/scalars.properties` descriptor with `fully.qualified.JavaType=ScalarName` entries.
 
-Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings.
+Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings. Two descriptors of the same kind that map one Java type to different scalar names fail the build when the generated schema uses the type, unless the processor option or `@GraphQLScalar` names its scalar. A schema file names the scalar itself, so the type binds to it whatever the descriptors say.
 
-For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
+For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format. A client may leave out the seconds of a time, but a response always has them: `10:15Z` is written as `10:15:00Z`.
 
 A `BigDecimal` keeps its digits when it is written in the document, or sent as a JSON string in the variables. A JSON number with a fraction or an exponent does not: the JSON mapper reads the variables without their types, and such a number as a `double`, so that `98765432109876543.21` becomes `9.876543210987654E16`. Send a value that needs more than about 15 digits as a string, such as `"98765432109876543.21"`. With Jackson Databind, instead of the default Micronaut Serialization, `jackson.deserialization-features.use-big-decimal-for-floats` set to `true` reads every such number as a `BigDecimal`.
 
@@ -171,11 +179,45 @@ In a class or package annotated with JSpecify `@NullMarked`, and in the classes 
 
 Language notes:
 
-* *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
+* *Kotlin*: use KSP or `kapt`. `kapt` stubs drop the nullability of type arguments, so under kapt `List<Book>` generates `[Book]!` with nullable elements, and a subscription that returns `Flow<Book>` generates `Book`. They also do not show that a Kotlin interface is `sealed`, so a union of the types that implement one needs KSP. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Scala*: annotate the elements of a list after their type, as in `java.util.List[Book @NonNull]`. Declare lists as `java.util.List`, and values that may be absent as `java.util.Optional` or `@Nullable`: `Option` fails the build, and a resolver method that returns a Scala collection such as `Seq` compiles, but each query of its field fails. Declare an enum as a Java enum, as in `enum Genre extends java.lang.Enum[Genre]`: a field that returns any other Scala `enum` fails in the same way. The processor does not see that a Scala `sealed trait` is sealed, and fails the build, so declare an interface or union of Scala classes in a schema-first module.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables, wildcards without an upper bound such as `?` or `? super Book`), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
+
+[[extended-scalars]]
+== Extended scalars
+
+The `micronaut-graphql-scalars` module provides scalars beyond the built-in ones, so that an application need not write a `GraphQLScalarProvider` for them:
+
+dependency:micronaut-graphql-scalars[groupId="io.micronaut.graphql"]
+
+A scalar is wired when the schema declares a scalar of its name, as in `scalar YearMonth`:
+
+[cols="2,3"]
+|===
+| Scalars | Values
+
+| `YearMonth`, `Year`, `Duration`, `Period`
+| The `java.time` type of the same name, as an ISO-8601 string
+
+| `JSON`
+| Any JSON value. An argument or input field of type `Object` receives any of them: an object as a `Map`, an array as a `List`, or a string, number, boolean or `null`. One of type `Map<String, Object>` receives an object or `null`; any other value is an error of the field. In a code-first module, annotate it with `@GraphQLScalar("JSON")`
+
+| `Url`, `UUID`, `Locale`, `Currency`
+| `java.net.URL`, `java.util.UUID`, `java.util.Locale`, `java.util.Currency`. `Locale` refuses no string: `de_DE` becomes the root locale, written as `und`
+
+| `PositiveInt`, `NegativeInt`, `NonPositiveInt`, `NonNegativeInt`, `PositiveFloat`, `NegativeFloat`, `NonPositiveFloat`, `NonNegativeFloat`
+| An `Int` or a `Float` of that sign
+|===
+
+When a resolver returns a value that one of these scalars, except `JSON`, cannot write, the field has an error, which does not show the value. `JSON` refuses no value.
+
+A `RuntimeWiringConfigurer`, or a `GraphQLScalarProvider` of your own whose order is not the lowest precedence, replaces a scalar of the module.
+
+A generated schema uses `Url`, `Duration`, `Period`, `Year`, `YearMonth`, `Currency` and `Locale` for the Java types of those scalars, which no built-in scalar covers. A `Locale` parameter of a resolver method is still the locale of the request, not an argument. An input field of one of these Java types cannot have a `@Bindable` default value, as they have no built-in scalar that reads it. The `graphql-generator` needs the Java types of these scalars in its own configuration.
+
+If a `@GraphQLScalars` class of another library or of your own maps one of these Java types to another scalar, a generated schema that uses the type fails the build. Choose the scalar with the processor option or `@GraphQLScalar`.
 
 == Names, descriptions, defaults, and directives
 
@@ -184,7 +226,7 @@ Compilation fails if the processor encounters unmappable types (`Map`, `Object`,
 * api:graphql.annotation.GraphQLDescription[] adds schema documentation strings.
 * api:graphql.annotation.GraphQLDeprecated[] (and `@Deprecated`) adds `@deprecated` to fields, arguments, input fields, or enum values, with an optional `reason` string (e.g., `@GraphQLDeprecated("Use books instead")`). Java's `@Deprecated` takes its reason from the `@deprecated` tag of the documentation comment, unless the `micronaut.graphql.schema.descriptions` option is `none`, and Kotlin's `@Deprecated` from its `message`.
 * api:graphql.annotation.GraphQLDirective[] attaches custom schema directives (for example `@GraphQLDirective("@key(fields: \"id\")")`) on types, fields, arguments, input fields, and enum values, validated at compile time. `@GraphQLDirective` is repeatable.
-* api:graphql.annotation.GraphQLScalar[] marks a custom type, field, or parameter as a GraphQL scalar (`@GraphQLScalar("Url")`, defaulting to the simple class name when omitted). Alternatively, pass comma-separated `fully.qualified.Class=ScalarName` pairs via `-Amicronaut.graphql.schema.scalars`. A primitive is named as Java names it, as in `long=BigInteger`. A value with `@GraphQLId` stays an `ID` whatever scalar its type is mapped to this way. With Micronaut GraphQL for MicroProfile, `-Amicronaut.graphql.microprofile.scalars=microprofile` maps `long`, `Long` and `OptionalLong` to `BigInteger` and `LocalDateTime` to `DateTime`, beneath the pairs of this option (see <<microprofile, MicroProfile GraphQL>>). A class that implements `Iterable` and is mapped to a scalar this way is one value of the scalar, which its coercer receives whole, rather than a list of its elements. The built-in `String` and `ID` write any such class as its `toString()`, and a `TypeConverter` bean from `String` reads it from the text that a client sends. On a use of a list, as in `@GraphQLScalar("Url") List<String>`, the annotation maps the elements.
+* api:graphql.annotation.GraphQLScalar[] marks a custom type, field, or parameter as a GraphQL scalar (`@GraphQLScalar("Url")`, defaulting to the simple class name when omitted). Alternatively, pass comma-separated `fully.qualified.Class=ScalarName` pairs via `-Amicronaut.graphql.schema.scalars`. A primitive is named as Java names it, as in `long=BigInteger`. A value with `@GraphQLId` stays an `ID` whatever scalar its type is mapped to this way. With Micronaut GraphQL for MicroProfile, `-Amicronaut.graphql.microprofile.scalars=microprofile` maps `long`, `Long` and `OptionalLong` to `BigInteger` and `LocalDateTime` to `DateTime`, beneath the pairs of this option (see <<microprofile, MicroProfile GraphQL>>). A class that implements `Iterable` and is mapped to a scalar this way is one value of the scalar, which its coercer receives whole, rather than a list of its elements. The built-in `String` and `ID` write any such class as its `toString()`, and a `TypeConverter` bean from `String` reads it from the text that a client sends. On a use of a list, as in `@GraphQLScalar("Url") List<String>`, the annotation maps the elements, and on a use of a class that is mapped as a whole, it names the scalar of that use. A list whose element class has a `@GraphQLScalar` of its own keeps that scalar: with `@GraphQLScalar("Point") class Coordinates`, `@GraphQLScalar("Shape") List<Coordinates>` is `[Point]`, and `List<@GraphQLScalar("Shape") Coordinates>` is `[Shape]`.
 * `@Argument(defaultValue = ...)` supplies a constant GraphQL SDL default value (`10`, `"fiction"`, `FICTION`, `[1, 2]`), validated against the argument type at build time. It applies to arguments only: give an input field its default with `@Bindable(defaultValue = ...)`, as <<input-field-defaults, below>>.
 * `@ContextValue` injects a value from `GraphQLContext` without exposing an argument in the generated schema.
 * `@Field(type = "...")` explicitly chooses the GraphQL type when the `@Source` parameter is a supertype or interface.
@@ -215,7 +257,11 @@ input BookSearchInput {
 }
 ----
 
-The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list, an input object or a custom scalar. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive and a Kotlin type that is not nullable, which take the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
+The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list or an input object. The built-in scalar of the input field must read the value, whatever the Java type: a `LocalDateTime` field of type `Date` takes `2020-01-31`, which a `TypeConverter` bean then converts. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive and a Kotlin type that is not nullable, which take the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
+
+A default on a scalar that is not built in fails the build too, except on an enum, a date, a time, a `UUID`, a `long`, a `BigInteger` or a `BigDecimal`. The scalar may be a renamed built-in one, such as `LocalDate`, or one of your own, such as `Money`, and the default is written as an enum value, as ISO-8601 or UUID text, or as a number. The build cannot check that the scalar reads it, and the schema cannot be built if it does not.
+
+If you rename a scalar to the name of another built-in one, as with the aliases `Date: Time` and `Time: Clock`, map the Java type to that name, here `LocalDate` to `Time`, with `@GraphQLScalar` or the processor option. A module with SDL files needs this too if the field has a default. The default can then be a value of either scalar. The number scalars are an exception: a `BigDecimal` mapped to `Long` takes a whole number only, as the built-in `Long` does.
 
 Without `@GraphQLDescription`, the documentation comment of the element describes it:
 
