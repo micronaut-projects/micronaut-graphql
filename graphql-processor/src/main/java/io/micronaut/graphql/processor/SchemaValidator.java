@@ -552,7 +552,7 @@ final class SchemaValidator {
                 // a class that is not known can have the properties that the bound does not
                 addUntyped(TypeInfo.typeInfo(schemaType).getName());
             }
-            checkBound(bound, () -> checkOutputType(schemaType, DeclaredType.of(bound), usage));
+            checkBound(bound, () -> checkOutputType(schemaType, DeclaredType.of(bound, result.declared().field()), usage));
             return;
         }
         checkOutputType(schemaType, result.declared(), usage);
@@ -1086,7 +1086,7 @@ final class SchemaValidator {
     private void checkInputValue(Type<?> schemaType, DeclaredType value, Usage usage) {
         if (JavaTypes.isUntyped(value.type())) {
             ClassElement bound = JavaTypes.upperBound(value.type());
-            checkBound(bound, () -> checkInputType(schemaType, DeclaredType.of(bound), usage));
+            checkBound(bound, () -> checkInputType(schemaType, DeclaredType.of(bound, value.field()), usage));
             return;
         }
         checkInputType(schemaType, value, usage);

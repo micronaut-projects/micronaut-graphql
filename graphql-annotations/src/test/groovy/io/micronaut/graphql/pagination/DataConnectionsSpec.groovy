@@ -15,11 +15,13 @@
  */
 package io.micronaut.graphql.pagination
 
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.data.model.CursoredPage
 import io.micronaut.data.model.CursoredPageable
 import io.micronaut.data.model.Page
 import io.micronaut.data.model.Pageable
 import io.micronaut.data.model.Sort
+import io.micronaut.graphql.annotation.GraphQLAccessChecked
 import spock.lang.Specification
 
 class DataConnectionsSpec extends Specification {
@@ -41,6 +43,14 @@ class DataConnectionsSpec extends Specification {
         interior.offset == 5
         interior.next().offset == 7
         interior.previous().offset == 3
+    }
+
+    void "no access annotation of #type.simpleName is looked for by reflection, which a native image does not allow"() {
+        expect:
+        BeanIntrospection.getIntrospection(type).hasDeclaredAnnotation(GraphQLAccessChecked)
+
+        where:
+        type << [Connection, Edge, PageInfo]
     }
 
     void "a connection built from a page has the cursors of the page's offsets"() {
