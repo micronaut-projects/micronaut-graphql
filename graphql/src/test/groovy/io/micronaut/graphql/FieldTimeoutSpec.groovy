@@ -395,6 +395,45 @@ class FieldTimeoutSpec extends Specification {
         e.message.contains("name Item.batched to choose one")
     }
 
+    void "two interfaces of the subscription type may disagree, as its fields have no timeout"() {
+        given:
+        run("spec.subscription-interfaces": true,
+                "graphql.execution.field-timeouts.Slow.latest": "200ms", "graphql.execution.field-timeouts.Slower.latest": "1h",
+                "graphql.execution.field-timeouts.News.latest": "200ms")
+        def arriving = new CompletableFuture<Publisher<String>>()
+        source = arriving
+
+        when: "an object type has the interfaces too, and chooses"
+        def result = execute("{ news { latest } }")
+
+        then:
+        result.data == [news: [latest: null]]
+        errors(result) == [["news.latest", "TIMEOUT", timedOut("News.latest")]]
+
+        when:
+        def answer = start("subscription { latest }").toCompletableFuture()
+        Thread.sleep(600)
+
+        then:
+        !answer.done
+
+        when:
+        arriving.complete(Flux.just("first"))
+
+        then:
+        events(answer.get(20, TimeUnit.SECONDS))*.data == [[latest: "first"]]
+    }
+
+    void "a type other than the subscription type still has to choose between two interfaces that both have"() {
+        when:
+        run("spec.subscription-interfaces": true,
+                "graphql.execution.field-timeouts.Slow.latest": "200ms", "graphql.execution.field-timeouts.Slower.latest": "1h")
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains("name News.latest to choose one")
+    }
+
     void "a timeout of #value for #property is refused"() {
         when:
         run((property): value)
@@ -595,6 +634,23 @@ class FieldTimeoutSpec extends Specification {
         "a future"                | "echo"    | CompletableFuture.completedFuture(failingSource())
         "a Flow.Publisher"        | "echo"    | FlowAdapters.toFlowPublisher(failingSource())
         "both kinds of publisher" | "echo"    | new Both(failingSource())
+    }
+
+    void "a publisher that a data fetcher of the application's own gives for a field of an event is timed: #field"() {
+        given:
+        run("graphql.execution.field-timeout": "200ms")
+        source = Flux.just(new Item())
+
+        when:
+        def events = events(execute("subscription { ticks { name $field } }"))
+
+        then:
+        events*.data == [[ticks: [name: "item", (field): null]]]
+        errors(events[0]) == [["ticks.$field", "TIMEOUT", timedOut("Item.$field")]]
+        cancelled.await(10, TimeUnit.SECONDS)
+
+        where:
+        field << ["raw", "rawFlow", "rawBoth"]
     }
 
     void "a source that arrives after the field timeout still gives its events and its failure"() {
@@ -807,10 +863,33 @@ class FieldTimeoutSpec extends Specification {
                 interface Named { batched: String }
                 interface Other { batched: String }
                 interface Chargeable { charge: String }
-                type Item implements Named & Other & Chargeable { name: String, charge: String, batched: String, echo: String, must: String! }
+                type Item implements Named & Other & Chargeable { name: String, charge: String, batched: String, echo: String, must: String!,
+                             raw: String, rawFlow: String, rawBoth: String }
                 type Mutation implements Chargeable { charge: String, ship: String, item: Item }
                 type Subscription { changes: String, ticks: Item }
             '''))
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.subscription-interfaces", value = "true")
+    static class SubscriptionInterfaces implements TypeDefinitionRegistryConfigurer, RuntimeWiringConfigurer {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse('''
+                interface Slow { latest: String }
+                interface Slower { latest: String }
+                type News implements Slow & Slower { latest: String }
+                extend type Query { news: News }
+                extend type Subscription implements Slow & Slower { latest: String }
+            '''))
+        }
+
+        @Override
+        void configure(RuntimeWiring.Builder builder) {
+            builder.type("Query") { it.dataFetcher("news", { environment -> [:] } as DataFetcher) }
+            builder.type("News") { it.dataFetcher("latest", { environment -> FieldTimeoutSpec.pending } as DataFetcher) }
+            builder.type("Subscription") { it.dataFetcher("latest", { environment -> FieldTimeoutSpec.source } as DataFetcher) }
         }
     }
 
@@ -828,16 +907,20 @@ class FieldTimeoutSpec extends Specification {
     static class Wiring implements RuntimeWiringConfigurer {
         @Override
         void configure(RuntimeWiring.Builder builder) {
-            builder.type(TypeRuntimeWiring.newTypeWiring("Query")
-                    .dataFetcher("raw", { environment -> untilCancelled() } as DataFetcher)
-                    .dataFetcher("rawFlow", { environment -> FlowAdapters.toFlowPublisher(untilCancelled()) } as DataFetcher)
-                    .dataFetcher("rawBoth", { environment -> new Both(untilCancelled()) } as DataFetcher))
+            ["Query", "Item"].each {
+                builder.type(TypeRuntimeWiring.newTypeWiring(it)
+                        .dataFetcher("raw", { environment -> untilCancelled() } as DataFetcher)
+                        .dataFetcher("rawFlow", { environment -> FlowAdapters.toFlowPublisher(untilCancelled()) } as DataFetcher)
+                        .dataFetcher("rawBoth", { environment -> new Both(untilCancelled()) } as DataFetcher))
+            }
             builder.type(TypeRuntimeWiring.newTypeWiring("Subscription").dataFetcher("ticks", { environment -> FieldTimeoutSpec.source } as DataFetcher))
         }
     }
 
+    // a field is cancelled after it is answered, which may be during the next test: its own latch is counted down
     private static Mono<String> untilCancelled() {
-        Mono.<String> never().doOnCancel { cancelled.countDown() }
+        CountDownLatch latch = cancelled
+        Mono.<String> never().doOnCancel { latch.countDown() }
     }
 
     static class Item {
@@ -862,10 +945,11 @@ class FieldTimeoutSpec extends Specification {
         String required() { block() }
 
         private static String block() {
+            CountDownLatch latch = FieldTimeoutSpec.interrupted
             try {
                 Thread.sleep(30_000)
             } catch (InterruptedException ignored) {
-                FieldTimeoutSpec.interrupted.countDown()
+                latch.countDown()
             }
             "late"
         }
@@ -896,9 +980,11 @@ class FieldTimeoutSpec extends Specification {
         @Query
         Mono<String> stuck() {
             FieldTimeoutSpec.started.countDown()
+            CountDownLatch latch = FieldTimeoutSpec.cancelled
+            CountDownLatch blocked = FieldTimeoutSpec.release
             Mono.<String> never().doOnCancel {
-                FieldTimeoutSpec.cancelled.countDown()
-                FieldTimeoutSpec.release.await()
+                latch.countDown()
+                blocked.await()
             }
         }
 
@@ -957,7 +1043,8 @@ class FieldTimeoutSpec extends Specification {
 
         @Field
         Mono<String> echo(@Source Item item) {
-            Mono.fromFuture(FieldTimeoutSpec.pending, true).doOnCancel { FieldTimeoutSpec.cancelled.countDown() }
+            CountDownLatch latch = FieldTimeoutSpec.cancelled
+            Mono.fromFuture(FieldTimeoutSpec.pending, true).doOnCancel { latch.countDown() }
         }
 
         @Query
