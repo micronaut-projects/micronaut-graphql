@@ -20,6 +20,10 @@ import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -32,6 +36,12 @@ import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
+
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Fails the startup of an application whose access rules cannot be checked, because no bean finds
@@ -68,12 +78,57 @@ final class AccessAnnotationCheck implements ApplicationEventListener<StartupEve
         if (rolesResolver == null && introspection.isEnabled() && !introspection.getRoles().isEmpty()) {
             throw new ConfigurationException(NO_INTROSPECTION_ROLES_RESOLVER);
         }
+        Set<Class<?>> checkedTypes = rolesResolver == null ? new HashSet<>() : Set.of();
         for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class))) {
             for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
                 if (isResolver(method)) {
                     InheritedAccess.check(definition, method);
                     checkRoles(method);
+                    if (rolesResolver == null) {
+                        checkOutputType(method.getReturnType().asArgument(), checkedTypes);
+                    }
                 }
+            }
+        }
+    }
+
+    private void checkOutputType(Argument<?> argument, Set<Class<?>> checkedTypes) {
+        Class<?> type = argument.getType();
+        if (type.isPrimitive() || type.getName().startsWith("java.") && !Collection.class.isAssignableFrom(type)
+                && type != Optional.class && !CompletionStage.class.isAssignableFrom(type)) {
+            return;
+        }
+        if (type.isArray()) {
+            Argument<?> component = argument.componentType();
+            if (component != null) {
+                checkOutputType(component, checkedTypes);
+            }
+            return;
+        }
+        Argument<?>[] typeParams = argument.getTypeParameters();
+        if (typeParams.length > 0 && (Collection.class.isAssignableFrom(type) || type == Optional.class
+                || CompletionStage.class.isAssignableFrom(type) || argument.isAsyncOrReactive())) {
+            for (Argument<?> param : typeParams) {
+                checkOutputType(param, checkedTypes);
+            }
+            return;
+        }
+        if (!checkedTypes.add(type)) {
+            return;
+        }
+        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
+        if (introspection == null) {
+            return;
+        }
+        for (BeanProperty<?, ?> property : introspection.getBeanProperties()) {
+            if (!property.isWriteOnly()) {
+                if (AccessRule.ofProperty(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())
+                        .filter(rule -> !rule.permitAll() && !rule.denyAll()).isPresent()) {
+                    throw new ConfigurationException("The property " + property.getName() + " of " + type.getName()
+                            + " has an access annotation, but no bean finds the roles of a request's user. Add Micronaut Security, or a bean of type "
+                            + GraphQLRolesResolver.class.getName());
+                }
+                checkOutputType(property.asArgument(), checkedTypes);
             }
         }
     }

@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -149,7 +150,7 @@ final class ResolverMethodBinder {
         if (!checkAccess()) {
             return false;
         }
-        ClassElement returned = method.getGenericReturnType();
+        ClassElement returned = method.isSuspend() ? JavaTypes.unwrapSuspendResult(method) : method.getGenericReturnType();
         if (JavaTypes.isBlockingFuture(returned)) {
             reporter.fail("A resolver method cannot return a Future that is not a CompletionStage, as it cannot be awaited"
                     + " without blocking. Return a CompletionStage, or the value itself", method);
@@ -310,7 +311,13 @@ final class ResolverMethodBinder {
         String explicitType = method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElse(null);
         String typeName = explicitType != null ? explicitType : JavaTypes.graphQLName(sourceType);
         if (explicitType == null) {
-            method.annotate(Field.class, builder -> builder.member("type", typeName));
+            AnnotationValue<Field> existing = method.getAnnotation(Field.class);
+            method.annotate(Field.class, builder -> {
+                if (existing != null) {
+                    existing.stringValue().ifPresent(builder::value);
+                }
+                builder.member("type", typeName);
+            });
         }
         return new ResolverBinding(kind, method.getOwningType(), method, typeName, fieldName, source, sourceType,
                 batched, parameters.arguments());

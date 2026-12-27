@@ -90,34 +90,35 @@ final class GraphQLStreamWriter {
      */
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
         PropagatedContext context = PropagatedContext.getOrEmpty();
-        Flux<ExecutionResult> results = result.getData() instanceof Publisher<?> publisher
-                ? Flux.from(publisher).map(ExecutionResult.class::cast)
+        boolean streaming = result.getData() instanceof Publisher;
+        Flux<ExecutionResult> results = streaming
+                ? Flux.from((Publisher<?>) result.getData()).map(ExecutionResult.class::cast)
                 : Flux.just(result);
         Flux<Event<String>> events = results
                 .map(next -> StreamErrors.signalled(context, () -> next(graphQLJsonSerializer.serialize(next.toSpecification()))))
-                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))))
-                // the empty data field of a complete event is written as "data:", without which a
-                // client would not dispatch the event
-                .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
-        if (result.getData() instanceof Publisher) {
+                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))));
+        if (streaming) {
             // the server writes the status and the headers with the first element, and notices only
             // then that the client went away, so a source that is still quiet would not be cancelled
             events = events.startWith(keepAliveComment());
+            if (keepAlive != null && !keepAlive.isZero() && !keepAlive.isNegative()) {
+                Flux<Event<String>> dataEvents = events;
+                events = Flux.defer(() -> {
+                    Sinks.Empty<Void> done = Sinks.empty();
+                    return dataEvents
+                            .doFinally(signal -> done.tryEmitEmpty())
+                            .mergeWith(Flux.interval(keepAlive, keepAlive)
+                                    // a client that reads slowly misses heartbeats rather than results
+                                    .onBackpressureDrop()
+                                    .map(tick -> keepAliveComment())
+                                    .takeUntilOther(done.asMono()));
+                });
+            }
         }
-        if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
-            return events;
-        }
-        Flux<Event<String>> stream = events;
-        return Flux.defer(() -> {
-            Sinks.Empty<Void> done = Sinks.empty();
-            return stream
-                    .doFinally(signal -> done.tryEmitEmpty())
-                    .mergeWith(Flux.interval(keepAlive, keepAlive)
-                            // a client that reads slowly misses heartbeats rather than results
-                            .onBackpressureDrop()
-                            .map(tick -> keepAliveComment())
-                            .takeUntilOther(done.asMono()));
-        });
+        // the empty data field of a complete event is written as "data:", without which a
+        // client would not dispatch the event; appended after keep-alive merge so no heartbeat
+        // can follow complete
+        return events.concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
     }
 
     private Event<String> failed(Throwable e) {

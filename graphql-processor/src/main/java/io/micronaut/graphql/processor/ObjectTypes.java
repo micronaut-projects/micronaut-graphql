@@ -50,7 +50,7 @@ final class ObjectTypes {
      * The packages of the platform and of the language runtimes, those of the runtime's
      * {@code ClassNameTypeResolver}.
      */
-    private static final List<String> PLATFORM_PACKAGES = List.of("java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala.");
+    private static final List<String> PLATFORM_PACKAGES = List.of("java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala.", "io.micronaut.aop.");
 
     private final VisitorContext context;
     private final TypeDefinitionRegistry registry;
