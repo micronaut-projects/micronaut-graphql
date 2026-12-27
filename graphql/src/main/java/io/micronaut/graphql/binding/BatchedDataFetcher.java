@@ -297,6 +297,11 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
             return Set.class.isAssignableFrom(type) ? BatchedDataFetcher::bindSet : (keys, environment, request) -> keys;
         }
+        // an explicit @Argument is an argument of the field, whatever its type
+        if (argument.getAnnotationMetadata().hasAnnotation(io.micronaut.graphql.annotation.Argument.class)) {
+            throw new IllegalStateException("A @Batched method takes no field arguments, so its parameter " + argument.getName()
+                    + " cannot have @Argument");
+        }
         if (type.getName().equals(KotlinSupport.CONTINUATION)) {
             return (keys, environment, request) -> null;
         }

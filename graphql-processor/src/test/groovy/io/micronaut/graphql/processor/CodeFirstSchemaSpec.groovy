@@ -2306,6 +2306,80 @@ enum Genre {
         sdl.contains('input ShelfInput {\n  tags: [String!]!\n  rows: [[String!]!]\n  labels: [String!]\n}')
     }
 
+    void "a property has the annotations of its accessor's type, and of its field's where that has none, for each list and array"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import java.util.Optional;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+
+            @Introspected
+            class Shelf {
+                private List<@NonNull String> bookIds;
+                private List<@NonNull List<String>>[] rows;
+                private @NonNull String[] names;
+                private String @NonNull [] labels;
+                private List<@GraphQLId @NonNull Long> readerIds;
+                private List<@GraphQLScalar("Isbn") @NonNull String> isbns;
+                private Optional<List<@NonNull String>> tags;
+
+                public @Nullable List<@GraphQLId String> getBookIds() { return bookIds; }
+                public void setBookIds(List<@GraphQLId String> bookIds) { this.bookIds = bookIds; }
+
+                public List<List<@Nullable String>>[] getRows() { return rows; }
+                public void setRows(List<List<@NonNull String>> @NonNull [] rows) { this.rows = rows; }
+
+                public String @Nullable [] getNames() { return names; }
+                public void setNames(String[] names) { this.names = names; }
+
+                public @Nullable String[] getLabels() { return labels; }
+                public void setLabels(@NonNull String[] labels) { this.labels = labels; }
+
+                public @Nullable List<Long> getReaderIds() { return readerIds; }
+                public void setReaderIds(List<Long> readerIds) { this.readerIds = readerIds; }
+
+                public @Nullable List<String> getIsbns() { return isbns; }
+                public void setIsbns(List<String> isbns) { this.isbns = isbns; }
+
+                public Optional<List<String>> getTags() { return tags; }
+                public void setTags(Optional<List<String>> tags) { this.tags = tags; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf save(Shelf shelf) { return shelf; }
+            }
+            ''')
+
+        then:
+        sdl.contains("""\
+            type Shelf {
+              bookIds: [ID!]
+              rows: [[[String]!]]
+              names: [String!]
+              labels: [String]!
+              readerIds: [ID!]
+              isbns: [Isbn!]
+              tags: [String!]
+            }""".stripIndent())
+        sdl.contains("""\
+            input ShelfInput {
+              bookIds: [ID!]
+              rows: [[[String!]!]]!
+              names: [String!]
+              labels: [String!]!
+              readerIds: [ID!]
+              isbns: [Isbn!]
+              tags: [String!]
+            }""".stripIndent())
+    }
+
     void "a property has the type of its accessor, also where the field, which has a nullability, has another"() {
         when:
         String sdl = generate('''

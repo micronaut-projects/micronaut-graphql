@@ -253,6 +253,8 @@ Alongside GraphQL field arguments, resolver methods can inject context and reque
 
 Use `@Argument` to map a parameter to a differently named GraphQL argument (or to set a schema default value with `@Argument(defaultValue = "...")` in <<code-first, code-first schemas>>).
 
+A parameter with `@Argument` is an argument of the field, also if its type is one of the table: `@Argument Locale language` is the argument `language`, and a `Locale` without the annotation is the locale of the request. The exception is a `DataLoader`, whose `@Argument` names the loader. A `@Batched` method takes no `@Argument`, except on its `@Source` parameter: there it names the argument of the root field of a method that is also a `@Query` or a `@Mutation`.
+
 Wrap partial-update arguments or input fields in api:graphql.InputValue[] to distinguish between an omitted field and an explicit `null`:
 
 snippet::io.micronaut.graphql.docs.BookPatch[project-base="docs-examples/guide", tags="clazz"]

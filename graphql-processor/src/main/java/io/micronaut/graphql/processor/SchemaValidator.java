@@ -42,6 +42,9 @@ import graphql.parser.Parser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.ContextValue;
+import io.micronaut.graphql.annotation.Source;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -365,7 +368,7 @@ final class SchemaValidator {
             Usage usage = new Usage(parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")");
             Type<?> bound = boundType(definition, parameter.getType());
             checkCascade(bound, parameter, parameter.getGenericType(), usage);
-            checkInput(bound, parameter.getGenericType(), usage);
+            checkInput(bound, DeclaredType.of(parameter.getGenericType()), usage);
         }
         checkUnbound(binding, coordinate, unbound);
         checkResult(binding, field, coordinate);
@@ -379,7 +382,7 @@ final class SchemaValidator {
     private void checkUnbound(ResolverBinding binding, String coordinate, Map<String, InputValueDefinition> arguments) {
         MethodElement method = binding.method();
         for (ParameterElement parameter : method.getParameters()) {
-            if (JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)) {
+            if (receivesEnvironment(parameter)) {
                 return;
             }
         }
@@ -389,6 +392,17 @@ final class SchemaValidator {
                     : ", which no parameter of " + describe(method) + " takes. Add a parameter for it, or a DataFetchingEnvironment to read it from"),
                     method, argument);
         }
+    }
+
+    /**
+     * @return whether the runtime gives the parameter the execution environment, which the method can read
+     * any argument from. With one of these annotations, a parameter of that type gets another value
+     */
+    private static boolean receivesEnvironment(ParameterElement parameter) {
+        return JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)
+                && !parameter.hasAnnotation(Argument.class)
+                && !parameter.hasAnnotation(Source.class)
+                && !parameter.hasAnnotation(ContextValue.class);
     }
 
     private void checkResult(ResolverBinding binding, FieldDefinition field, String coordinate) {
@@ -414,7 +428,7 @@ final class SchemaValidator {
             // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
             nullable = nullable || JavaTypes.isNullableType(type);
         }
-        Result result = Result.of(type, nullable);
+        Result result = Result.of(DeclaredType.of(type), nullable);
         if (NO_VALUE.contains(result.type().getName())) {
             problems.fail("The resolver of " + coordinate + " returns no value", method, field);
             return;
@@ -538,13 +552,13 @@ final class SchemaValidator {
                 // a class that is not known can have the properties that the bound does not
                 addUntyped(TypeInfo.typeInfo(schemaType).getName());
             }
-            checkBound(bound, () -> checkOutputType(schemaType, bound, usage));
+            checkBound(bound, () -> checkOutputType(schemaType, DeclaredType.of(bound), usage));
             return;
         }
-        checkOutputType(schemaType, type, usage);
+        checkOutputType(schemaType, result.declared(), usage);
     }
 
-    private void checkOutputType(Type<?> schemaType, ClassElement type, Usage usage) {
+    private void checkOutputType(Type<?> schemaType, DeclaredType type, Usage usage) {
         if (schemaType instanceof ListType list) {
             checkOutputList(list, type, usage);
             return;
@@ -552,16 +566,18 @@ final class SchemaValidator {
         checkOutputValue((TypeName) schemaType, type, usage);
     }
 
-    private void checkOutputList(ListType list, ClassElement type, Usage usage) {
+    private void checkOutputList(ListType list, DeclaredType declared, Usage usage) {
+        ClassElement type = declared.type();
         if (!JavaTypes.isCollection(type) && !JavaTypes.isMulti(type)) {
             problems.fail(usage, " is a list in the schema, but " + type.getName() + " is not a collection");
             return;
         }
-        ClassElement element = JavaTypes.elementType(type);
-        checkOutput(list.getType(), Result.of(element, JavaTypes.isNullableType(element)), usage.element());
+        DeclaredType element = declared.map(JavaTypes::elementType);
+        checkOutput(list.getType(), Result.of(element, JavaTypes.isNullableType(element.nullability())), usage.element());
     }
 
-    private void checkOutputValue(TypeName schemaType, ClassElement type, Usage usage) {
+    private void checkOutputValue(TypeName schemaType, DeclaredType declared, Usage usage) {
+        ClassElement type = declared.type();
         TypeDefinition<?> typeDefinition = registry.getTypeOrNull(schemaType.getName());
         if (JavaTypes.isMulti(type)) {
             // a publisher of several values gives a field that is not a list only its first value,
@@ -573,7 +589,7 @@ final class SchemaValidator {
             return;
         }
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
-            checkScalar(scalar.getName(), type, usage);
+            checkScalar(scalar.getName(), declared.scalar(), usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
             outputs.enums().checkEnum(enumType, JavaTypes.resolved(type), usage);
         } else if (typeDefinition instanceof ObjectTypeDefinition object) {
@@ -788,8 +804,8 @@ final class SchemaValidator {
 
     private void checkValue(FieldDefinition field, String coordinate, ReadableProperties.Property read) {
         AnnotationMetadata meta = SchemaGenerator.directionalMetadata(read.element(), true);
-        ClassElement type = SchemaGenerator.directionalType(read.element(), read.type(), true);
-        checkOutput(field.getType(), Result.of(type, JavaTypes.isNullable(meta, type)),
+        DeclaredType type = SchemaGenerator.directionalType(read.element(), read.type(), true);
+        checkOutput(field.getType(), Result.of(type, JavaTypes.isNullable(meta, type.nullability())),
                 new Usage(read.element(), field, THE_FIELD + coordinate));
     }
 
@@ -911,25 +927,26 @@ final class SchemaValidator {
         return abstractType instanceof UnionTypeDefinition ? "union" : "interface";
     }
 
-    private void checkInput(Type<?> schemaType, ClassElement type, Usage usage) {
-        ClassElement javaType = JavaTypes.unwrapInput(type);
+    private void checkInput(Type<?> schemaType, DeclaredType declared, Usage usage) {
+        ClassElement type = declared.type();
+        DeclaredType value = declared.map(JavaTypes::unwrapInput);
         if (schemaType instanceof NonNullType nonNull) {
-            checkInputValue(nonNull.getType(), javaType, usage);
+            checkInputValue(nonNull.getType(), value, usage);
             return;
         }
         if (type.isPrimitive() && !type.isArray()) {
-            problems.fail(usage, " is nullable in the schema, but bound to the primitive type " + javaType.getName()
-                    + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null");
+            problems.fail(usage, " is nullable in the schema, but bound to the primitive type " + type.getName()
+                    + ". Use " + boxed(type.getName()) + ", or make the argument non-null");
             return;
         }
-        if (javaType == type && JavaTypes.excludesNull(SchemaGenerator.directionalMetadata(usage.at(), false),
-                usage.at(), type, usage.nested())
+        if (value.type() == type && JavaTypes.excludesNull(SchemaGenerator.directionalMetadata(usage.at(), false),
+                usage.at(), declared.nullability(), usage.nested())
                 && !hasDefault(usage)) {
             problems.fail(usage, " is nullable in the schema, but bound to a " + type.getName() + " that cannot be null. Make it nullable,"
                     + " or make the schema type non-null" + (usage.nested() ? "" : " or give it a default value"));
             return;
         }
-        checkInputValue(schemaType, javaType, usage);
+        checkInputValue(schemaType, value, usage);
     }
 
     /**
@@ -1066,22 +1083,23 @@ final class SchemaValidator {
         return parameter instanceof KotlinParameterElement kotlin ? kotlin.hasDefault() : isKotlin(constructor.getDeclaringType());
     }
 
-    private void checkInputValue(Type<?> schemaType, ClassElement javaType, Usage usage) {
-        if (JavaTypes.isUntyped(javaType)) {
-            ClassElement bound = JavaTypes.upperBound(javaType);
-            checkBound(bound, () -> checkInputType(schemaType, bound, usage));
+    private void checkInputValue(Type<?> schemaType, DeclaredType value, Usage usage) {
+        if (JavaTypes.isUntyped(value.type())) {
+            ClassElement bound = JavaTypes.upperBound(value.type());
+            checkBound(bound, () -> checkInputType(schemaType, DeclaredType.of(bound), usage));
             return;
         }
-        checkInputType(schemaType, javaType, usage);
+        checkInputType(schemaType, value, usage);
     }
 
-    private void checkInputType(Type<?> schemaType, ClassElement javaType, Usage usage) {
+    private void checkInputType(Type<?> schemaType, DeclaredType value, Usage usage) {
+        ClassElement javaType = value.type();
         if (schemaType instanceof ListType list) {
             if (!JavaTypes.isCollection(javaType)) {
                 problems.fail(usage, " is a list in the schema, but " + javaType.getName() + " is not a collection");
                 return;
             }
-            checkInput(list.getType(), JavaTypes.elementType(javaType), usage.element());
+            checkInput(list.getType(), value.map(JavaTypes::elementType), usage.element());
             return;
         }
         TypeDefinition<?> typeDefinition = registry.getTypeOrNull(((TypeName) schemaType).getName());
@@ -1089,7 +1107,7 @@ final class SchemaValidator {
             return;
         }
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
-            checkScalar(scalar.getName(), javaType, usage);
+            checkScalar(scalar.getName(), value.scalar(), usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
             outputs.enums().checkEnum(enumType, JavaTypes.resolved(javaType), usage);
         } else if (typeDefinition instanceof InputObjectTypeDefinition input) {
@@ -1429,10 +1447,10 @@ final class SchemaValidator {
     /**
      * The type of the value that a resolver, a property or a list gives, inside what wraps it.
      *
-     * @param type     the type
+     * @param declared the type
      * @param nullable whether the value can be null
      */
-    private record Result(ClassElement type, boolean nullable) {
+    private record Result(DeclaredType declared, boolean nullable) {
 
         /**
          * @param declared the type, which can be a {@code DataFetcherResult}, an {@code Optional},
@@ -1440,15 +1458,19 @@ final class SchemaValidator {
          * @param nullable whether it is declared nullable
          * @return the type inside, which is nullable too if a wrapper that can be empty wraps it
          */
-        static Result of(ClassElement declared, boolean nullable) {
-            ClassElement type = declared;
+        static Result of(DeclaredType declared, boolean nullable) {
+            DeclaredType type = declared;
             boolean canBeNull = nullable;
-            if (JavaTypes.isNamed(type, JavaTypes.DATA_FETCHER_RESULT)) {
-                type = JavaTypes.elementType(type);
-                canBeNull = canBeNull || JavaTypes.isNullableType(type);
+            if (JavaTypes.isNamed(type.type(), JavaTypes.DATA_FETCHER_RESULT)) {
+                type = type.map(JavaTypes::elementType);
+                canBeNull = canBeNull || JavaTypes.isNullableType(type.nullability());
             }
-            ClassElement value = JavaTypes.unwrapOptional(type);
-            return new Result(value, canBeNull || value != type);
+            DeclaredType value = type.map(JavaTypes::unwrapOptional);
+            return new Result(value, canBeNull || value.type() != type.type());
+        }
+
+        ClassElement type() {
+            return declared.type();
         }
     }
 
