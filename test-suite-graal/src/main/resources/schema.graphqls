@@ -1,5 +1,11 @@
 type Query {
     bookById(id: ID): Book
+    findBook(by: BookBy!): Book
+}
+
+input BookBy @oneOf {
+    id: ID
+    name: String
 }
 
 type Book {

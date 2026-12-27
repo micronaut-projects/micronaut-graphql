@@ -1,2 +1,4 @@
+jackson:
+  serialization-inclusion: ALWAYS
 graphql:
   graphiql.enabled: true

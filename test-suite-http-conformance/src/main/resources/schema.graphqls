@@ -1,0 +1,8 @@
+type Query {
+    hello: String
+    echo(value: ID): ID
+}
+
+type Mutation {
+    increment: Int!
+}

@@ -1,3 +1,5 @@
+With <<annotated-resolvers, annotated resolvers>>, the module builds the `graphql.GraphQL` bean for you. To build it yourself, declare a bean of your own, which takes precedence.
+
 The `graphql.GraphQL` bean can be defined by solely using the https://github.com/graphql-java/graphql-java[GraphQL Java] implementation,
 or in combination with other integration libraries like https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools]
 or https://github.com/leangen/graphql-spqr[GraphQL SPQR]. As mentioned before the first one is added as transitive dependency, other
@@ -13,6 +15,8 @@ snippet::io.micronaut.graphql.docs.GraphQLFactory[tags="imports,clazz", project-
 <2> Define the `GraphQL` bean which contains the runtime wiring and the executable schema.
 
 If a schema field relies on GraphQL Java's default property resolution instead of an explicit `DataFetcher`, Micronaut GraphQL uses Micronaut bean introspection before falling back to GraphQL Java's default property fetcher. For native image applications, annotate returned domain types with `@Introspected` so nested properties can be resolved without additional reflection metadata. If you have configured a custom GraphQL Java default data fetcher, Micronaut GraphQL preserves that custom configuration.
+
+GraphQL Java calls a `DataFetcher` on the thread that completed the value of the parent field. If another thread completed it, `ServerRequestContext.currentRequest()` is empty in the `DataFetcher`: read the HTTP request from the `GraphQLContext` of its `DataFetchingEnvironment` instead, with `environment.getGraphQlContext().get(HttpRequest.class)`. The methods of <<annotated-resolvers, annotated resolvers>> run in the context of the request on every thread.
 
 There are various https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples[examples] using different technologies
 provided in the repository.

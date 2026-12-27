@@ -2,14 +2,18 @@ plugins {
     id "io.micronaut.build.internal.bom"
 }
 
-// First BOM release, this can be removed after a BOM is out
 micronautBuild {
-    // Required as a workaround to https://github.com/micronaut-projects/micronaut-build/pull/376
-    tasks.named("checkVersionCatalogCompatibility") { onlyIf { false } }
+    binaryCompatibility {
+        enabledAfter '6.0.0'
+    }
 }
 
 micronautBom {
     excludeProject.set({ p ->
-        p.name.contains('example') || p.name.contains('hello-world')
-    } as Spec<String>)
+        p.name.contains('example') ||
+            p.name.contains('hello-world') ||
+            p.name.startsWith('test-suite-') ||
+            p.name.startsWith('benchmarks') ||
+            p.path.startsWith(':docs-examples')
+    } as Spec<org.gradle.api.Project>)
 }

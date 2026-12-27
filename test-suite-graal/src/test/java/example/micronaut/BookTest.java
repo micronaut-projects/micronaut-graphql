@@ -1,18 +1,24 @@
 package example.micronaut;
 
+import graphql.GraphQL;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @MicronautTest
 public class BookTest {
@@ -24,6 +30,16 @@ public class BookTest {
     @Inject
     EmbeddedServer embeddedServer;
 
+    @Inject
+    GraphQL graphQL;
+
+    @Test
+    void testDocumentCache() {
+        // the cache is on unless an instrumentation changes documents, which a native image can only
+        // tell when the lookup of the instrumentation's method is registered
+        assertEquals("CachingPreparsedDocumentProvider", graphQL.getPreparsedDocumentProvider().getClass().getSimpleName());
+    }
+
     @Test
     void testGraphQL() {
         MutableHttpRequest<Object> get = HttpRequest.GET("graphql");
@@ -32,6 +48,32 @@ public class BookTest {
         Map result = client.toBlocking().retrieve(get, Map.class);
 
         verifyGraphQLResult(result);
+    }
+
+    @Test
+    void testOneOfInput() {
+        Map<?, ?> result = findBook(Map.of("name", "Moby Dick"));
+
+        assertEquals(Map.of("findBook", Map.of("id", "book-2")), result.get("data"));
+    }
+
+    @Test
+    void testOneOfInputWithTwoKeys() {
+        HttpClientResponseException e = assertThrows(HttpClientResponseException.class,
+            () -> findBook(Map.of("id", "book-1", "name", "Moby Dick")));
+
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, e.getStatus());
+        Map<?, ?> result = e.getResponse().getBody(Map.class).orElseThrow();
+        Map<?, ?> error = (Map<?, ?>) ((List<?>) result.get("errors")).get(0);
+        // GraphQL Java reads the resource bundle of this message only for this error
+        assertEquals("Exactly one key must be specified for OneOf type 'BookBy'.", error.get("message"));
+    }
+
+    private Map<?, ?> findBook(Map<String, Object> by) {
+        HttpRequest<?> request = HttpRequest.POST("graphql", Map.of(
+            "query", "query($by: BookBy!) { findBook(by: $by) { id } }",
+            "variables", Map.of("by", by)));
+        return client.toBlocking().retrieve(request, Argument.of(Map.class), Argument.of(Map.class));
     }
 
     private void verifyGraphQLResult(Map result) {

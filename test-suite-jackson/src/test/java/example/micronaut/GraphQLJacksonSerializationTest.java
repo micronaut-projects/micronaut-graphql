@@ -1,6 +1,6 @@
 package example.micronaut;
 
-import io.micronaut.configuration.graphql.GraphQLResponseBody;
+import io.micronaut.graphql.GraphQLResponseBody;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;

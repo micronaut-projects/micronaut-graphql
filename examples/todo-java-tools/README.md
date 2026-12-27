@@ -8,7 +8,7 @@ This example also shows how to use a GraphQL `DataLoader` to batch nested author
 
 Start the application:
 
-    ./gradlew clean :graphql-example-todo-java-tools:run
+    ./gradlew :micronaut-graphql-example-todo-java-tools:run
     
 Open the embedded [Graph<i>i</i>QL](http://localhost:8080/graphiql) IDE to interact with the GraphQL To-Do API.
 

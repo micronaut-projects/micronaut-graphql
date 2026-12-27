@@ -1,0 +1,8 @@
+# The mutation root is named by an extension of the implicit schema
+extend schema {
+    mutation: Changes
+}
+
+type Changes {
+    shout(text: String!): String!
+}
