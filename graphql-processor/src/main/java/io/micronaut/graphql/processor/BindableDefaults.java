@@ -73,9 +73,14 @@ final class BindableDefaults {
     private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
 
     /**
-     * The most digits that a number scalar of Micronaut GraphQL reads.
+     * The most digits, and the largest scale, that a number scalar of Micronaut GraphQL reads.
      */
     private static final int MAX_DIGITS = 1000;
+
+    /**
+     * The length of the longest string that a number scalar of Micronaut GraphQL reads.
+     */
+    private static final int MAX_LENGTH = MAX_DIGITS + 16;
 
     private BindableDefaults() {
     }
@@ -298,6 +303,9 @@ final class BindableDefaults {
         if (isIntegral(javaType) && stripped.scale() <= 0) {
             return integer(scalar, stripped, javaType);
         }
+        if (!scalar.equals("Float") && !isInLimits(decimal)) {
+            throw new IllegalArgumentException("a number of more than " + MAX_DIGITS + " digits, or with a larger exponent");
+        }
         return decimal.toString().length() <= MAX_LITERAL ? new FloatValue(decimal) : longNumber(scalar, decimal, decimal.toString());
     }
 
@@ -307,8 +315,8 @@ final class BindableDefaults {
             throw new IllegalArgumentException("an integer of more than " + MAX_DIGITS + " digits");
         }
         BigInteger integer = inRange(value.toBigIntegerExact(), javaType);
-        if (scalar.equals("Int") && integer.bitLength() >= Integer.SIZE) {
-            throw new IllegalArgumentException("out of the range of the type Int");
+        if (scalar.equals("Int") && integer.bitLength() >= Integer.SIZE || scalar.equals("Long") && integer.bitLength() >= Long.SIZE) {
+            throw new IllegalArgumentException("out of the range of the type " + scalar);
         }
         return integer.toString().length() <= MAX_LITERAL ? new IntValue(integer) : longNumber(scalar, value, integer.toString());
     }
@@ -341,6 +349,32 @@ final class BindableDefaults {
             throw new IllegalArgumentException("out of the range of the type Float");
         }
         return decimal;
+    }
+
+    private static boolean isInLimits(BigDecimal decimal) {
+        return decimal.precision() <= MAX_DIGITS && Math.abs((long) decimal.scale()) <= MAX_DIGITS;
+    }
+
+    /**
+     * Whether the scalar of an input field reads a number as a schema file writes it. A scalar of
+     * integers reads no literal with a fraction or an exponent, even if it is an integer.
+     *
+     * @param literal  a number, or a string with one
+     * @param scalar   the name of the scalar
+     * @param declared the declared type of the input field
+     * @return whether the scalar reads it
+     */
+    static boolean isRead(Value<?> literal, String scalar, ClassElement declared) {
+        if (literal instanceof StringValue text) {
+            return text.getValue().length() <= MAX_LENGTH && isInLimits(new BigDecimal(text.getValue()));
+        }
+        return !(literal instanceof FloatValue decimal) || switch (scalar) {
+            case "Float" -> true;
+            case "BigDecimal" -> isInLimits(decimal.getValue());
+            case "Int", "Long", "BigInteger" -> false;
+            // the scalar of the Java type, under another name
+            default -> !isIntegral(JavaTypes.resolved(JavaTypes.unwrapInput(declared)));
+        };
     }
 
     private static Value<?> bool(String value) {
