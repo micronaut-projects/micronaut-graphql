@@ -53,6 +53,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -70,6 +71,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.UnaryOperator;
 
 /**
  * Derives the schema of a module that has no SDL files from its resolver methods and every Java
@@ -462,7 +464,7 @@ final class SchemaGenerator {
             fail(what + " has no value: its resolver returns " + type.getName(), method);
             return null;
         }
-        Type<?> ref = outputRef(type, result.nonNull(), method, what);
+        Type<?> ref = outputRef(DeclaredType.of(type), result.nonNull(), method, what);
         if (ref == null) {
             return null;
         }
@@ -564,8 +566,8 @@ final class SchemaGenerator {
         return parsed == null ? null : input.defaultValue(parsed).build();
     }
 
-    private @Nullable Type<?> outputRef(ClassElement declared, boolean nonNull, Element at, String what) {
-        TypeUse use = typeUse(declared, nonNull, at, JavaTypes.unwrapOptional(declared));
+    private @Nullable Type<?> outputRef(DeclaredType declared, boolean nonNull, Element at, String what) {
+        TypeUse use = typeUse(declared, nonNull, at, JavaTypes::unwrapOptional);
         return reference(use, outputType(use, at, what));
     }
 
@@ -576,12 +578,12 @@ final class SchemaGenerator {
             return wholeType(use, whole, type, at, what);
         }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
-            ClassElement declaredElement = JavaTypes.elementType(type);
-            if (JavaTypes.isNamed(declaredElement, JavaTypes.DATA_FETCHER_RESULT)) {
-                declaredElement = JavaTypes.elementType(declaredElement);
+            DeclaredType declaredElement = use.elements();
+            if (JavaTypes.isNamed(declaredElement.type(), JavaTypes.DATA_FETCHER_RESULT)) {
+                declaredElement = declaredElement.map(JavaTypes::elementType);
             }
             // an element that can be empty is nullable, and its type is the wrapped one
-            TypeUse element = elementUse(use, declaredElement, at, JavaTypes.unwrapOptional(declaredElement));
+            TypeUse element = elementUse(use, declaredElement, at, JavaTypes::unwrapOptional);
             return list(reference(element, outputType(element, at, what + " element")));
         }
         if (use.scalar() != null) {
@@ -632,40 +634,42 @@ final class SchemaGenerator {
     }
 
     /**
-     * @param declared  the type of a field, an argument or an input field
-     * @param nonNull   whether it is declared non-null
-     * @param at        the element that declares it
-     * @param unwrapped the type that it wraps, such as that of an {@code Optional}, or the type itself
+     * @param declared the type of a field, an argument or an input field
+     * @param nonNull  whether it is declared non-null
+     * @param at       the element that declares it
+     * @param unwrap   gives the type that a type wraps, such as that of an {@code Optional}, or the type itself
      */
-    private TypeUse typeUse(ClassElement declared, boolean nonNull, Element at, ClassElement unwrapped) {
-        boolean id = isId(at, declared);
-        return unwrap(new TypeUse(declared, nonNull, id, scalars.customScalar(at, declared, id)), unwrapped);
+    private TypeUse typeUse(DeclaredType declared, boolean nonNull, Element at, UnaryOperator<ClassElement> unwrap) {
+        boolean id = isId(at, declared.scalar());
+        return unwrap(new TypeUse(declared, nonNull, id, scalars.customScalar(at, declared.scalar(), id)), unwrap);
     }
 
     /**
      * @param collection the use of the list
      * @param declared   the type of its elements
      * @param at         the element that declares the list
-     * @param unwrapped  the type that the elements wrap, or the type of the elements itself
+     * @param unwrap     gives the type that the elements wrap, or the type of the elements itself
      */
-    private TypeUse elementUse(TypeUse collection, ClassElement declared, Element at, ClassElement unwrapped) {
-        boolean id = collection.id() || isId(declared);
-        TypeUse element = unwrap(new TypeUse(declared, isRequired(declared, at), id, scalars.customScalar(null, declared, id)), unwrapped);
+    private TypeUse elementUse(TypeUse collection, DeclaredType declared, Element at, UnaryOperator<ClassElement> unwrap) {
+        boolean id = collection.id() || isId(declared.scalar());
+        TypeUse element = unwrap(new TypeUse(declared, isRequired(declared.nullability(), at), id,
+                scalars.customScalar(null, declared.scalar(), id)), unwrap);
         // a scalar that an annotation maps the list to is that of its elements, unless one maps them too
         boolean own = element.isAnnotated() || element.scalar() != null && !collection.isAnnotated();
-        return own ? element : new TypeUse(element.type(), element.required(), element.id(), collection.scalar());
+        return own ? element : new TypeUse(element.declared(), element.required(), element.id(), collection.scalar());
     }
 
     /**
      * @return the use of the type that an optional value wraps, which is nullable, or the use itself
      * if it is not one
      */
-    private TypeUse unwrap(TypeUse declared, ClassElement unwrapped) {
-        if (unwrapped == declared.type()) {
+    private TypeUse unwrap(TypeUse declared, UnaryOperator<ClassElement> unwrap) {
+        DeclaredType unwrapped = declared.declared().map(unwrap);
+        if (unwrapped.type() == declared.type()) {
             return declared;
         }
-        boolean id = declared.id() || isId(unwrapped);
-        ScalarTypes.Mapping scalar = declared.scalar() != null ? declared.scalar() : scalars.customScalar(null, unwrapped, id);
+        boolean id = declared.id() || isId(unwrapped.scalar());
+        ScalarTypes.Mapping scalar = declared.scalar() != null ? declared.scalar() : scalars.customScalar(null, unwrapped.scalar(), id);
         return new TypeUse(unwrapped, false, id, scalar);
     }
 
@@ -787,9 +791,8 @@ final class SchemaGenerator {
      * A field that a property or an accessor of the class of its type gives the value of.
      */
     private @Nullable FieldDefinition outputField(String typeName, String name, ClassElement type, @Nullable String description, Element at) {
-        AnnotationMetadata nullMeta = directionalMetadata(at, true);
-        ClassElement nullType = directionalType(at, type, true);
-        Type<?> ref = outputRef(nullType, isNonNull(nullMeta, at, nullType), at, describeField(typeName, name));
+        DeclaredType declared = directionalType(at, type, true);
+        Type<?> ref = outputRef(declared, isNonNull(directionalMetadata(at, true), at, declared.nullability()), at, describeField(typeName, name));
         return ref == null ? null : field(name, ref, description, at).build();
     }
 
@@ -822,18 +825,18 @@ final class SchemaGenerator {
 
     /**
      * For a Java bean property with both a getter and a setter, returns the getter return type (for
-     * output) or setter parameter type (for input), with the nullability of the backing field's type
-     * wherever the accessor's has none, for the type itself and for each of its type arguments (for
-     * example {@code private List<@NonNull String>} with a getter of {@code @Nullable List<String>}).
+     * output) or setter parameter type (for input), with that of the backing field, which has the
+     * annotations that the accessor's lacks (for example {@code private List<@NonNull String>} with a
+     * getter of {@code @Nullable List<String>}).
      */
-    static ClassElement directionalType(Element at, ClassElement fallback, boolean output) {
+    static DeclaredType directionalType(Element at, ClassElement fallback, boolean output) {
         if (!(at instanceof PropertyElement property)) {
-            return fallback;
+            return DeclaredType.of(fallback);
         }
         var read = property.getReadMethod();
         var write = property.getWriteMethod();
         if (read.isEmpty() || write.isEmpty()) {
-            return fallback;
+            return DeclaredType.of(fallback);
         }
         final ClassElement accessorType;
         if (output) {
@@ -842,9 +845,7 @@ final class SchemaGenerator {
             var setter = write.get();
             accessorType = setter.getParameters().length == 1 ? setter.getParameters()[0].getGenericType() : fallback;
         }
-        return property.getField()
-                .map(field -> JavaTypes.withNullabilityOf(accessorType, field.getGenericType()))
-                .orElse(accessorType);
+        return DeclaredType.of(accessorType, property.getField().map(FieldElement::getGenericType).orElse(null));
     }
 
     private @Nullable String abstractType(ClassElement type, Element at, String what) {
@@ -1014,7 +1015,8 @@ final class SchemaGenerator {
             fail(what + " is a Connection without a node type. Declare it as Connection<T> of a concrete type", at);
             return null;
         }
-        Type<?> nodeType = outputType(new TypeUse(node, false, false, scalars.customScalar(null, node, false)), at, what + " node");
+        Type<?> nodeType = outputType(new TypeUse(DeclaredType.of(node), false, false, scalars.customScalar(null, node, false)), at,
+                what + " node");
         if (nodeType == null) {
             return null;
         }
@@ -1085,11 +1087,11 @@ final class SchemaGenerator {
     }
 
     private @Nullable Type<?> inputRef(ClassElement declared, Element element, String what) {
-        return inputRef(declared, isNonNull(element, declared), element, what);
+        return inputRef(DeclaredType.of(declared), isNonNull(element, declared), element, what);
     }
 
-    private @Nullable Type<?> inputRef(ClassElement declared, boolean nonNull, Element element, String what) {
-        TypeUse use = typeUse(declared, nonNull, element, JavaTypes.unwrapInput(declared));
+    private @Nullable Type<?> inputRef(DeclaredType declared, boolean nonNull, Element element, String what) {
+        TypeUse use = typeUse(declared, nonNull, element, JavaTypes::unwrapInput);
         return reference(use, inputType(use, element, what));
     }
 
@@ -1100,10 +1102,9 @@ final class SchemaGenerator {
             return wholeType(use, whole, type, at, what);
         }
         if (JavaTypes.isCollection(type)) {
-            ClassElement declaredElement = JavaTypes.elementType(type);
             // an element can be wrapped as an argument can, such as in a List<InputValue<Integer>>:
             // it is then nullable, and its type is the wrapped one
-            TypeUse element = elementUse(use, declaredElement, at, JavaTypes.unwrapInput(declaredElement));
+            TypeUse element = elementUse(use, use.elements(), at, JavaTypes::unwrapInput);
             return list(reference(element, inputType(element, at, what + " element")));
         }
         if (use.scalar() != null) {
@@ -1316,12 +1317,23 @@ final class SchemaGenerator {
     /**
      * A use of a type by a field, an argument, an input field or a list.
      *
-     * @param type     the type, out of the optional value that wraps it
+     * @param declared the type, out of the optional value that wraps it
      * @param required whether the use is non-null
      * @param id       whether it is an {@code ID}
      * @param scalar   the custom scalar that the use maps the type to, if any
      */
-    private record TypeUse(ClassElement type, boolean required, boolean id, ScalarTypes.@Nullable Mapping scalar) {
+    private record TypeUse(DeclaredType declared, boolean required, boolean id, ScalarTypes.@Nullable Mapping scalar) {
+
+        ClassElement type() {
+            return declared.type();
+        }
+
+        /**
+         * @return the type of the elements of the list that the type is
+         */
+        DeclaredType elements() {
+            return declared.map(JavaTypes::withoutWildcard).map(JavaTypes::elementType);
+        }
 
         boolean isAnnotated() {
             return scalar != null && scalar.annotated();
@@ -1449,9 +1461,9 @@ final class SchemaGenerator {
         }
 
         private void add(String fieldName, ClassElement javaType, @Nullable String description, Element element) {
-            AnnotationMetadata nullMeta = directionalMetadata(element, false);
-            ClassElement nullType = directionalType(element, javaType, false);
-            Type<?> ref = inputRef(nullType, isNonNull(nullMeta, element, nullType), element, "The " + what(fieldName));
+            DeclaredType declared = directionalType(element, javaType, false);
+            boolean nonNull = isNonNull(directionalMetadata(element, false), element, declared.nullability());
+            Type<?> ref = inputRef(declared, nonNull, element, "The " + what(fieldName));
             if (ref == null) {
                 return;
             }
