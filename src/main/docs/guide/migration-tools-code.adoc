@@ -18,7 +18,7 @@ The build, the SDL files and the arguments work as in <<migration-graphql-java-t
 |`@Field("summary")`, or for a root field the value of `@Query`, `@Mutation` or `@Subscription`. For `Interface.field`, one `@Field` method for each object type that implements the interface.
 
 |A contract interface with the annotations
-|The method annotations can stay on the interface (<<resolver-contracts, Resolver contracts>>), but the class that implements it needs `@GraphQLApi` itself.
+|The GraphQL annotations of the methods can stay on the interface (<<resolver-contracts, Resolver contracts>>). The class that implements it needs `@GraphQLApi` itself, and `@ExecuteOn` or `@RolesAllowed` where you use them, as these are not inherited. With kapt, a method of a Kotlin class takes nothing from an interface: repeat the resolver, parameter and access annotations on the implementing method, or use KSP.
 
 |`@GraphQLArgument("from")`
 |`@Argument("from")`
@@ -134,7 +134,7 @@ Tools finds the batch loader beans and creates the registry. In 6.0, write a `@B
 |No equivalent
 
 |A generated client interface and request classes
-|The <<build-plugins, build plugins>> generate records only. Write the interface: a method has `@GraphQLOperation(GetBookQuery.DOCUMENT)` and `@GraphQLPath("")`, and returns the record. A selection of a union or an interface is one record with the fields of all its types.
+|The <<build-plugins, build plugins>> generate records only. Micronaut Serialization reads them if you set `serdeable = true` in the `client` block in Gradle, or `graphql.serdeable` in Maven, both `false` by default, and add `micronaut-serde-jackson` and the `micronaut-serde-processor` annotation processor. Write the interface: a method has `@GraphQLOperation(GetBookQuery.DOCUMENT)` and `@GraphQLPath("")`, and returns the record. A selection of a union or an interface is one record with the fields of all its types.
 
 |Generated server types and resolver interfaces
 |No equivalent. Keep the generated sources as your own and change their annotations.
@@ -180,7 +180,7 @@ The batch function of a loader that you keep runs on the thread that dispatches 
 
 === A schema that cannot be built
 
-Tools built the schema at the start, so a scalar that no bean registers or a directive without a wiring stopped the application. 6.0 builds it for the first request (<<schema-errors, When the schema is built>>): the application starts, answers every GraphQL request with `500 Internal Server Error` and logs the reason. A bean that is created at the start and takes the `GraphQL` bean makes the start fail again:
+Tools built the schema at the start, so a scalar that no bean registers or a directive without a wiring stopped the application. By default, 6.0 builds it for the first request (<<schema-errors, When the schema is built>>): the application starts, answers every GraphQL request with `500 Internal Server Error` and logs the reason. Some settings, such as a field named in `graphql.execution.field-timeouts`, build it at the start, which then fails. Without them, a bean that is created at the start and takes the `GraphQL` bean makes the start fail again:
 
 snippet::io.micronaut.graphql.docs.SchemaCheck[project-base="docs-examples/guide", tags="clazz", languages="java,kotlin,groovy"]
 <1> Created when the application starts.
