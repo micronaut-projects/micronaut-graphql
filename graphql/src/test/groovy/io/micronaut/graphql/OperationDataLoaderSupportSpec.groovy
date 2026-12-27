@@ -23,6 +23,7 @@ import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderOptions
 import org.dataloader.DataLoaderRegistry
 import org.dataloader.DelegatingDataLoader
+import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation
 import org.dataloader.instrumentation.DataLoaderInstrumentation
 import spock.lang.Specification
 
@@ -66,15 +67,20 @@ class OperationDataLoaderSupportSpec extends Specification {
         1 * instrumentation.beginBatchLoader(_, ["a"], _)
     }
 
-    void "the data loader that registerAndGet returns is the one that the request dispatches: #count instrumentations"() {
+    void "the data loader that registerAndGet returns is the one that the request dispatches: #count instrumentations, #own of its own"() {
         given:
+        List<DataLoaderInstrumentation> beans = (0..<count).collect { new DataLoaderInstrumentation() { } }
         BeanContext beanContext = Stub(BeanContext) {
-            getBeansOfType(DataLoaderInstrumentation) >> (0..<count).collect { new DataLoaderInstrumentation() { } }
+            getBeansOfType(DataLoaderInstrumentation) >> beans
+        }
+        DataLoaderOptions.Builder options = DataLoaderOptions.newOptions()
+        if (own != "none") {
+            options.setInstrumentation(new ChainedDataLoaderInstrumentation((own == "one" ? [] : beans) + [new DataLoaderInstrumentation() { }]))
         }
         List<List<String>> batches = []
         DataLoader<String, String> kept = null
         DataLoaderRegistrar registrar = { DataLoaderRegistry registry, GraphQLRequest req ->
-            kept = registry.registerAndGet("names", DataLoaderFactory.newDataLoader { List<String> keys -> batches << keys; CompletableFuture.completedFuture(keys) })
+            kept = registry.registerAndGet("names", DataLoaderFactory.newDataLoader({ List<String> keys -> batches << keys; CompletableFuture.completedFuture(keys) } as BatchLoader, options.build()))
             kept.prime("primed", "before")
         }
 
@@ -90,7 +96,7 @@ class OperationDataLoaderSupportSpec extends Specification {
         batches == [["key"]]
 
         where:
-        count << [0, 1, 2]
+        [count, own] << [[0, 1, 2], ["none", "one", "one and those of the request"]].combinations()
     }
 
     void "a DelegatingDataLoader around a data loader with the name and the instrumentation of the registry is registered itself: #count instrumentations"() {

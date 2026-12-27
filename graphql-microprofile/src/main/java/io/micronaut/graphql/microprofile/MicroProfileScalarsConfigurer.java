@@ -31,6 +31,7 @@ import io.micronaut.core.order.Ordered;
 import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
 import jakarta.inject.Singleton;
 
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -79,10 +80,10 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
                 return switch (dataFetcherResult) {
                     case OffsetDateTime dateTime -> write(dateTime);
                     case ZonedDateTime dateTime -> write(dateTime.toOffsetDateTime());
-                    case Instant instant -> write(instant.atOffset(ZoneOffset.UTC));
+                    case Instant instant -> write(atUtc(instant));
                     case LocalDateTime dateTime -> write(dateTime);
-                    case String text -> write(parse(text, CoercingSerializeException::new));
-                    default -> throw new CoercingSerializeException("Expected a DateTime but was " + describe(dataFetcherResult));
+                    case String text -> write(parse(text, message -> unwritable(text)));
+                    default -> throw unwritable(dataFetcherResult);
                 };
             }
 
@@ -126,6 +127,15 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
         return Ordered.HIGHEST_PRECEDENCE;
     }
 
+    private static OffsetDateTime atUtc(Instant instant) {
+        try {
+            return instant.atOffset(ZoneOffset.UTC);
+        } catch (DateTimeException e) {
+            // beyond the years that a date and time has
+            throw unwritable(instant);
+        }
+    }
+
     /**
      * As the built-in scalars write it: {@code toString}, but with the seconds also when they and
      * the fraction are zero, which {@code toString} leaves out.
@@ -151,6 +161,20 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
                 throw error.apply("Expected an ISO-8601 DateTime but was " + snippet);
             }
         }
+    }
+
+    /**
+     * @param value the value of the server that the scalar cannot write
+     * @return the error, which the client receives: it has the type of the value, but not the value
+     */
+    private static CoercingSerializeException unwritable(Object value) {
+        String type = value.getClass().getSimpleName();
+        if (type.isEmpty()) {
+            // an anonymous class
+            type = value.getClass().getName();
+        }
+        return new CoercingSerializeException("Expected an ISO-8601 DateTime but was "
+                + (value instanceof String ? "a String that is not one" : type));
     }
 
     private static String describe(Object value) {
