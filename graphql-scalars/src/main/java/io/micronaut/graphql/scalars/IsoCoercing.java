@@ -25,6 +25,7 @@ import graphql.schema.CoercingParseValueException;
 import graphql.schema.CoercingSerializeException;
 import graphql.schema.GraphQLScalarType;
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 
 import java.time.DateTimeException;
 import java.util.Locale;
@@ -121,18 +122,20 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
         }
     }
 
-    private String expected(Object actual) {
-        String text;
-        if (actual == null) {
-            text = "null";
-        } else if (actual instanceof CharSequence cs) {
-            text = cs.length() > MAX_DESCRIBED ? cs.subSequence(0, MAX_DESCRIBED) + "..." : cs.toString();
-        } else if (actual instanceof Number || actual instanceof Boolean) {
-            text = String.valueOf(actual);
-        } else {
-            String simple = actual.getClass().getSimpleName();
-            text = simple.isEmpty() ? actual.getClass().getName() : simple;
+    private String expected(@Nullable Object actual) {
+        String text = described(actual);
+        return "Expected an ISO-8601 " + name + " but was "
+                + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+    }
+
+    /**
+     * @return a string, a number or a boolean as it is, and another value by its type
+     */
+    private static String described(@Nullable Object value) {
+        if (value == null || value instanceof CharSequence || value instanceof Number || value instanceof Boolean) {
+            return String.valueOf(value);
         }
-        return "Expected an ISO-8601 " + name + " but was " + text;
+        String type = value.getClass().getSimpleName();
+        return type.isEmpty() ? value.getClass().getName() : type;
     }
 }

@@ -21,8 +21,10 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.Dependency;
 import org.gradle.api.artifacts.FileCollectionDependency;
 import org.gradle.api.artifacts.ProjectDependency;
+import org.gradle.api.attributes.LibraryElements;
 import org.gradle.api.file.ConfigurableFileTree;
 import org.gradle.api.file.Directory;
+import org.gradle.api.file.FileCollection;
 import org.gradle.api.file.ProjectLayout;
 import org.gradle.api.plugins.GroovyPlugin;
 import org.gradle.api.plugins.JavaPlugin;
@@ -191,7 +193,7 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             sourceSets.named("main", main -> {
                 main.getJava().srcDir(generateClient.flatMap(GraphQLGenerateClientTask::getOutputDirectory));
                 generateClient.configure(task -> task.getScalarsClasspath()
-                    .from(project.getConfigurations().named(main.getCompileClasspathConfigurationName())));
+                    .from(withResources(project, main.getCompileClasspathConfigurationName())));
             });
         });
         project.getPlugins().withType(GroovyPlugin.class, ignored -> extension.getClassesDirectories()
@@ -202,6 +204,17 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             .from(project.files(layout.getBuildDirectory().dir("generated/ksp/main/resources")).builtBy(tasks.named("kspKotlin"::equals))));
         project.getPluginManager().withPlugin("org.jetbrains.kotlin.kapt", ignored -> extension.getClassesDirectories()
             .from(project.files(layout.getBuildDirectory().dir("tmp/kapt3/classes/main")).builtBy(tasks.named("kaptKotlin"::equals))));
+    }
+
+    /**
+     * @return the files of a compile class path with the JAR file of each project that it depends on: the
+     * compilation takes the directory of its classes, which its resources are not in
+     */
+    private static FileCollection withResources(Project project, String classpath) {
+        return project.getConfigurations().getByName(classpath).getIncoming()
+            .artifactView(view -> view.getAttributes().attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                project.getObjects().named(LibraryElements.class, LibraryElements.JAR)))
+            .getFiles();
     }
 
     /**

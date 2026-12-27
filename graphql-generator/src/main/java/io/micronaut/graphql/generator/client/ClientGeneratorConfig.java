@@ -110,64 +110,12 @@ public record ClientGeneratorConfig(
         }
         scalars = Map.copyOf(new LinkedHashMap<>(scalars));
         scalars.forEach((key, value) -> {
-            if (value != null && !value.isBlank()) {
-                validateJavaType(key, value.strip());
+            if (!value.isBlank() && !JavaTypeSyntax.isType(value)) {
+                throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + value);
             }
         });
         nullability = nullability == null ? NullabilityMode.JSPECIFY : nullability;
         style = (style == null || style.isBlank()) ? DEFAULT_STYLE : style.strip();
-    }
-
-    /**
-     * Validates a configured scalar Java type name (supporting parameterized and array types) to
-     * prevent code injection into generated sources.
-     */
-    private static void validateJavaType(String key, String type) {
-        if (type.indexOf('\n') >= 0 || type.indexOf('\r') >= 0 || type.indexOf(';') >= 0) {
-            throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + type);
-        }
-        String stripped = type.replace("[]", "").strip();
-        int angle = stripped.indexOf('<');
-        String raw = angle < 0 ? stripped : stripped.substring(0, angle).strip();
-        if (!SourceVersion.isName(raw) && !isPrimitiveType(raw)) {
-            throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + type);
-        }
-        if (angle >= 0) {
-            if (!stripped.endsWith(">")) {
-                throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + type);
-            }
-            String inner = stripped.substring(angle + 1, stripped.length() - 1).strip();
-            if (inner.isEmpty()) {
-                throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + type);
-            }
-            int depth = 0;
-            int start = 0;
-            for (int i = 0; i < inner.length(); i++) {
-                char c = inner.charAt(i);
-                if (c == '<') {
-                    depth++;
-                } else if (c == '>') {
-                    depth--;
-                    if (depth < 0) {
-                        throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + type);
-                    }
-                } else if (c == ',' && depth == 0) {
-                    validateJavaType(key, inner.substring(start, i).strip());
-                    start = i + 1;
-                }
-            }
-            if (depth != 0) {
-                throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + type);
-            }
-            validateJavaType(key, inner.substring(start).strip());
-        }
-    }
-
-    private static boolean isPrimitiveType(String name) {
-        return switch (name) {
-            case "boolean", "byte", "short", "char", "int", "long", "float", "double" -> true;
-            default -> false;
-        };
     }
 
     /**
@@ -311,6 +259,9 @@ public record ClientGeneratorConfig(
         if (javaType.isEmpty() || scalarName.isEmpty()) {
             throw new IllegalArgumentException("Invalid entry in " + location + " at line " + lineNumber
                 + ": '" + entry + "'. Expected fully.qualified.Type=ScalarName");
+        }
+        if (!JavaTypeSyntax.isType(javaType)) {
+            throw new IllegalArgumentException("Invalid Java type in " + location + " at line " + lineNumber + ": '" + entry + "'");
         }
         scalars.putIfAbsent(scalarName, javaType);
     }

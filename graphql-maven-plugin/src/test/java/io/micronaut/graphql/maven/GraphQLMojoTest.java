@@ -1,5 +1,8 @@
 package io.micronaut.graphql.maven;
 
+import org.apache.maven.artifact.Artifact;
+import org.apache.maven.artifact.DefaultArtifact;
+import org.apache.maven.artifact.handler.DefaultArtifactHandler;
 import org.apache.maven.model.Build;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoFailureException;
@@ -21,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -412,6 +416,27 @@ class GraphQLMojoTest {
         mojo.failOnUnmappedScalars = false;
         write("src/main/graphql/book.graphql", "query GetBook { book(id: 1) { nope } }");
         assertThrows(MojoFailureException.class, mojo::execute);
+    }
+
+    @Test
+    void generateClientReadsTheScalarsOfTheDependenciesAndNotThoseOfTheLastBuild() throws Exception {
+        write("target/classes/META-INF/micronaut/graphql/scalars.properties", "java.time.LocalDate=Date\n");
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { published } }");
+        GenerateClientMojo mojo = generateClient();
+        mojo.failOnUnmappedScalars = true;
+
+        assertThrows(MojoFailureException.class, mojo::execute);
+
+        write("types/META-INF/micronaut/graphql/scalars.properties", "java.time.Instant=Date\n");
+        DefaultArtifactHandler handler = new DefaultArtifactHandler("jar");
+        handler.setAddedToClasspath(true);
+        Artifact types = new DefaultArtifact("example", "types", "1.0", Artifact.SCOPE_COMPILE, "jar", null, handler);
+        types.setFile(dir.resolve("types").toFile());
+        project.setArtifacts(Set.of(types));
+        mojo.execute();
+
+        String source = Files.readString(dir.resolve("target/generated-sources/graphql/example/client/GetBookQuery.java"));
+        assertTrue(source.contains("@Nullable Instant published"), source);
     }
 
     @Test

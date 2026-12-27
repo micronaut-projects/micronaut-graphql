@@ -173,6 +173,10 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
         getLog().info("Generated " + result.files().size() + " GraphQL client source file(s) in " + outputDirectory);
     }
 
+    /**
+     * Reads the scalars of the dependencies of the project, and not those of its own output directory: at
+     * this point of the build, it has the resources of the build before, if any.
+     */
     private Map<String, String> loadProjectScalars() {
         List<String> elements;
         try {
@@ -185,7 +189,11 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
             return Map.of();
         }
         List<URL> urls = new ArrayList<>(elements.size());
+        String ownOutput = project.getBuild().getOutputDirectory();
         for (String element : elements) {
+            if (element == null || element.equals(ownOutput)) {
+                continue;
+            }
             try {
                 urls.add(Path.of(element).toUri().toURL());
             } catch (MalformedURLException e) {
