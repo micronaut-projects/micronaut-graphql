@@ -47,6 +47,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -57,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -351,17 +353,7 @@ final class ClientTypenames {
             fields.computeIfAbsent(key, name -> new LinkedHashMap<>()).computeIfAbsent(object, name -> new LinkedHashSet<>()).addAll(read))));
         Map<Spot, List<Need>> below = new HashMap<>();
         for (Map<String, Set<Value>> byObject : fields.values()) {
-            Needs shared = needs(byObject.values().stream().flatMap(Set::stream).collect(Collectors.toCollection(LinkedHashSet::new)));
-            // by the type of object that they are for, or null for all
-            Map<String, Needs> parts = new LinkedHashMap<>();
-            if (shared.refused()) {
-                byObject.forEach((object, read) -> parts.put(object, needs(read)));
-            }
-            if (parts.values().stream().noneMatch(part -> !part.refused() && !part.needs().isEmpty())) {
-                parts.clear();
-                parts.put(null, shared);
-            }
-            for (Map.Entry<String, Needs> part : parts.entrySet()) {
+            for (Map.Entry<String, Needs> part : parts(byObject).entrySet()) {
                 refused |= part.getValue().refused();
                 for (Need need : part.getValue().needs()) {
                     boolean condition = part.getKey() != null && byObject.values().stream()
@@ -380,22 +372,29 @@ final class ClientTypenames {
         return found;
     }
 
+    /**
+     * @param byObject what a field is read into, by the type of the object
+     * @return what the field needs, by the type of object that it is for, or null for all
+     */
+    private Map<String, Needs> parts(Map<String, Set<Value>> byObject) {
+        Needs shared = needs(byObject.values().stream().flatMap(Set::stream).collect(Collectors.toCollection(LinkedHashSet::new)));
+        Map<String, Needs> parts = new LinkedHashMap<>();
+        if (shared.refused()) {
+            byObject.forEach((object, read) -> parts.put(object, needs(read)));
+        }
+        if (parts.values().stream().noneMatch(part -> !part.refused() && !part.needs().isEmpty())) {
+            parts.clear();
+            parts.put(null, shared);
+        }
+        return parts;
+    }
+
     private Value readObject(GraphQLCompositeType type, Selections selections, ClassElement javaType, @Nullable Element property) {
         // what says how the value is read, the nearest first
         List<Element> sources = Stream.concat(Stream.ofNullable(property),
             JavaTypes.hierarchy(javaType).stream().flatMap(source -> Stream.concat(parent.mixins(source), Stream.of(source)))).toList();
         Element typeInfo = sources.stream().filter(source -> source.hasStereotype(TYPE_INFO)).findFirst().orElse(null);
-        // Micronaut Serialization reads a concrete class as any other class if it only inherits @JsonTypeInfo, or is
-        // final. Jackson Databind, which may read it if it is on the class path, reads it by the type name
-        boolean plain = parent.isSerde() && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
-            && (javaType.isFinal() || (property == null || !property.hasStereotype(TYPE_INFO))
-                && Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO)));
-        String include = typeInfo == null ? "" : typeInfo.stringValue(TYPE_INFO, "include").orElse("");
-        boolean byTypename = !plain && typeInfo != null && typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
-            // the name is the key of the wrapping object
-            && !include.equals("WRAPPER_OBJECT")
-            // the name is beside the property, where __typename is that of the object that has the property
-            && !(include.equals("EXTERNAL_PROPERTY") && typeInfo == property);
+        boolean byTypename = typeInfo != null && isByTypename(typeInfo, property) && !isPlain(javaType, property);
         // the subtypes of a type may hold the type again
         Read key = new Read(JavaTypes.describe(javaType), byTypename, type.getName(), selections);
         Value known = read.get(key);
@@ -407,18 +406,11 @@ final class ClientTypenames {
         boolean selected = objects.stream().map(object -> checker.collectOf(object, selections).get(TYPENAME))
             .allMatch(field -> field != null && field.certain());
         List<Spot> typenames = byTypename && !selected && !checker.isSubscriptionRoot(selections) ? typenameSpots(selections) : List.of();
-        Map<String, Subtype> subtypes = new LinkedHashMap<>();
-        collectSubtypes(sources, subtypes);
-        if ((javaType.isInterface() || javaType.isAbstract()) && !javaType.isSealed()) {
-            // kapt does not show that a type of Kotlin is sealed, nor which classes it permits
-            parent.packageClasses(javaType).forEach(found -> addSubtype(found, List.of(), subtypes));
-        }
-        subtypes.values().removeIf(subtype -> !subtype.type().isAssignable(javaType.getName()));
-        subtypes.computeIfAbsent(javaType.getName(), name -> new Subtype(javaType, new HashSet<>()));
+        Collection<Subtype> subtypes = subtypes(javaType, sources);
         boolean byName = byTypename && typeInfo.stringValue(TYPE_INFO, "use").filter("NAME"::equals).isPresent();
         Set<String> typeNames = objects.stream().map(GraphQLObjectType::getName).collect(Collectors.toSet());
         Map<Subtype, Map<String, Element>> properties = new LinkedHashMap<>();
-        subtypes.values().forEach(subtype -> properties.put(subtype,
+        subtypes.forEach(subtype -> properties.put(subtype,
             readProperties(subtype.type() == javaType ? javaType : withTypeArguments(subtype.type(), javaType))));
         boolean strict = !byTypename && properties.entrySet().stream()
             .anyMatch(entry -> isStrict(entry.getKey().type()) && !entry.getValue().containsKey(TYPENAME));
@@ -428,21 +420,68 @@ final class ClientTypenames {
             Selection typename = fields.get(TYPENAME);
             // the key may be the alias of a field, whose value is not the name of the type
             boolean byType = byName && (typename == null || typename.name().equals(TYPENAME));
-            boolean named = byType && subtypes.values().stream().anyMatch(subtype -> subtype.isNamed(object.getName()));
-            properties.forEach((subtype, read) -> {
-                // the classes that are named for the type read it, or else those that are named for no other
-                if (!byType || (named ? subtype.isNamed(object.getName()) : subtype.isDefault() || typeNames.stream().noneMatch(subtype::isNamed))) {
-                    read.forEach((name, holder) -> {
-                        Selection field = fields.get(name);
-                        if (field != null) {
-                            readField(value, object, name, field, ClientSelectionChecker.propertyType(holder), holder);
-                        }
-                    });
-                }
-            });
+            Predicate<Subtype> reads = byType ? readers(object, subtypes, typeNames) : subtype -> true;
+            properties.entrySet().stream().filter(entry -> reads.test(entry.getKey()))
+                .forEach(entry -> readFields(value, object, fields, entry.getValue()));
         }
         read.put(key, value);
         return value;
+    }
+
+    private void readFields(Value value, GraphQLObjectType object, Map<String, Selection> fields, Map<String, Element> properties) {
+        properties.forEach((name, holder) -> {
+            Selection field = fields.get(name);
+            if (field != null) {
+                readField(value, object, name, field, ClientSelectionChecker.propertyType(holder), holder);
+            }
+        });
+    }
+
+    /**
+     * @param typeNames the names of the types that the value may have
+     * @return which classes read an object of the type: those that are named for it, or else those that are named for no other
+     */
+    private static Predicate<Subtype> readers(GraphQLObjectType object, Collection<Subtype> subtypes, Set<String> typeNames) {
+        Predicate<Subtype> named = subtype -> subtype.isNamed(object.getName());
+        return subtypes.stream().anyMatch(named) ? named
+            : subtype -> subtype.isDefault() || typeNames.stream().noneMatch(subtype::isNamed);
+    }
+
+    /**
+     * @return whether {@code @JsonTypeInfo} takes the class of a value from its {@code __typename}
+     */
+    private static boolean isByTypename(Element typeInfo, @Nullable Element property) {
+        String include = typeInfo.stringValue(TYPE_INFO, "include").orElse("");
+        return typeInfo.stringValue(TYPE_INFO, "property").filter(TYPENAME::equals).isPresent()
+            // the name is the key of the wrapping object
+            && !include.equals("WRAPPER_OBJECT")
+            // the name is beside the property, where __typename is that of the object that has the property
+            && !(include.equals("EXTERNAL_PROPERTY") && typeInfo == property);
+    }
+
+    /**
+     * Micronaut Serialization reads a concrete class as any other class if it only inherits {@code @JsonTypeInfo}, or is
+     * final. Jackson Databind, which may read it if it is on the class path, reads it by the type name.
+     */
+    private boolean isPlain(ClassElement javaType, @Nullable Element property) {
+        return parent.isSerde() && !javaType.isInterface() && !javaType.isAbstract() && !KspSources.isKotlinSealed(javaType)
+            && (javaType.isFinal() || (property == null || !property.hasStereotype(TYPE_INFO))
+                && Stream.concat(parent.mixins(javaType), Stream.of(javaType)).noneMatch(source -> source.hasDeclaredStereotype(TYPE_INFO)));
+    }
+
+    /**
+     * @return the classes that a value of the type may be read into, the type included
+     */
+    private Collection<Subtype> subtypes(ClassElement javaType, List<Element> sources) {
+        Map<String, Subtype> subtypes = new LinkedHashMap<>();
+        collectSubtypes(sources, subtypes);
+        if ((javaType.isInterface() || javaType.isAbstract()) && !javaType.isSealed()) {
+            // kapt does not show that a type of Kotlin is sealed, nor which classes it permits
+            parent.packageClasses(javaType).forEach(found -> addSubtype(found, List.of(), subtypes));
+        }
+        subtypes.values().removeIf(subtype -> !subtype.type().isAssignable(javaType.getName()));
+        subtypes.computeIfAbsent(javaType.getName(), name -> new Subtype(javaType, new HashSet<>()));
+        return subtypes.values();
     }
 
     /**

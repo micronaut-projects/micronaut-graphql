@@ -60,6 +60,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -311,7 +312,7 @@ final class ClientSelectionChecker {
      */
     GraphQLCompositeType typeOf(Spot spot) {
         if (spot.outer() == null) {
-            return rootType();
+            return Objects.requireNonNull(rootType(), "The operation was checked to have a type");
         }
         GraphQLCompositeType outer = typeOf(spot.outer());
         if (spot.node() instanceof Field field) {
@@ -745,12 +746,13 @@ final class ClientSelectionChecker {
      * @return the object types that a value of a type may be
      */
     static List<GraphQLObjectType> possibleTypes(GraphQLSchema schema, GraphQLCompositeType type) {
-        return switch (type) {
-            case GraphQLObjectType object -> List.of(object);
-            case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
-            case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-            default -> List.of();
-        };
+        if (type instanceof GraphQLInterfaceType anInterface) {
+            return List.copyOf(schema.getImplementations(anInterface));
+        }
+        if (type instanceof GraphQLUnionType union) {
+            return union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+        }
+        return type instanceof GraphQLObjectType object ? List.of(object) : List.of();
     }
 
     private Set<String> syntacticKeys(SelectionSet selectionSet) {

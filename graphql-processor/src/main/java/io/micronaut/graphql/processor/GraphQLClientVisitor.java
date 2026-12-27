@@ -235,15 +235,11 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (result == null) {
             return;
         }
-        String sent = result.changedText() == null ? document : result.changedText();
-        if (result.changedText() != null) {
-            Document changed = parseWithTypenames(method, sent, schema, context);
-            // the operations keep their order
-            if (changed == null || !new ClientOperationChecker(context, schema, sent, changed,
-                changed.getDefinitionsOfType(OperationDefinition.class).get(operations.indexOf(operation)), method, serdeImports).checkChanged()) {
-                return;
-            }
+        String changedText = result.changedText();
+        if (changedText != null && !isValidWithTypenames(method, changedText, operations.indexOf(operation), schema, context)) {
+            return;
         }
+        String sent = changedText == null ? document : changedText;
         // a document of several operations names the one to run
         String sentName = operations.size() > 1 ? operation.getName() : null;
         List<String> allHeaders = mergeHeaders(classHeaders, collectHeaders(method));
@@ -269,6 +265,16 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             }
             builder.member("headerParameters", result.headerParameters().toArray(String[]::new));
         });
+    }
+
+    /**
+     * @param text  the document with {@code __typename} added
+     * @param index the index of the operation, as the operations keep their order
+     */
+    private boolean isValidWithTypenames(MethodElement method, String text, int index, GraphQLSchema schema, VisitorContext context) {
+        Document document = parseWithTypenames(method, text, schema, context);
+        return document != null && new ClientOperationChecker(context, schema, text, document,
+            document.getDefinitionsOfType(OperationDefinition.class).get(index), method, serdeImports).checkChanged();
     }
 
     /**
