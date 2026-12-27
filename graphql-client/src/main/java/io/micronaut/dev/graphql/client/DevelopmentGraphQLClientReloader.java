@@ -187,7 +187,7 @@ final class DevelopmentGraphQLClientReloader {
         Path root = directory.toAbsolutePath().normalize();
         Path boundary = root.startsWith(projectDir) ? projectDir : root;
         Path schema = root.resolve(name).normalize();
-        return schema.startsWith(boundary) && (isSchema(file, schema) || isSchema(realPath(file), realPath(schema)));
+        return schema.startsWith(boundary) && (isSchema(file, schema) || isSchema(realPath(file.toAbsolutePath().normalize()), realPath(schema)));
     }
 
     /**
@@ -198,19 +198,18 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     /**
+     * @param path An absolute path
      * @return The path with its symbolic links followed. That of a file that was deleted is found by the closest directory
      * that is still there
      */
     private static Path realPath(Path path) {
-        Path absolute = path.toAbsolutePath().normalize();
-        for (Path existing = absolute; existing != null; existing = existing.getParent()) {
-            try {
-                return existing.toRealPath().resolve(existing.relativize(absolute));
-            } catch (IOException _) {
-                // deleted: its directory may still be there
-            }
+        try {
+            return path.toRealPath();
+        } catch (IOException _) {
+            // deleted: its directory may still be there
+            Path directory = path.getParent();
+            return directory == null ? path : realPath(directory).resolve(directory.relativize(path));
         }
-        return absolute;
     }
 
     private static boolean hasExtension(Path file, List<String> extensions) {

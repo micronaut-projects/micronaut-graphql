@@ -138,55 +138,68 @@ public final class ChangedFilesCompiler {
     }
 
     private void compileChanged() {
-        while (true) {
-            int compilation;
-            List<Path> compiling;
-            synchronized (changed) {
-                // a file changed from now on asks for another compilation
-                requested = false;
-                compilation = ++compilations;
-                compiling = List.copyOf(changed);
+        try {
+            boolean savedAgain;
+            do {
+                savedAgain = compileOnce();
+            } while (savedAgain);
+        } catch (RuntimeException | Error e) {
+            LOG.warn("Could not compile the changed {}: {}", description, e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Compiles the files changed so far, and hands them on once each is as it was compiled, unless a later compilation
+     * does.
+     *
+     * @return Whether a file was saved again since it was read, so that they are to be compiled once more. If the
+     * application restarted, the runtime tells the new context of that change, so nothing else has these files handed on
+     */
+    private boolean compileOnce() {
+        int compilation;
+        List<Path> compiling;
+        synchronized (changed) {
+            // a file changed from now on asks for another compilation
+            requested = false;
+            compilation = ++compilations;
+            compiling = List.copyOf(changed);
+        }
+        // Read and hash outside the monitor so file I/O never blocks incoming watch events.
+        Map<Path, Optional<String>> digests = HashMap.newHashMap(compiling.size());
+        for (Path file : compiling) {
+            digests.put(file, digest(file));
+        }
+        runtime.reload();
+        if (!awaitCompiled(compilation)) {
+            return false;
+        }
+        List<Path> files;
+        synchronized (changed) {
+            if (isReplaced(compilation)) {
+                return false;
             }
-            try {
-                // Read and hash outside the monitor so file I/O never blocks incoming watch events.
-                Map<Path, Optional<String>> digests = new HashMap<>(compiling.size());
-                for (Path file : compiling) {
-                    digests.put(file, digest(file));
-                }
-                runtime.reload();
-                if (!awaitCompiled(compilation)) {
-                    return;
-                }
-                List<Path> snapshot;
-                synchronized (changed) {
-                    if (requested || compilation != compilations) {
-                        // handed on once the later compilation has run
-                        return;
-                    }
-                    snapshot = List.copyOf(changed);
-                }
-                boolean savedAgain = false;
-                for (Path file : snapshot) {
-                    if (!digest(file).equals(digests.getOrDefault(file, Optional.empty()))) {
-                        savedAgain = true;
-                        break;
-                    }
-                }
-                if (savedAgain) {
-                    continue;
-                }
-                synchronized (changed) {
-                    if (requested || compilation != compilations) {
-                        return;
-                    }
-                    changed.clear();
-                }
-                runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, snapshot));
-                return;
-            } catch (RuntimeException | Error e) {
-                LOG.warn("Could not compile the changed {}: {}", description, e.getMessage(), e);
-                return;
+            files = List.copyOf(changed);
+        }
+        if (files.stream().anyMatch(file -> !digest(file).equals(digests.getOrDefault(file, Optional.empty())))) {
+            return true;
+        }
+        synchronized (changed) {
+            if (isReplaced(compilation)) {
+                return false;
             }
+            changed.clear();
+        }
+        runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, files));
+        return false;
+    }
+
+    /**
+     * @param compilation The number of a compilation
+     * @return Whether a later one started or is asked for, which hands the files on once it has run
+     */
+    private boolean isReplaced(int compilation) {
+        synchronized (changed) {
+            return requested || compilation != compilations;
         }
     }
 
