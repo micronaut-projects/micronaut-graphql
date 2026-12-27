@@ -88,6 +88,8 @@ public final class GraphQLStubServer implements AutoCloseable {
 
     private static final String GRAPHQL_RESPONSE = "application/graphql-response+json";
     private static final String PERSISTED_QUERY = "persistedQuery";
+    private static final String VARIABLES = "variables";
+    private static final String EXTENSIONS = "extensions";
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
     private static final Argument<Object> ANY = Argument.OBJECT_ARGUMENT;
     private static final Argument<JsonNode> TREE = Argument.of(JsonNode.class);
@@ -210,7 +212,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             throw new IllegalArgumentException("it has no body");
         }
         // in the order of the server, which refuses a request for the first member that is wrong
-        Map<String, @Nullable Object> extensions = object("extensions", body.get("extensions"));
+        Map<String, @Nullable Object> extensions = object(EXTENSIONS, body.get(EXTENSIONS));
         String documentId = string("documentId", body.get("documentId"));
         Object document = body.get("query");
         if (document != null && documentId != null) {
@@ -225,7 +227,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         }
         String query = (String) document;
         String operationName = string("operationName", body.get("operationName"));
-        Map<String, @Nullable Object> variables = object("variables", body.get("variables"));
+        Map<String, @Nullable Object> variables = object(VARIABLES, body.get(VARIABLES));
         OperationDefinition operation = query == null ? null : operation(Parser.parse(query), operationName);
         if (operationName == null && operation != null) {
             operationName = operation.getName();
@@ -290,7 +292,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             if (value.isEmpty() && !"query".equals(name)) {
                 continue;
             }
-            boolean json = "variables".equals(name) || "extensions".equals(name);
+            boolean json = VARIABLES.equals(name) || EXTENSIONS.equals(name);
             Object decoded = json ? jsonMapper.readValue(value, ANY) : value;
             // the text null is not an omitted parameter: the server cannot read it
             if (decoded == null) {
@@ -304,17 +306,7 @@ public final class GraphQLStubServer implements AutoCloseable {
     private void answer(HttpExchange exchange, Request request) throws IOException {
         StubRequest received = request.recorded();
         if (received.query() == null) {
-            // a client that sends a documentId does not send the document after a refusal
-            if (request.documentId() == null && received.extensions().get(PERSISTED_QUERY) != null) {
-                // the answer of the server with automatic persisted queries, which no cache keeps
-                if ("GET".equals(received.method())) {
-                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
-                }
-                respond(exchange, 422,
-                    "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
-                return;
-            }
-            refuse(exchange, 422, "The query parameter is required");
+            answerWithoutQuery(exchange, request);
             return;
         }
         String name = received.operationName();
@@ -345,6 +337,20 @@ public final class GraphQLStubServer implements AutoCloseable {
         } else {
             respond(exchange, answer.status(), answer.body());
         }
+    }
+
+    private void answerWithoutQuery(HttpExchange exchange, Request request) throws IOException {
+        // a client that sends a documentId does not send the document after a refusal
+        if (request.documentId() != null || request.recorded().extensions().get(PERSISTED_QUERY) == null) {
+            refuse(exchange, 422, "The query parameter is required");
+            return;
+        }
+        // the answer of the server with automatic persisted queries, which no cache keeps
+        if ("GET".equals(request.recorded().method())) {
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        }
+        respond(exchange, 422,
+            "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
     }
 
     private void refuse(HttpExchange exchange, int status, String message) throws IOException {

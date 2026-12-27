@@ -69,7 +69,7 @@ jobs:
           version="${VERSION:-$LOWEST}"
           if [[ "$version" == newest ]]; then
             # Maven Central also has betas, and versions named after a date
-            version=$(curl -fsSL --retry 3 https://repo1.maven.org/maven2/com/graphql-java/graphql-java/maven-metadata.xml \
+            version=$(curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 https://repo1.maven.org/maven2/com/graphql-java/graphql-java/maven-metadata.xml \
               | sed -nE 's/.*<version>([0-9]{1,3}(\.[0-9]+){1,2})<.*/\1/p' | sort -V | tail -n 1)
           fi
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::Not a version of GraphQL Java: '$version'"; exit 1; }

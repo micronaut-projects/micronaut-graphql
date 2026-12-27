@@ -15,6 +15,10 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.GraphQL
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.inject.BeanDefinition
@@ -37,7 +41,10 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         type Film implements Node & Extra { id: ID! kind: String near: Node minutes: Int related: [Thing!] }
         interface Extra { related: [Thing!] }
         union Thing = Book | Film
+        type Mutation { draft: Node publish: Node }
         type Subscription { changed: Node }
+        directive @when(flag: Boolean) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION
+        directive @spreadIf(flag: Boolean) on FRAGMENT_SPREAD | FRAGMENT_DEFINITION
         directive @stream(if: Boolean = true, label: String, initialCount: Int = 0) on FIELD
         directive @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
         '''
@@ -266,31 +273,71 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["a fragment that another class reads without it",
             SHELVES, "Shelves",
             "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
-            "{ left: shelf { ... on Shelf { item { __typename } } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+            "{ left: shelf { ...F ... on Shelf { item { __typename } } } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
         ["a fragment that two classes read by it",
             SHELVES.replace("StrictShelf right", "Shelf right"), "Shelves",
             "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
-            "{ left: shelf { ... on Shelf { item { __typename } } ...F } right: shelf { ... on Shelf { item { __typename } } ...F } } fragment F on Shelf { item { id } }"],
+            "{ left: shelf { ...F ... on Shelf { item { __typename } } } right: shelf { ...F ... on Shelf { item { __typename } } } } fragment F on Shelf { item { id } }"],
         ["a fragment in a fragment that another class reads without it, under conditions",
             SHELVES, "Shelves",
             "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... # c\r\n,F @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n",
-            "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... on Shelf @include(if: \$a) { ... on Shelf { item @skip(if: \$a) { __typename } } } ... # c\r\n,F @include(if: \$a) } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n"],
+            "query (\$a: Boolean!) { right: shelf { ...F } left: shelf { ... # c\r\n,F @include(if: \$a) ... on Shelf @include(if: \$a) { ... on Shelf { item @skip(if: \$a) { __typename } } } } }\nfragment F on Shelf { ...F_2 }\n# the item\nfragment F_2 on Shelf { item @skip(if: \$a) { id } }\n"],
         ["a fragment with labels that another class reads without it",
             SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
             '{ left: shelf { ...F } right: shelf { ...F ... @defer(label: "F_2:x") { id } } } fragment F on Shelf { item { id } ... @defer(label: "x") { id } }',
-            '{ left: shelf { ... on Shelf { item { __typename } } ...F } right: shelf { ...F ... @defer(label: "F_2:x") { id } } } fragment F on Shelf { item { id } ... @defer(label: "x") { id } }'],
+            '{ left: shelf { ...F ... on Shelf { item { __typename } } } right: shelf { ...F ... @defer(label: "F_2:x") { id } } } fragment F on Shelf { item { id } ... @defer(label: "x") { id } }'],
         ["a fragment that another operation spreads beside a field with that alias",
             SHELF, "Shelf",
             "query A { shelf { ...F } } query B { shelf { ...F item { __typename: id } } } fragment F on Shelf { item { id } }",
-            "query A { shelf { ... on Shelf { item { __typename } } ...F } } query B { shelf { ...F item { __typename: id } } } fragment F on Shelf { item { id } }"],
+            "query A { shelf { ...F ... on Shelf { item { __typename } } } } query B { shelf { ...F item { __typename: id } } } fragment F on Shelf { item { id } }"],
         ["a shared fragment on a type, with an alias, an argument of several lines and a fragment within",
             NEAR, "java.util.Map<String, Named>",
             '{ a: node { ...F } b: node { ...F } } fragment F on Node { ... on Book { ...G } } fragment G on Book { near(\n# {\nq: """x\n{""") { id } }',
-            '{ a: node { __typename ... on Node { ... on Book { ... on Book { near(\n# {\nq: """x\n{""") { __typename } } } } ...F } b: node { __typename ... on Node { ... on Book { ... on Book { near(\n# {\nq: """x\n{""") { __typename } } } } ...F } } fragment F on Node { ... on Book { ...G } } fragment G on Book { near(\n# {\nq: """x\n{""") { id } }'],
+            '{ a: node { __typename ...F ... on Node { ... on Book { ... on Book { near(\n# {\nq: """x\n{""") { __typename } } } } } b: node { __typename ...F ... on Node { ... on Book { ... on Book { near(\n# {\nq: """x\n{""") { __typename } } } } } } fragment F on Node { ... on Book { ...G } } fragment G on Book { near(\n# {\nq: """x\n{""") { id } }'],
         ["a shared fragment beside the same field in the operation",
             SHELVES, "Shelves",
             "{ left: shelf { item { id } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
             "{ left: shelf { item { __typename id } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+        ["a shared fragment beside the same field in the operation, which a directive of the schema may leave out",
+            SHELVES, "Shelves",
+            "{ left: shelf { item @when(flag: true) { id } ...F } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { item @when(flag: true) { __typename id } ...F ... on Shelf { item { __typename } } } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+        ["a shared fragment that a directive of the schema may leave out",
+            SHELVES, "Shelves",
+            "{ left: shelf { ...F @when(flag: true) } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { ...F @when(flag: true) ... on Shelf @when(flag: true) { item { __typename } } } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+        ["a shared fragment that a directive of its own may leave out",
+            SHELVES, "Shelves",
+            "{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf @when(flag: true) { item { id } }",
+            "{ left: shelf { ...F ... on Shelf @when(flag: true) { item { __typename } } } right: shelf { ...F } } fragment F on Shelf @when(flag: true) { item { id } }"],
+        ["a shared fragment that a directive of its own and one of its spread may leave out",
+            SHELVES, "Shelves",
+            "{ left: shelf { ...F @when(flag: true) } right: shelf { ...F } } fragment F on Shelf @when(flag: false) { item { id } }",
+            "{ left: shelf { ...F @when(flag: true) ... @when(flag: true) { ... on Shelf @when(flag: false) { item { __typename } } } } right: shelf { ...F } } fragment F on Shelf @when(flag: false) { item { id } }"],
+        ["a shared fragment whose directive is not allowed elsewhere, beside the same field in the operation",
+            SHELVES, "Shelves",
+            "{ left: shelf { ...F @spreadIf(flag: true) item { id } } right: shelf { ...F } } fragment F on Shelf { item { id } }",
+            "{ left: shelf { ...F @spreadIf(flag: true) item { __typename id } } right: shelf { ...F } } fragment F on Shelf { item { id } }"],
+        ["beside one that a directive of the schema may leave out",
+            SEALED, "Named",
+            "{ node { id ... @when(flag: true) { __typename } } }",
+            "{ node { __typename id ... @when(flag: true) { __typename } } }"],
+        ["a shared fragment of a mutation, without spaces and with braces that are none",
+            SEALED, "java.util.Map<String, Named>",
+            'mutation A{draft{id}...P#}\n}mutation B{...P}fragment P on Mutation{publish{id}}',
+            'mutation A{draft{__typename id}...P#}\n... on Mutation { publish{ __typename } } }mutation B{...P}fragment P on Mutation{publish{id}}'],
+        ["a shared fragment beside strings with braces",
+            SEALED, "java.util.Map<String, Named>",
+            'query A { a: find(q: "}\\"}") { id } b: find(q: """}\\"""{""") { id } ...P } query B { ...P } fragment P on Query { node { id } }',
+            'query A { a: find(q: "}\\"}") { __typename id } b: find(q: """}\\"""{""") { __typename id } ...P ... on Query { node { __typename } } } query B { ...P } fragment P on Query { node { id } }'],
+        ["a shared fragment beside a block string with a quote after three that are escaped",
+            SEALED, "java.util.Map<String, Named>",
+            'query A { a: find(q: """a\\""""}tail""") { id } ...P } query B { ...P } fragment P on Query { node { id } }',
+            'query A { a: find(q: """a\\""""}tail""") { __typename id } ...P ... on Query { node { __typename } } } query B { ...P } fragment P on Query { node { id } }'],
+        ["a shared fragment beside block strings that end in backslashes and quotes",
+            SEALED, "java.util.Map<String, Named>",
+            'query A { a: find(q: """}\\\\"""}""") { id } b: find(q: """}\\"""""") { id } c: find(q: """""") { id } ...P } query B { ...P } fragment P on Query { node { id } }',
+            'query A { a: find(q: """}\\\\"""}""") { __typename id } b: find(q: """}\\"""""") { __typename id } c: find(q: """""") { __typename id } ...P ... on Query { node { __typename } } } query B { ...P } fragment P on Query { node { id } }'],
         ["a shared deferred fragment beside the same field in the operation",
             SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
             "{ left: shelf { ...F @defer item { id } } right: shelf { ...F } } fragment F on Shelf { item { id } }",
@@ -302,19 +349,19 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["a shared fragment in a deferred one of the operation",
             SHELVES, "io.micronaut.graphql.client.GraphQLResponse<Shelves>",
             '{ left: shelf { ... @defer(label: "x") { ...F } } right: shelf { ...F } } fragment F on Shelf { item { id } }',
-            '{ left: shelf { ... @defer(label: "x") { ... on Shelf { item { __typename } } ...F } } right: shelf { ...F } } fragment F on Shelf { item { id } }'],
+            '{ left: shelf { ... @defer(label: "x") { ...F ... on Shelf { item { __typename } } } } right: shelf { ...F } } fragment F on Shelf { item { id } }'],
         ["a shared selection that only one subtype reads by it",
             STRICT_NEAR, "Named",
             "{ node { near { id } } }",
-            "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
+            "{ node { __typename near { id } ... on Book { near { __typename } } } }"],
         ["a shared selection that only one subtype reads by it, and a class that ignores only a known property refuses",
             STRICT_NEAR.replace("ignoreUnknown = false", '"title"'), "Named",
             "{ node { near { id } } }",
-            "{ node { __typename ... on Book { near { __typename } } near { id } } }"],
+            "{ node { __typename near { id } ... on Book { near { __typename } } } }"],
         ["a shared selection that only one subtype reads by it, below another",
             STRICT_NEAR, "Named",
             "query (\$a: Boolean!) { node { near { n: near @include(if: \$a) { id } near { id } } } }",
-            "query (\$a: Boolean!) { node { __typename ... on Book { near { __typename ... on Book { near { __typename } } } } near { n: near @include(if: \$a) { id } near { id } } } }"],
+            "query (\$a: Boolean!) { node { __typename near { n: near @include(if: \$a) { id } near { id } } ... on Book { near { __typename ... on Book { near { __typename } } } } } }"],
         ["a shared selection that both subtypes read by it",
             NEAR.replace("@Nullable Named other", "@Nullable Named near"), "Named",
             "{ node { near { near { id } } } }",
@@ -330,7 +377,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["a shared selection in which a class of another subtype holds one that refuses it",
             NEAR.replace("@Nullable Named other", "@Nullable Holder near") + "@Serdeable record Holder(@Nullable Strict near) {}", "Named",
             "{ node { near { near { id } } } }",
-            "{ node { __typename ... on Book { near { __typename near { __typename } } } near { near { id } } } }"],
+            "{ node { __typename near { near { id } } ... on Book { near { __typename near { __typename } } } } }"],
         ["a stream that one type reads by it, and another reads into a class that ignores it",
             STREAMED.replace("ignoreUnknown = false", "ignoreUnknown = true"), "Named",
             '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }',
@@ -342,7 +389,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         ["a shared fragment that is never deferred",
             SHELF, "Shelf",
             "query A { shelf { ...F } } query B { shelf { ...F } } fragment F on Shelf { ... @defer(if: false) { item { id } } }",
-            "query A { shelf { ... on Shelf { item { __typename } } ...F } } query B { shelf { ...F } } fragment F on Shelf { ... @defer(if: false) { item { id } } }"],
+            "query A { shelf { ...F ... on Shelf { item { __typename } } } } query B { shelf { ...F } } fragment F on Shelf { ... @defer(if: false) { item { id } } }"],
         ["nested below an alias __typename that names another subtype",
             KINDS, "Named",
             "{ node { __typename: kind near { id } } }",
@@ -434,16 +481,16 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         [type, returnType, types, document, sent] << [
             ["Node!", "Named", STRICT_NEAR,
                 "{ node { near { id } } }",
-                "{ node { __typename ... on Book { ... on Node { near { __typename } } } near { id } } }"],
+                "{ node { __typename near { id } ... on Book { ... on Node { near { __typename } } } } }"],
             ["Book", "Named", STRICT_NEAR,
                 "{ node { near { near { id } } } }",
-                "{ node { __typename ... on Book { ... on Node { near { __typename near { __typename } } } } near { near { id } } } }"],
+                "{ node { __typename near { near { id } } ... on Book { ... on Node { near { __typename near { __typename } } } } } }"],
             ["Node!", "Named", STRICT_NEAR,
                 'query ($a: Boolean!) { node { ... @include(if: $a) { near { id } } } }',
-                'query ($a: Boolean!) { node { __typename ... @include(if: $a) { ... on Book { ... on Node { near { __typename } } } near { id } } } }'],
+                'query ($a: Boolean!) { node { __typename ... @include(if: $a) { near { id } ... on Book { ... on Node { near { __typename } } } } } }'],
             ["Book", "Shelf", NARROWED,
                 "query A { book { near { title } ...F } } query B { book { ...F } } fragment F on Node { near { near { id } } }",
-                "query A { book { ... on Node { near { near { __typename } } } near { title } ...F } } query B { book { ...F } } fragment F on Node { near { near { id } } }"],
+                "query A { book { near { title } ...F ... on Node { near { near { __typename } } } } } query B { book { ...F } } fragment F on Node { near { near { id } } }"],
             ["Book", "Shelf", NARROWED.replace("Named near", "SB near"),
                 "{ book { ...F near { title } } } fragment F on Node { near { near { id } } }",
                 "{ book { ...F near { title } } } fragment F on Node { near { near { id } } }"]
@@ -470,7 +517,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         "Object"                          | false
         "?"                               | false
         "io.micronaut.json.tree.JsonNode" | false
-        sent = refused ? "... on Book { near { __typename } } near { ... on Film { minutes } }"
+        sent = refused ? "near { ... on Film { minutes } } ... on Book { near { __typename } }"
             : "near { __typename ... on Film { minutes } }"
     }
 
@@ -482,7 +529,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         then:
         def e = thrown(RuntimeException)
         e.message.contains("The client tells the class of a value by __typename, which the operation of PolyClient.named does not select."
-            + " It cannot be added to the selection at 1:$column, which is under @defer or @stream")
+            + " It cannot be added to the selection at 1:$column, which is under @$directive, and which another")
 
         when:
         def changed = compile(types, "io.micronaut.graphql.client.GraphQLResponse<$returnType>", written)
@@ -491,13 +538,17 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         changed.stringValue(PREPARED, "document").get() == written
 
         where:
-        description << ["in the fragment", "the spread", "a stream", "a stream for one type", "a stream after another selection"]
-        returnType << ["Shelves", "Shelves", "Shelves", "Named", "Shelves"]
-        types << [SHELVES, SHELVES, SHELVES.replace("@Nullable Named item", "java.util.@Nullable List<Named> items").replace("@Nullable Strict item", "java.util.@Nullable List<Strict> items"), STREAMED,
+        description << ["in the fragment", "the spread", "a directive of the schema", "a directive of the schema on the fragment",
+                        "a stream", "a stream for one type", "a stream after another selection"]
+        returnType << ["Shelves", "Shelves", "Shelves", "Shelves", "Shelves", "Named", "Shelves"]
+        directive << ["defer", "defer", "spreadIf", "spreadIf", "stream", "stream", "stream"]
+        types << [SHELVES, SHELVES, SHELVES, SHELVES, SHELVES.replace("@Nullable Named item", "java.util.@Nullable List<Named> items").replace("@Nullable Strict item", "java.util.@Nullable List<Strict> items"), STREAMED,
                   SHELVES.replace("item)", "item, java.util.@Nullable List<Named> items)").replace("StrictShelf(@Nullable Strict item, java.util.@Nullable List<Named>", "StrictShelf(@Nullable Strict item, java.util.@Nullable List<Strict>")]
         document << [
             '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } }',
             '{ left: shelf { ...F @defer(label: "x") } right: shelf { ...F } } fragment F on Shelf { item { id } }',
+            '{ left: shelf { ...F @spreadIf(flag: true) } right: shelf { ...F } } fragment F on Shelf { item { id } }',
+            '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf @spreadIf(flag: true) { item { id } }',
             '{ left: shelf { ...F } right: shelf { ...F } } fragment F on Shelf { items @stream(label: "x") { id } }',
             '{ node { __typename ... on Extra { related @stream(label: "x") { ... on Book { id } } } } }',
             'query A { ...R } query B { ...R } fragment R on Query { left: shelf { item { id } items @stream(label: "x") { id } } right: shelf { item { id } items { id } } }'
@@ -505,11 +556,40 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         written << [
             '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf { ... @defer(label: "x") { item { id } } } fragment G on Shelf { ... @defer(label: "y") { item { __typename id } } }',
             '{ left: shelf { ...G @defer(label: "x") } right: shelf { ...F } } fragment F on Shelf { item { id } } fragment G on Shelf { item { __typename id } }',
+            '{ left: shelf { ...G @spreadIf(flag: true) } right: shelf { ...F } } fragment F on Shelf { item { id } } fragment G on Shelf { item { __typename id } }',
+            '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf @spreadIf(flag: true) { item { id } } fragment G on Shelf @spreadIf(flag: true) { item { __typename id } }',
             '{ left: shelf { ...G } right: shelf { ...F } } fragment F on Shelf { items @stream(label: "x") { id } } fragment G on Shelf { items @stream(label: "y") { __typename id } }',
             '{ node { __typename ... on Book { related @stream(label: "x") { __typename ... on Book { id } } } ... on Film { related @stream(label: "y") { ... on Book { id } } } } }',
             'query A { ...R } query B { ...R } fragment R on Query { left: shelf { item { __typename id } items @stream(label: "x") { __typename id } } right: shelf { item { id } items { id } } }'
         ]
-        column = document.indexOf("{", document.indexOf(description == "in the fragment" || description == "the spread" ? "item " : "@stream")) + 1
+        column = document.indexOf("{", document.indexOf(directive == "stream" ? "@stream" : "item ", document.indexOf("fragment F"))) + 1
+    }
+
+    void "the fields of a mutation run in the order of the document when one of a shared fragment gets __typename"() {
+        given:
+        List<String> calls = []
+        def wiring = RuntimeWiring.newRuntimeWiring()
+            .type("Mutation") { it.defaultDataFetcher { env -> calls << env.field.name; null } }
+            .type("Node") { it.typeResolver { null } }
+            .type("Extra") { it.typeResolver { null } }
+            .type("Thing") { it.typeResolver { null } }
+            .build()
+        def graphql = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(SCHEMA), wiring)).build()
+
+        when:
+        def operation = compile(SEALED, "java.util.Map<String, Named>",
+            "mutation A { draft { id } ...P } mutation B { ...P } fragment P on Mutation { publish { id } }")
+        String sent = operation.stringValue(PREPARED, "document").get()
+
+        then:
+        sent == "mutation A { draft { __typename id } ...P ... on Mutation { publish { __typename } } } mutation B { ...P } fragment P on Mutation { publish { id } }"
+
+        when:
+        def result = graphql.execute { it.query(sent).operationName("A") }
+
+        then:
+        result.errors.isEmpty()
+        calls == ["draft", "publish"]
     }
 
     void "__typename is added beside a deferred one, for a response that may lack that fragment"() {
@@ -600,7 +680,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
         then:
         operation.stringValue(PREPARED, "document").get() ==
-            "subscription A { ... on Subscription { changed { __typename } } ...F } subscription B { ...F } fragment F on Subscription { changed { id } }"
+            "subscription A { ...F ... on Subscription { changed { __typename } } } subscription B { ...F } fragment F on Subscription { changed { id } }"
     }
 
     void "__typename is added beside a shared fragment along a @GraphQLPath"() {
@@ -611,7 +691,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
 
         then:
         operation.stringValue(PREPARED, "document").get() ==
-            "{ shelf { ... on Shelf { item { __typename } } ...F } a: shelf { ...F } } fragment F on Shelf { item { id } }"
+            "{ shelf { ...F ... on Shelf { item { __typename } } } a: shelf { ...F } } fragment F on Shelf { item { id } }"
     }
 
     void "__typename is added below the root of a subscription"() {
@@ -794,7 +874,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
     }
 
     private static String operation(String returnType, String document) {
-        String operationName = document.startsWith("query A") ? ', operationName = "A"' : ""
+        String operationName = document.startsWith("query A") || document.startsWith("mutation A") ? ', operationName = "A"' : ""
         String nullable = returnType.contains(".") ? "" : "@Nullable "
         String parameters = document.contains('$a') ? "boolean a" : ""
         "@GraphQLOperation(documentName = \"op\"$operationName) $nullable$returnType named($parameters);"

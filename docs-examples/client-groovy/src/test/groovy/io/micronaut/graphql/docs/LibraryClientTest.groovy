@@ -41,6 +41,24 @@ class LibraryClientTest extends Specification {
     }
 // end::clazz[]
 
+    @Inject
+    BranchLibraryClient branchClient
+
+    @Inject
+    BranchFilter branchFilter
+
+    void "a filter bound to one client applies to its requests alone"() {
+        given:
+        int before = branchFilter.requests.get()
+
+        when:
+        client.books()
+        branchClient.books()
+
+        then:
+        branchFilter.requests.get() == before + 1
+    }
+
     void "a book is queried with a document file, and a path"() {
         expect:
         client.bookById("1").title() == "Excession"

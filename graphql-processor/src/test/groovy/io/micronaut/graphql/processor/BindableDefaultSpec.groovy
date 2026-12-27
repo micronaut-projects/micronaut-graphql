@@ -15,17 +15,21 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.GraphQL
 import graphql.GraphQLContext
 import graphql.execution.CoercedVariables
 import graphql.parser.Parser
 import graphql.schema.CoercingParseLiteralException
 import graphql.schema.GraphQLScalarType
+import graphql.schema.idl.ScalarInfo
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.binding.GraphQLApiFactory
 import io.micronaut.graphql.binding.GraphQLSchemaConfiguration.ScalarsConfiguration
 import spock.lang.TempDir
 
+import javax.tools.ToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -58,6 +62,8 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.time.OffsetDateTime" | "DateTime"      | "2020-01-31T10:15Z"        | true      | '"2020-01-31T10:15Z"'
         "java.time.ZonedDateTime"  | "DateTime"      | "2020-01-31T10:15Z"        | true      | '"2020-01-31T10:15Z"'
         "java.time.Instant"        | "DateTime"      | "2020-01-31T10:15:00Z"     | true      | '"2020-01-31T10:15:00Z"'
+        "java.time.Instant"        | "DateTime"      | "2020-01-31T10:15Z"        | true      | '"2020-01-31T10:15Z"'
+        "java.time.Instant"        | "DateTime"      | "2020-01-31T10:15+01:00"   | true      | '"2020-01-31T10:15+01:00"'
         "long"                     | "Long"          | "10"                       | true      | '10'
         "java.math.BigInteger"     | "BigInteger"    | "10"                       | true      | '10'
         "java.math.BigDecimal"     | "BigDecimal"    | "1.5"                      | true      | '1.5'
@@ -67,7 +73,16 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.time.LocalDate"      | "LocalDateTime" | "2020-01-31T00:00"         | false     | '"2020-01-31T00:00"'
         "java.math.BigDecimal"     | "Long"          | "10"                       | false     | '10'
         "long"                     | "BigInteger"    | "10"                       | false     | '10'
-        "long"                     | "BigDecimal"    | "1e2"                      | false     | '1E+2'
+        "long"                     | "BigDecimal"    | "1e2"                      | false     | '100'
+        "java.math.BigInteger"     | "BigDecimal"    | "1.50e2"                   | false     | '150'
+        "java.math.BigInteger"     | "BigDecimal"    | "1e99"                     | false     | '1' + '0' * 99
+        "java.math.BigInteger"     | "BigDecimal"    | "10e399"                   | false     | '"1' + '0' * 400 + '"'
+        "java.math.BigInteger"     | "BigInteger"    | "9" * 101                  | true      | '"' + '9' * 101 + '"'
+        "java.math.BigDecimal"     | "BigDecimal"    | "0." + "3" * 99            | true      | '"0.' + '3' * 99 + '"'
+        "java.math.BigInteger"     | "Float"         | "1e200"                    | false     | '1.0E+200'
+        "double"                   | "Float"         | "0." + "5" * 200           | true      | '0.5555555555555556'
+        "long"                     | "Float"         | "1e2"                      | false     | '100'
+        "java.math.BigDecimal"     | "BigDecimal"    | "1e2"                      | true      | '1E+2'
         "java.util.Optional<java.time.LocalDate>" | "Date" | "2020-01-31"         | true      | '"2020-01-31"'
     }
 
@@ -84,6 +99,8 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.time.OffsetTime"     | "Clock"         | "10:15Z"               | [Time: ["Clock"]]                  | '"10:15Z"'
         "java.time.LocalDateTime"  | "Local"         | "2020-01-31T10:15"     | [LocalDateTime: ["Local"]]         | '"2020-01-31T10:15"'
         "java.time.Instant"        | "Timestamp"     | "2020-01-31T10:15:00Z" | [DateTime: ["Timestamp"]]          | '"2020-01-31T10:15:00Z"'
+        "java.time.Instant"        | "Timestamp"     | "2020-01-31T10:15Z"    | [DateTime: ["Timestamp"]]          | '"2020-01-31T10:15Z"'
+        "long"                     | "BigDecimal"    | "1e2"                  | [Long: ["BigDecimal"], BigDecimal: []] | '100'
         "java.lang.Long"           | "BigInt"        | "10"                   | [Long: ["BigInt"]]                 | '10'
         "java.math.BigInteger"     | "BigInt"        | "10"                   | [BigInteger: ["BigInt"]]           | '10'
         "java.math.BigDecimal"     | "Decimal"       | "1.5"                  | [BigDecimal: ["Decimal"]]          | '1.5'
@@ -104,6 +121,35 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.util.Optional<java.time.LocalDate>" | "Time" | "2020-01-31"     | [Date: ["Time"], Time: []]         | '"2020-01-31"'
         "InputValue<java.util.Optional<java.time.LocalDate>>" | "LocalDate" | "2020-01-31" | [Date: ["LocalDate"]] | '"2020-01-31"'
         "java.util.OptionalLong"   | "BigInt"        | "10"                   | [Long: ["BigInt"]]                 | '10'
+    }
+
+    void "an application with the scalar renamed gives the field the default value: #type on #scalar, #value"() {
+        given:
+        Path source = Files.writeString(tempDir.resolve("Api.java"), source(type, value))
+        Path classes = Files.createDirectory(tempDir.resolve("classes"))
+        String javaType = type.replaceAll(/.*<|>/, "")
+        int compiled = ToolProvider.systemJavaCompiler.run(null, null, null, "-proc:full", "-d", classes.toString(),
+                "-classpath", System.getProperty("java.class.path"), "-A" + SchemaFiles.MODE_OPTION + "=" + SchemaFiles.CODE_FIRST,
+                "-A" + GraphQLApiVisitor.SCALARS_OPTION + "=" + javaType + "=" + scalar, source.toString())
+        def loader = new URLClassLoader([classes.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).properties(properties).start()
+
+        expect:
+        compiled == 0
+        def result = context.getBean(GraphQL).execute("{ search(search: {}) }")
+        result.errors == []
+        result.data == [search: read]
+
+        cleanup:
+        context?.close()
+        loader?.close()
+
+        where:
+        type                | scalar       | value               | properties                                                                                       | read
+        "java.time.Instant" | "Timestamp"  | "2020-01-31T10:15Z" | ["graphql.schema.scalars.aliases.DateTime": "Timestamp"]                                         | "2020-01-31T10:15:00Z"
+        "long"              | "BigDecimal" | "1e2"               | ["graphql.schema.scalars.aliases.Long": "BigDecimal", "graphql.schema.scalars.disabled": "BigDecimal"] | "100"
+        "java.math.BigInteger" | "BigDecimal" | "1e400"          | ["graphql.schema.scalars.aliases.BigInteger": "BigDecimal", "graphql.schema.scalars.disabled": "BigDecimal"] | "1" + "0" * 400
+        "java.math.BigInteger" | "BigDecimal" | "1e400"          | [:]                                                                                              | "1" + "0" * 400
     }
 
     void "a default value of a scalar of the application is written as the type has it: #type on #scalar"() {
@@ -135,8 +181,40 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.math.BigDecimal"     | "Long"          | "1.5"              | false  | false     | '1.5'                | "not an integer"
         "java.math.BigDecimal"     | "Long"          | "1.5"              | true   | true      | '1.5'                | "not an integer"
         "java.math.BigDecimal"     | "BigInteger"    | "1.5"              | true   | true      | '1.5'                | "not an integer"
+        "java.lang.Long"           | "BigDecimal"    | "ten"              | true   | true      | '"ten"'              | "not a number"
         "java.lang.Long"           | "Date"          | "ten"              | true   | true      | '"ten"'              | "not an integer"
         "java.time.LocalDate"      | "Long"          | "ten"              | true   | true      | '"ten"'              | "not a java.time.LocalDate: Text 'ten'"
+    }
+
+    void "a default value out of the range of the scalar or of the type fails the build: #type on #scalar, #value"() {
+        expect:
+        refusals(type, scalar, value, "1", false, false).every { it != null && it.contains("of type " + scalar + ": " + message) }
+
+        where:
+        type                   | scalar       | value    | message
+        "java.math.BigDecimal" | "Float"      | "1e400"  | "out of the range of the type Float"
+        "java.math.BigInteger" | "Float"      | "1e400"  | "out of the range of the type Float"
+        "double"               | "BigDecimal" | "1e400"  | "out of the range of a double"
+        "float"                | "Float"      | "1e39"   | "out of the range of a float"
+        "long"                 | "BigDecimal" | "1e19"   | "out of the range of a long"
+        "long"                 | "Int"        | "3000000000" | "out of the range of the type Int"
+        "java.math.BigInteger" | "BigDecimal" | "1e1000" | "an integer of more than 1000 digits"
+    }
+
+    void "a schema file may write a number that is too long for a literal with an exponent or as a string: #literal"() {
+        expect:
+        refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false) == [null]
+
+        where:
+        literal << ["1E+400", '"1E+400"', "10e399", '"1' + '0' * 400 + '"']
+    }
+
+    void "a schema file with another number than one that is too long for a literal fails the build: #literal"() {
+        expect:
+        refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false)[0].contains("has the default value " + literal + " in the schema")
+
+        where:
+        literal << ["1E+401", '"ten"', "true"]
     }
 
     void "a default value of a type that has no scalar to rename fails the build under a scalar of the application: #type on #scalar"() {
@@ -160,7 +238,7 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         ScalarsConfiguration configuration = new ScalarsConfiguration()
         configuration.disabled = renamed.findAll { it.value.isEmpty() }.keySet()
         configuration.aliases = renamed.findAll { !it.value.isEmpty() }.collectEntries { [it.key, it.value[0]] }
-        GraphQLScalarType wired = GraphQLApiFactory.effectiveScalars(configuration, []).types()[scalar]
+        GraphQLScalarType wired = GraphQLApiFactory.effectiveScalars(configuration, []).types()[scalar] ?: ScalarInfo.GRAPHQL_SPECIFICATION_SCALARS.find { it.name == scalar }
         try {
             wired.coercing.parseLiteral(new Parser().parseValue(literal), CoercedVariables.emptyVariables(), GraphQLContext.getDefault(), Locale.ROOT)
             return true
@@ -210,7 +288,11 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
     }
 
     private Iterable<?> compile(String type, String value) {
-        return newJavaParser().generate("test.Api", '''
+        return newJavaParser().generate("test.Api", source(type, value))
+    }
+
+    private static String source(String type, String value) {
+        return '''
             package test;
 
             import io.micronaut.core.annotation.Introspected;
@@ -226,9 +308,9 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
             @GraphQLApi
             class Api {
                 @Query
-                String search(Search search) { return ""; }
+                String search(Search search) { return String.valueOf(search.value()); }
             }
-        ''')
+        '''
     }
 
     @Override

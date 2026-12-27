@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test
 import reactor.core.publisher.Flux
 
 import java.time.Duration
+import scala.compiletime.uninitialized
 // end::imports[]
 
 // tag::clazz[]
@@ -21,6 +22,19 @@ class LibraryClientTest @Inject() (client: LibraryClient): // <1>
     assertEquals("Ancillary Justice", client.book("2").title)
     assertNull(client.book("42"))
   // end::clazz[]
+
+  @Inject
+  var branchClient: BranchLibraryClient = uninitialized
+
+  @Inject
+  var branchFilter: BranchFilter = uninitialized
+
+  @Test
+  def filterOfOneClient(): Unit =
+    val before = branchFilter.requests.get()
+    client.books()
+    branchClient.books()
+    assertEquals(before + 1, branchFilter.requests.get())
 
   @Test
   def bookById(): Unit =
