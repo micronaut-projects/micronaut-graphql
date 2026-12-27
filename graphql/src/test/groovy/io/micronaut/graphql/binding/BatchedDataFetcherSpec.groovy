@@ -25,6 +25,7 @@ import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.annotation.Argument
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -176,15 +177,20 @@ class BatchedDataFetcherSpec extends Specification {
         api.batches.toSorted { it.first() } == [["1", "2"], ["3"]]
     }
 
-    void "a batch method with a parameter that is not of the batch fails at startup"() {
+    void "a batch method with a parameter that is not of the batch fails at startup: #parameter"(String parameter, String message) {
         when:
-        ApplicationContext.run(["spec.name": UNSUPPORTED]).withCloseable { it.getBean(GraphQL) }
+        ApplicationContext.run(["spec.name": UNSUPPORTED, "spec.parameter": parameter]).withCloseable { it.getBean(GraphQL) }
 
         then:
         def e = thrown(RuntimeException)
         rootCause(e) instanceof IllegalStateException
-        rootCause(e).message == "A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest," +
+        rootCause(e).message == message
+
+        where: "an explicit @Argument is an argument also if its type is one of the batch"
+        parameter  | message
+        "limit"    | "A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest," +
                 " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter limit"
+        "language" | "A @Batched method takes no field arguments, so its parameter language cannot have @Argument"
     }
 
     private ExecutionResult execute(String query, @DelegatesTo(GraphQLRequest.Builder) Closure<?> customizer = { it }) {
@@ -481,10 +487,22 @@ class BatchedDataFetcherSpec extends Specification {
 
     @GraphQLApi
     @Requires(property = "spec.name", value = UNSUPPORTED)
+    @Requires(property = "spec.parameter", value = "limit")
     static class UnsupportedApi {
         @Field
         @Batched
         List<String> limited(@Source List<Item> items, int limit) {
+            return items*.id()
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = UNSUPPORTED)
+    @Requires(property = "spec.parameter", value = "language")
+    static class UnsupportedArgumentApi {
+        @Field
+        @Batched
+        List<String> limited(@Source List<Item> items, @Argument Locale language) {
             return items*.id()
         }
     }

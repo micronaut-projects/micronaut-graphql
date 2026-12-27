@@ -68,6 +68,7 @@ final class JavaTypes {
     static final String MICRONAUT_NULL_UNMARKED = "io.micronaut.core.annotation.NullUnmarked";
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
+    static final String DATA_LOADER = "org.dataloader.DataLoader";
 
     /**
      * The access annotation of Micronaut Security, whose rules are checked for each field.
@@ -172,7 +173,7 @@ final class JavaTypes {
             "graphql.schema.DataFetchingFieldSelectionSet",
             "java.util.Locale",
             "io.micronaut.graphql.GraphQLRequest",
-            "org.dataloader.DataLoader",
+            DATA_LOADER,
             CONTINUATION);
 
     /**
