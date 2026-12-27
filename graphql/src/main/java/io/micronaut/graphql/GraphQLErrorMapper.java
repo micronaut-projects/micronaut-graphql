@@ -99,7 +99,9 @@ final class GraphQLErrorMapper {
 
     ExecutionResult failed(Throwable e) {
         if (e instanceof AbortExecutionException abort && abort.getUnderlyingErrors() != null && !abort.getUnderlyingErrors().isEmpty()) {
-            return withCodeExtension(ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build());
+            return withCodeExtension(ExecutionResult.newExecutionResult()
+                    .errors(limit(abort.getUnderlyingErrors().stream().map(this::normalize).toList(), 0))
+                    .build());
         }
         if (e instanceof GraphQLError graphQLError) {
             return withCodeExtension(ExecutionResult.newExecutionResult().addError(normalize(graphQLError)).build());

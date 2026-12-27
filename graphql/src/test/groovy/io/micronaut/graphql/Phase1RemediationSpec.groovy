@@ -18,29 +18,39 @@ package io.micronaut.graphql
 import graphql.ErrorClassification
 import graphql.ExecutionResult
 import graphql.GraphQLError
+import graphql.execution.AbortExecutionException
 import graphql.language.SourceLocation
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.io.ResourceResolver
 import io.micronaut.core.io.buffer.ReadBufferFactory
+import io.micronaut.core.io.file.TemporaryFileResource
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.multipart.CompletedAttribute
+import io.micronaut.http.multipart.CompletedFileUpload
 import io.micronaut.http.multipart.CompletedPart
 import io.micronaut.http.multipart.FormFieldMetadata
 import io.micronaut.http.server.multipart.MultipartBody
 import io.micronaut.json.JsonMapper
 import org.reactivestreams.Subscriber
+import org.reactivestreams.Subscription
 import reactor.core.publisher.Flux
 import spock.lang.Specification
+import spock.lang.TempDir
 
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class Phase1RemediationSpec extends Specification {
+
+    @TempDir
+    Path directory
 
     void "multipart collectParts enforces maxParts"() {
         given:
@@ -55,13 +65,50 @@ class Phase1RemediationSpec extends Specification {
         } as MultipartBody
 
         when:
-        GraphQLMultipartParser.collectParts(body, 2).get(2, TimeUnit.SECONDS)
+        GraphQLMultipartParser.collectParts(body, 2, Runnable::run).get(2, TimeUnit.SECONDS)
 
         then:
         ExecutionException e = thrown()
         e.cause instanceof GraphQLRequestException
         ((GraphQLRequestException) e.cause).status == HttpStatus.BAD_REQUEST
         e.cause.message.contains("more than 2 parts")
+    }
+
+    void "the parts of a request that is #end are released on the executor, not on the thread that delivers or cancels them"() {
+        given: "parts whose files are deleted, which blocks"
+        def files = (1..3).collect { Files.writeString(directory.resolve("part" + it), "x") }
+        def parts = files.withIndex().collect { file, i ->
+            CompletedFileUpload.ofFile(new FormFieldMetadata("p" + i, "p" + i, MediaType.TEXT_PLAIN_TYPE),
+                    new TemporaryFileResource(file), 1)
+        }
+        List<Runnable> deferred = []
+        Subscriber<CompletedPart> source = null
+        MultipartBody body = { Subscriber<? super CompletedPart> sub ->
+            source = sub
+            sub.onSubscribe(Stub(Subscription))
+        } as MultipartBody
+
+        when:
+        def collected = GraphQLMultipartParser.collectParts(body, 2, deferred::add)
+        source.onNext(parts[0])
+        source.onNext(parts[1])
+        if (end == "cancelled") {
+            collected.cancel(true)
+        }
+        source.onNext(parts[2])
+
+        then:
+        collected.isDone()
+        files.every { Files.exists(it) }
+
+        when:
+        deferred*.run()
+
+        then: "the one that arrived last too"
+        files.every { !Files.exists(it) }
+
+        where:
+        end << ["rejected", "cancelled"]
     }
 
     void "empty application/graphql body is rejected with 422"() {
@@ -97,6 +144,20 @@ class Phase1RemediationSpec extends Specification {
 
         when:
         def result = mapper.failed(error)
+
+        then:
+        result.errors.size() == 1
+        result.errors[0].message != null
+        result.errors[0].errorType != null
+    }
+
+    void "GraphQLErrorMapper.failed normalizes the errors of an aborted execution too"() {
+        given:
+        def mapper = new GraphQLErrorMapper(List.of(), null, List.of(),
+                new GraphQLExecutionConfiguration.ErrorsConfiguration(), null)
+
+        when:
+        def result = mapper.failed(new AbortExecutionException([new NullMessageError()]))
 
         then:
         result.errors.size() == 1

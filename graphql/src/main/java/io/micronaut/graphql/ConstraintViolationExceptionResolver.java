@@ -142,14 +142,16 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
         if (introspection.isEmpty()) {
             return javaName;
         }
-        for (Argument<?> parameter : introspection.get().getConstructorArguments()) {
-            if (parameter.getName().equals(javaName)) {
-                return graphQLName(parameter.getAnnotationMetadata(), javaName);
-            }
-        }
-        return introspection.get().getProperty(javaName)
+        String propertyName = introspection.get().getProperty(javaName)
                 .map(property -> graphQLName(property.getAnnotationMetadata(), javaName))
                 .orElse(javaName);
+        for (Argument<?> parameter : introspection.get().getConstructorArguments()) {
+            if (parameter.getName().equals(javaName)) {
+                // as the input converter names it: the property has the name if the parameter has none
+                return graphQLName(parameter.getAnnotationMetadata(), propertyName);
+            }
+        }
+        return propertyName;
     }
 
     @SuppressWarnings("unchecked")
