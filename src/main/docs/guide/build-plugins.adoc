@@ -24,11 +24,14 @@ plugins {
 }
 ----
 
-The generated client records are annotated with JSpecify's `@NullMarked` and `@Nullable`. The Micronaut modules bring JSpecify, so a Micronaut project needs nothing else. A project that has no Micronaut module on its compile class path declares it:
+The generated client records are annotated with `@Serdeable` of Micronaut Serialization, and with JSpecify's `@NullMarked` and `@Nullable`. A Micronaut project that has Micronaut Serialization needs nothing else. A project that has no Micronaut module on its compile class path sets `serdeable = false`, and declares JSpecify and the annotations of Jackson:
 
 dependency:jspecify[groupId="org.jspecify", version="1.0.0", scope="compileOnly"]
 
-or sets `nullability = "NONE"` to generate records without the annotations.
+dependency:jackson-annotations[groupId="com.fasterxml.jackson.core", version="2.23"]
+
+* Without JSpecify, set `nullability = "NONE"` to generate records without its annotations.
+* The annotations of Jackson are needed only if a record uses them, whatever `serdeable` is: `@JsonProperty` where the name of a GraphQL field cannot be that of a record component, such as `class`, and `@JsonInclude` for the fields of an input object that are left out if they are `null`, which are those of a `@oneOf` input and the nullable ones with a default value.
 
 The plugin adds these tasks:
 

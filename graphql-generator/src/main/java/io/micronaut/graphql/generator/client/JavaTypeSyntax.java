@@ -33,6 +33,10 @@ import java.util.Set;
  */
 final class JavaTypeSyntax {
 
+    /**
+     * The classes of {@code java.lang} that a type may name without their package.
+     */
+    private static final Set<String> LANG_TYPES = Set.of("String", "Integer", "Double", "Boolean", "Object");
     private static final Set<String> PRIMITIVES = Set.of("boolean", "byte", "short", "char", "int", "long", "float", "double");
 
     private final String text;
@@ -51,8 +55,16 @@ final class JavaTypeSyntax {
     }
 
     /**
+     * @param name the name of a Java type
+     * @return the name, with its package if it is one of the classes of {@code java.lang} that need none
+     */
+    static String qualify(String name) {
+        return LANG_TYPES.contains(name) ? "java.lang." + name : name;
+    }
+
+    /**
      * @param text a text
-     * @return the Java type that it is, or {@code null} if it is none
+     * @return the Java type that it is, or {@code null} if it is none: the same for each way to write the type
      */
     static @Nullable TypeDef parse(String text) {
         JavaTypeSyntax syntax = new JavaTypeSyntax(text.strip());
@@ -73,7 +85,7 @@ final class JavaTypeSyntax {
         if (!SourceVersion.isName(name)) {
             return null;
         }
-        ClassTypeDef type = ClassTypeDef.of(name);
+        ClassTypeDef type = ClassTypeDef.of(qualify(name));
         if (!accept("<")) {
             return array(type);
         }

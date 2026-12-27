@@ -141,7 +141,6 @@ public final class ClientGenerator {
     // contextual keywords that cannot name a type (JLS 3.9)
     private static final Set<String> RESTRICTED_TYPE_NAMES = Set.of("permits", "record", "sealed", "var", "yield");
     // the java.lang types the generated sources refer to, which a generated type of the same name would shadow
-    private static final Set<String> LANG_TYPES = Set.of("String", "Integer", "Double", "Boolean", "Object");
     private static final Set<String> JSPECIFY_ANNOTATIONS = Set.of("Nullable", "NullMarked");
     private static final Map<String, String> BOXES = Map.of(
         "boolean", "java.lang.Boolean",
@@ -929,7 +928,8 @@ public final class ClientGenerator {
                                 GraphQLScalarType scalar, String advice) {
         Map<String, String> javaTypes = new TreeMap<>();
         fields.forEach((type, field) -> javaTypes.put(type, javaTypeOf(field, scalar)));
-        if (Set.copyOf(javaTypes.values()).size() > 1) {
+        // the same type may be written in more than one way
+        if (javaTypes.values().stream().map(JavaTypeSyntax::parse).distinct().count() > 1) {
             differentMappings.add(Problem.of(group.fields.getFirst().location(), null, "The field " + group.key + " of "
                 + recordType.getName() + " has one Java type in the generated record, but is mapped to "
                 + javaTypes.entrySet().stream().map(type -> type.getValue() + " for " + type.getKey()).collect(Collectors.joining(", "))
@@ -943,11 +943,7 @@ public final class ClientGenerator {
             reportUnmapped(scalar.getName());
             return OBJECT;
         }
-        return BOXES.getOrDefault(javaType, qualify(javaType));
-    }
-
-    private static String qualify(String javaType) {
-        return LANG_TYPES.contains(javaType) ? "java.lang." + javaType : javaType;
+        return BOXES.getOrDefault(javaType, JavaTypeSyntax.qualify(javaType));
     }
 
     private boolean hasMapping(FieldCoordinates field) {
@@ -1172,7 +1168,7 @@ public final class ClientGenerator {
             }
             return new TypeRef.Primitive(javaType);
         }
-        return new TypeRef.ClassRef(qualify(javaType), false, false, nullable);
+        return new TypeRef.ClassRef(JavaTypeSyntax.qualify(javaType), false, false, nullable);
     }
 
     private String nestedName(String candidate, Deque<String> enclosing, Set<String> siblings) {

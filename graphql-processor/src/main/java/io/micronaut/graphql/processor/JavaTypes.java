@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -854,6 +855,37 @@ final class JavaTypes {
             return false;
         }
         return isNullMarked(scopeElement);
+    }
+
+    /**
+     * @param type     a type
+     * @param declared the same type in another declaration
+     * @return the type, with the nullability of the other declaration wherever this one has none: for
+     * the type itself, and for each of its type arguments. An array has either its own or the other's
+     */
+    static ClassElement withNullabilityOf(ClassElement type, ClassElement declared) {
+        return withNullabilityOf(type, declared, 0);
+    }
+
+    private static ClassElement withNullabilityOf(ClassElement type, ClassElement declared, int depth) {
+        if (!hasTypeNullability(declared, depth)) {
+            return type;
+        }
+        if (!hasTypeNullability(type, depth)) {
+            return declared;
+        }
+        Map<String, ClassElement> declaredArguments = declared.getTypeArguments();
+        if (type.isArray() || declared.isArray() || !type.getName().equals(declared.getName())) {
+            return type;
+        }
+        Map<String, ClassElement> arguments = new LinkedHashMap<>();
+        type.getTypeArguments().forEach((name, argument) -> {
+            ClassElement other = declaredArguments.get(name);
+            arguments.put(name, other == null ? argument : withNullabilityOf(argument, other, depth + 1));
+        });
+        AnnotationMetadata own = typeAnnotationMetadata(type);
+        ClassElement outer = hasNonNullAnnotation(own) || isNullable(own) ? type : declared;
+        return arguments.isEmpty() ? outer : outer.withTypeArguments(arguments);
     }
 
     /**

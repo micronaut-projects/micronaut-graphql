@@ -2351,6 +2351,45 @@ enum Genre {
         sdl.contains('type Badge {\n  code: String\n}')
     }
 
+    void "a property has the nullability of its accessor, and of its field where the accessor says nothing, for its list and its elements"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+
+            @Introspected
+            class Shelf {
+                private List<@NonNull String> tags;
+                private List<@NonNull List<@NonNull String>> rows;
+                private @NonNull List<String> labels;
+
+                public @Nullable List<String> getTags() { return tags; }
+                public void setTags(@NonNull List<String> tags) { this.tags = tags; }
+
+                public @NonNull List<List<@Nullable String>> getRows() { return rows; }
+                public void setRows(List<List<String>> rows) { this.rows = rows; }
+
+                public List<@NonNull String> getLabels() { return labels; }
+                public void setLabels(@Nullable List<@NonNull String> labels) { this.labels = labels; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf save(Shelf shelf) { return shelf; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Shelf {\n  tags: [String!]\n  rows: [[String]!]!\n  labels: [String!]!\n}')
+        sdl.contains('input ShelfInput {\n  tags: [String!]!\n  rows: [[String!]!]\n  labels: [String!]\n}')
+    }
+
     void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
         given:
         options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Path=Route"

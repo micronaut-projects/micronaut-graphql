@@ -393,6 +393,11 @@ class GraphQLTesterSpec extends Specification {
         e.message == "No response within PT0.05S"
     }
 
+    void "a request can have a timeout of any length"() {
+        expect:
+        inProcess.withTimeout(Duration.ofSeconds(Long.MAX_VALUE)).document("{ books { title } }").execute().path("books").hasValue()
+    }
+
     void "a request runs in the propagated context of its caller"() {
         when:
         String value

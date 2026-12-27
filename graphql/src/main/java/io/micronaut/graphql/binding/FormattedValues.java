@@ -98,17 +98,9 @@ public final class FormattedValues {
         if (value == null || value instanceof CharSequence) {
             return value;
         }
-        if (value instanceof Optional<?> optional) {
-            return format(optional.orElse(null), formatting, conversionService);
-        }
-        if (value instanceof OptionalInt optionalInt) {
-            return optionalInt.isPresent() ? format(optionalInt.getAsInt(), formatting, conversionService) : null;
-        }
-        if (value instanceof OptionalLong optionalLong) {
-            return optionalLong.isPresent() ? format(optionalLong.getAsLong(), formatting, conversionService) : null;
-        }
-        if (value instanceof OptionalDouble optionalDouble) {
-            return optionalDouble.isPresent() ? format(optionalDouble.getAsDouble(), formatting, conversionService) : null;
+        Object present = present(value);
+        if (present != value) {
+            return format(present, formatting, conversionService);
         }
         if (value instanceof Iterable<?> values) {
             List<Object> formatted = new ArrayList<>();
@@ -132,6 +124,19 @@ public final class FormattedValues {
         return conversionService.convert(value, ConversionContext.of(target, formatting.locale(), null))
             .orElseThrow(() -> new IllegalStateException("Cannot format " + value.getClass().getName()
                 + " with the pattern '" + formatting.pattern() + "'"));
+    }
+
+    /**
+     * @return the value that an optional holds, or {@code null}, or else the value itself
+     */
+    private static @Nullable Object present(Object value) {
+        return switch (value) {
+            case Optional<?> optional -> optional.orElse(null);
+            case OptionalInt optional -> optional.isPresent() ? (Object) optional.getAsInt() : null;
+            case OptionalLong optional -> optional.isPresent() ? (Object) optional.getAsLong() : null;
+            case OptionalDouble optional -> optional.isPresent() ? (Object) optional.getAsDouble() : null;
+            default -> value;
+        };
     }
 
     /**
