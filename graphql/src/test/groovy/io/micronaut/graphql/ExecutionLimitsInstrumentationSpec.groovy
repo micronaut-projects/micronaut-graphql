@@ -486,6 +486,30 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         context.close()
     }
 
+    void "a measurement that is logged does not show the variables of the request"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.request-recorder": "true"
+        ])
+        RequestRecorder recorder = context.getBean(RequestRecorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        GraphQLRequest request = GraphQLRequest.builder("query Named { node { id } }")
+            .variables([password: "hunter2"])
+            .build()
+
+        when:
+        executor.execute(request).toCompletableFuture().join()
+
+        then:
+        recorder.inputs.Named.rawVariables.password == "hunter2"
+        recorder.logged.Named.startsWith('GraphQLProtectionMeasurement[operationName=Named, operationType=QUERY, depth=')
+        !recorder.logged.Named.contains("hunter2")
+
+        cleanup:
+        context.close()
+    }
+
     void "a listener is also called for an execution of the GraphQL bean itself, whose input holds no request"() {
         given:
         ApplicationContext context = ApplicationContext.run([
@@ -530,10 +554,12 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
     @Requires(property = "spec.request-recorder", value = "true")
     static class RequestRecorder implements GraphQLProtectionListener {
         final Map<String, ExecutionInput> inputs = [:]
+        final Map<String, String> logged = [:]
 
         @Override
-        void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
-            inputs[measurement.operationName()] = executionInput
+        void onMeasured(GraphQLProtectionMeasurement measurement) {
+            inputs[measurement.operationName()] = measurement.executionInput()
+            logged[measurement.operationName()] = measurement.toString()
         }
     }
 
@@ -543,7 +569,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         final List<GraphQLProtectionMeasurement> measurements = []
 
         @Override
-        void onMeasured(GraphQLProtectionMeasurement measurement, ExecutionInput executionInput) {
+        void onMeasured(GraphQLProtectionMeasurement measurement) {
             measurements << measurement
         }
     }
