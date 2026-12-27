@@ -37,6 +37,7 @@ dependencies {
     ksp(projects.micronautGraphqlProcessor)
     ksp(mnValidation.micronaut.validation.processor)
     implementation(projects.micronautGraphql)
+    implementation(projects.micronautGraphqlClient)
     implementation(mnValidation.micronaut.validation)
     implementation(mn.kotlinx.coroutines.core)
     implementation(mn.kotlinx.coroutines.reactive)
@@ -46,7 +47,7 @@ dependencies {
 }
 
 /**
- * Passes the schema directory to the processor, and makes it an input of the KSP task.
+ * Passes the directories of the schema and of the client files to the processor, and makes them an input of the KSP task.
  */
 abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
     @InputDirectory
@@ -55,7 +56,8 @@ abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
 
     @Override
     Iterable<String> asArguments() {
-        return ["micronaut.graphql.schema.dir=" + dir.get().asFile.absolutePath]
+        String resources = dir.get().asFile.absolutePath
+        return ["micronaut.graphql.schema.dir=" + resources + "/graphql", "micronaut.graphql.client.dir=" + resources + "/graphql-client"]
     }
 }
 
@@ -63,7 +65,7 @@ ksp {
     // the module's name, which names its native image configuration, as in the kapt suite
     arg("micronaut.graphql.module", "kotlinBinding")
     arg(objects.newInstance(GraphQLSchemaDir).tap {
-        dir = layout.projectDirectory.dir("../test-suite-binding-kotlin/src/main/resources/graphql")
+        dir = layout.projectDirectory.dir("../test-suite-binding-kotlin/src/main/resources")
     })
 }
 
