@@ -184,7 +184,7 @@ final class BindableDefaults {
             case "String" -> string(raw, javaType);
             case "ID" -> id(raw, stripped, javaType);
             case "Int", "Long", "BigInteger" -> integer(scalar, new BigDecimal(integer(stripped, javaType)), javaType);
-            case "Float", "BigDecimal" -> number(scalar, stripped, javaType);
+            case ScalarTypes.FLOAT, "BigDecimal" -> number(scalar, stripped, javaType);
             case "Boolean" -> bool(stripped);
             case "Date" -> temporal(stripped, LocalDate.class, LocalDate::parse);
             case "Time" -> javaType.getName().equals("java.time.OffsetTime")
@@ -303,7 +303,7 @@ final class BindableDefaults {
         if (isIntegral(javaType) && stripped.scale() <= 0) {
             return integer(scalar, stripped, javaType);
         }
-        if (!scalar.equals("Float") && !isInLimits(decimal)) {
+        if (!scalar.equals(ScalarTypes.FLOAT) && !isInLimits(decimal)) {
             throw new IllegalArgumentException("a number of more than " + MAX_DIGITS + " digits, or with a larger exponent");
         }
         return decimal.toString().length() <= MAX_LITERAL ? new FloatValue(decimal) : longNumber(scalar, decimal, decimal.toString());
@@ -326,7 +326,7 @@ final class BindableDefaults {
      * GraphQL reads, whatever its name; GraphQL Java reads a {@code Float} from a literal only, as a double
      */
     private static Value<?> longNumber(String scalar, BigDecimal value, String text) {
-        return scalar.equals("Float") ? new FloatValue(BigDecimal.valueOf(value.doubleValue())) : new StringValue(text);
+        return scalar.equals(ScalarTypes.FLOAT) ? new FloatValue(BigDecimal.valueOf(value.doubleValue())) : new StringValue(text);
     }
 
     private static BigDecimal decimal(String scalar, String value, ClassElement javaType) {
@@ -345,7 +345,7 @@ final class BindableDefaults {
             throw new IllegalArgumentException("out of the range of a " + javaType.getName());
         }
         // GraphQL Java reads it as a double, whatever the Java type
-        if (scalar.equals("Float") && Double.isInfinite(decimal.doubleValue())) {
+        if (scalar.equals(ScalarTypes.FLOAT) && Double.isInfinite(decimal.doubleValue())) {
             throw new IllegalArgumentException("out of the range of the type Float");
         }
         return decimal;
@@ -370,7 +370,7 @@ final class BindableDefaults {
             return text.getValue().length() <= MAX_LENGTH && isInLimits(new BigDecimal(text.getValue()));
         }
         return !(literal instanceof FloatValue decimal) || switch (scalar) {
-            case "Float" -> true;
+            case ScalarTypes.FLOAT -> true;
             case "Int", "Long", "BigInteger" -> false;
             default -> isInLimits(decimal.getValue()) && (decimal.getValue().stripTrailingZeros().scale() > 0
                     || !isIntegral(JavaTypes.resolved(JavaTypes.unwrapInput(declared))));
