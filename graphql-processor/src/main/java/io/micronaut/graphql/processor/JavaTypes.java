@@ -740,6 +740,14 @@ final class JavaTypes {
         return type instanceof WildcardElement wildcard ? wildcard : null;
     }
 
+    /**
+     * @param type a type
+     * @return whether it is a wildcard such as {@code ? super Book}
+     */
+    static boolean hasLowerBound(ClassElement type) {
+        return lowerBound(type) != null;
+    }
+
     private static @Nullable ClassElement lowerBound(ClassElement type) {
         WildcardElement wildcard = wildcard(type);
         return wildcard == null || wildcard.getLowerBounds().isEmpty() ? null : wildcard.getLowerBounds().get(0);
