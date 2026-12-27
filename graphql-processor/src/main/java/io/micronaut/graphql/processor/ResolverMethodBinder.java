@@ -245,7 +245,7 @@ final class ResolverMethodBinder {
      * @param parameter a parameter that is not the {@code @Source}
      */
     private boolean checkParameter(ParameterElement parameter) {
-        if (batched && !JavaTypes.isBatchEnvironment(parameter.getGenericType())) {
+        if (batched && (parameter.hasAnnotation(Argument.class) || !JavaTypes.isBatchEnvironment(parameter.getGenericType()))) {
             reporter.fail("A @Batched method takes no field arguments. Its parameters are the @Source list and,"
                     + " optionally, a GraphQLRequest, Locale, HttpRequest, Authentication or other Principal, or BatchLoaderEnvironment", parameter);
             return false;
@@ -258,7 +258,13 @@ final class ResolverMethodBinder {
     }
 
     private boolean isArgument(ParameterElement parameter) {
-        return !batched && !parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType());
+        if (batched || parameter.hasAnnotation(ContextValue.class)) {
+            return false;
+        }
+        ClassElement type = parameter.getGenericType();
+        // as the runtime reads it: an explicit @Argument is an argument, except that of a DataLoader, which names the loader
+        return parameter.hasAnnotation(Argument.class) && !JavaTypes.isNamed(type, JavaTypes.DATA_LOADER)
+                || !JavaTypes.isEnvironment(type);
     }
 
     /**

@@ -42,6 +42,7 @@ import graphql.parser.Parser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -379,7 +380,8 @@ final class SchemaValidator {
     private void checkUnbound(ResolverBinding binding, String coordinate, Map<String, InputValueDefinition> arguments) {
         MethodElement method = binding.method();
         for (ParameterElement parameter : method.getParameters()) {
-            if (JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)) {
+            // with @Argument it is an argument, not the environment that the method could read the others from
+            if (!parameter.hasAnnotation(Argument.class) && JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)) {
                 return;
             }
         }
