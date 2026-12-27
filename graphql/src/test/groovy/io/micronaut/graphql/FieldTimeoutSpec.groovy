@@ -899,8 +899,10 @@ class FieldTimeoutSpec extends Specification {
         }
     }
 
+    // a field is cancelled after it is answered, which may be during the next test: its own latch is counted down
     private static Mono<String> untilCancelled() {
-        Mono.<String> never().doOnCancel { cancelled.countDown() }
+        CountDownLatch latch = cancelled
+        Mono.<String> never().doOnCancel { latch.countDown() }
     }
 
     static class Item {
@@ -925,10 +927,11 @@ class FieldTimeoutSpec extends Specification {
         String required() { block() }
 
         private static String block() {
+            CountDownLatch latch = FieldTimeoutSpec.interrupted
             try {
                 Thread.sleep(30_000)
             } catch (InterruptedException ignored) {
-                FieldTimeoutSpec.interrupted.countDown()
+                latch.countDown()
             }
             "late"
         }
@@ -959,9 +962,11 @@ class FieldTimeoutSpec extends Specification {
         @Query
         Mono<String> stuck() {
             FieldTimeoutSpec.started.countDown()
+            CountDownLatch latch = FieldTimeoutSpec.cancelled
+            CountDownLatch blocked = FieldTimeoutSpec.release
             Mono.<String> never().doOnCancel {
-                FieldTimeoutSpec.cancelled.countDown()
-                FieldTimeoutSpec.release.await()
+                latch.countDown()
+                blocked.await()
             }
         }
 
@@ -1020,7 +1025,8 @@ class FieldTimeoutSpec extends Specification {
 
         @Field
         Mono<String> echo(@Source Item item) {
-            Mono.fromFuture(FieldTimeoutSpec.pending, true).doOnCancel { FieldTimeoutSpec.cancelled.countDown() }
+            CountDownLatch latch = FieldTimeoutSpec.cancelled
+            Mono.fromFuture(FieldTimeoutSpec.pending, true).doOnCancel { latch.countDown() }
         }
 
         @Query
