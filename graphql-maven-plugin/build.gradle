@@ -5,6 +5,16 @@ plugins {
 
 description = "Maven plugin that validates GraphQL schemas and operations, checks schema changes against a baseline and generates Java client records"
 
+publishing {
+    publications {
+        configureEach { publication ->
+            if (publication instanceof MavenPublication) {
+                publication.pom.packaging = "maven-plugin"
+            }
+        }
+    }
+}
+
 dependencies {
     implementation(projects.micronautGraphqlGenerator)
     compileOnly(libs.maven.plugin.api)

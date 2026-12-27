@@ -1,0 +1,3 @@
+This section covers ecosystem integrations for Micronaut GraphQL:
+
+* <<microprofile, MicroProfile GraphQL>> — compile-time support for MicroProfile GraphQL annotations and configuration.

@@ -104,7 +104,8 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
         Span span;
         Context batchContext;
         if (dataFetchers) {
-            String name = dataLoader.getName() == null ? "unnamed" : dataLoader.getName();
+            String rawName = dataLoader.getName();
+            String name = rawName == null || rawName.isBlank() ? "unknown" : rawName;
             span = tracer.spanBuilder("dataloader " + name)
                     .setParent(parent)
                     .setAttribute(LOADER_NAME, name)
@@ -126,8 +127,7 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
                 .plus(new GraphQLTracingInstrumentation.ContextElement(batchContext, parent))
                 .propagateIfSupported();
         return new DataLoaderInstrumentationContext<>() {
-            @Override
-            public void onDispatched() {
+            private void closeScope() {
                 // once, and only on the thread whose context it restores
                 if (Thread.currentThread() == thread && restored.compareAndSet(false, true)) {
                     scope.close();
@@ -135,14 +135,22 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
             }
 
             @Override
+            public void onDispatched() {
+                closeScope();
+            }
+
+            @Override
             public void onCompleted(@Nullable List<?> result, @Nullable Throwable error) {
-                if (span == null) {
-                    return;
+                try {
+                    closeScope();
+                } finally {
+                    if (span != null) {
+                        if (error != null) {
+                            GraphQLTracingInstrumentation.failed(span, error);
+                        }
+                        span.end();
+                    }
                 }
-                if (error != null) {
-                    GraphQLTracingInstrumentation.failed(span, error);
-                }
-                span.end();
             }
         };
     }

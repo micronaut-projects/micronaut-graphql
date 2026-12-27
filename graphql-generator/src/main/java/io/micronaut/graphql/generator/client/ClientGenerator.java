@@ -256,6 +256,19 @@ public final class ClientGenerator {
      * @throws GraphQLSourceException if the schema or the operations are invalid
      */
     public static Result generate(ClientGeneratorConfig config) {
+        return generate(config, Map.of());
+    }
+
+    /**
+     * Generates the sources of the operations of a configuration with additional scalar mappings
+     * discovered from the consuming project's compile classpath.
+     *
+     * @param config                   the configuration
+     * @param extraClasspathScalars    additional {@code ScalarName -> JavaType} mappings from the project classpath
+     * @return the result
+     * @throws GraphQLSourceException if the schema or the operations are invalid
+     */
+    public static Result generate(ClientGeneratorConfig config, Map<String, String> extraClasspathScalars) {
         ClientEmitter emitter = resolveEmitter(config.style());
         GraphQLSchema schema = SchemaLoader.loadOrFail(config.schemaSources(), config.baseDir());
         OperationLoader.Result loaded = OperationLoader.load(config.operationSources(), config.baseDir());
@@ -276,8 +289,9 @@ public final class ClientGenerator {
         }
         Map<String, FragmentDefinition> fragments = new TreeMap<>();
         document.getDefinitionsOfType(FragmentDefinition.class).forEach(fragment -> fragments.put(fragment.getName(), fragment));
-        Map<String, String> classpathScalars = loadClasspathScalars();
-        return new ClientGenerator(config, schema, fragments, classpathScalars).generate(operations, emitter);
+        Map<String, String> classpathScalars = new LinkedHashMap<>(loadClasspathScalars());
+        extraClasspathScalars.forEach(classpathScalars::putIfAbsent);
+        return new ClientGenerator(config, schema, fragments, Map.copyOf(classpathScalars)).generate(operations, emitter);
     }
 
     private static Map<String, String> loadClasspathScalars() {

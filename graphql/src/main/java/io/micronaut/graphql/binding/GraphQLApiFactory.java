@@ -79,6 +79,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -654,13 +655,18 @@ final class GraphQLApiFactory {
          */
         private static Map<String, List<GeneratedResolver>> generatedResolvers(List<GraphQLModules> modules) {
             Map<String, List<GeneratedResolver>> generated = new HashMap<>();
+            Set<String> seen = new HashSet<>();
             for (GraphQLModules module : modules) {
                 GeneratedGraphQLModule definitions = module.generated();
                 for (String api : definitions.apis()) {
                     generated.putIfAbsent(api, new ArrayList<>());
                 }
                 for (GeneratedResolver resolver : definitions.resolvers()) {
-                    generated.computeIfAbsent(resolver.beanType(), type -> new ArrayList<>()).add(resolver);
+                    String key = resolver.beanType() + "#" + resolver.method() + Arrays.toString(resolver.parameterTypes())
+                            + "|" + resolver.operation() + "|" + resolver.typeName() + "." + resolver.field();
+                    if (seen.add(key)) {
+                        generated.computeIfAbsent(resolver.beanType(), type -> new ArrayList<>()).add(resolver);
+                    }
                 }
             }
             return generated;
@@ -711,12 +717,20 @@ final class GraphQLApiFactory {
                 methods.computeIfAbsent(method.getMethodName(), name -> new ArrayList<>(1)).add(method);
             }
             List<ExecutableMethod<?, ?>> found = new ArrayList<>(resolvers.size());
+            Set<ExecutableMethod<?, ?>> matched = new HashSet<>(resolvers.size());
             for (GeneratedResolver resolver : resolvers) {
                 ExecutableMethod<?, ?> method = find(methods.get(resolver.method()), resolver.parameterTypes());
                 if (method == null) {
                     return false;
                 }
                 found.add(method);
+                matched.add(method);
+            }
+            // Fall back to scanning if the bean has resolver methods added since the module index was compiled
+            for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
+                if (!matched.contains(method) && !bindings(method).isEmpty()) {
+                    return false;
+                }
             }
             for (int i = 0; i < resolvers.size(); i++) {
                 GeneratedResolver resolver = resolvers.get(i);

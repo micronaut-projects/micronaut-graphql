@@ -151,6 +151,7 @@ class GeneratedModulesSpec extends Specification {
         GraphQLModules module = module("app", [:], [
                 resolver(GeneratedApi, "books", ["java.lang.String"], "query", null, "books"),
                 resolver(GeneratedApi, "books", [], "query", null, "allBooks"),
+                resolver(GeneratedApi, "length", [String.name], null, "Book", "length"),
                 resolver(ProxiedApi, "removed", [], "query", null, "removed")],
                 [GeneratedApi.name, ProxiedApi.name, UnlistedApi.name])
 
@@ -173,6 +174,7 @@ class GeneratedModulesSpec extends Specification {
         GraphQLModules module = module("app", [:], [
                 resolver(GeneratedApi, "books", ["java.lang.String"], "query", null, "books"),
                 resolver(GeneratedApi, "books", [], "query", null, "allBooks"),
+                resolver(GeneratedApi, "length", [String.name], null, "Book", "length"),
                 resolver(ProxiedApi, "proxied", ["java.lang.String"], "query", null, "proxied")],
                 [GeneratedApi.name, ProxiedApi.name, UnlistedApi.name])
 

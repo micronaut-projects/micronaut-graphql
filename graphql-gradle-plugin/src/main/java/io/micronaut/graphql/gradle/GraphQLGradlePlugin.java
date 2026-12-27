@@ -131,7 +131,7 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
         GraphQLClientExtension client = extension.getClient();
         client.getSchemaFiles().from(extension.getSchemaFiles());
         client.getPackageName().convention(DEFAULT_PACKAGE);
-        client.getSerdeable().convention(false);
+        client.getSerdeable().convention(true);
         client.getScalars().convention(Map.of());
         client.getNullability().convention("JSPECIFY");
         client.getFailOnUnmappedScalars().convention(false);
@@ -188,7 +188,11 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             extension.getClassesDirectories().from(compileJava.flatMap(JavaCompile::getDestinationDirectory));
             extension.getModuleId().convention(project.getProviders().provider(() -> moduleOption(compileJava.get().getOptions().getCompilerArgs())));
             SourceSetContainer sourceSets = project.getExtensions().getByType(SourceSetContainer.class);
-            sourceSets.named("main", main -> main.getJava().srcDir(generateClient.flatMap(GraphQLGenerateClientTask::getOutputDirectory)));
+            sourceSets.named("main", main -> {
+                main.getJava().srcDir(generateClient.flatMap(GraphQLGenerateClientTask::getOutputDirectory));
+                generateClient.configure(task -> task.getScalarsClasspath()
+                    .from(project.getConfigurations().named(main.getCompileClasspathConfigurationName())));
+            });
         });
         project.getPlugins().withType(GroovyPlugin.class, ignored -> extension.getClassesDirectories()
             .from(tasks.named("compileGroovy", GroovyCompile.class).flatMap(GroovyCompile::getDestinationDirectory)));

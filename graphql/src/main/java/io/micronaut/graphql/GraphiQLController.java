@@ -28,6 +28,7 @@ import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.core.value.MapPropertyResolver;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.Header;
 import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
@@ -101,6 +102,7 @@ public class GraphiQLController {
      * @return the GraphiQL page
      */
     @Get(produces = TEXT_HTML + ";charset=UTF-8")
+    @Header(name = "X-Content-Type-Options", value = "nosniff")
     public String get() {
         return resolvedTemplate.get();
     }
@@ -121,8 +123,14 @@ public class GraphiQLController {
 
     private String resolvedTemplate() {
         Map<String, String> parameters = new HashMap<>();
+        graphiQLConfiguration.getTemplateParameters().forEach((name, value) ->
+                // De-capitalize and de-hyphenate the parameter names.
+                // Otherwise, `graphiql.template-parameters.magicWord` would be put as `magic-word` in the
+                // parameters map as Micronaut normalises properties and stores them lowercase hyphen separated.
+                parameters.put(NameUtils.decapitalize(NameUtils.dehyphenate(name)), value));
         // the versions go into URLs of unpkg.com, in HTML attributes and in a script, where no
-        // escaping keeps them from naming another package or file: only a version is accepted
+        // escaping keeps them from naming another package or file: only a version is accepted.
+        // Built-in parameters are put last so template-parameters cannot override escaped values.
         parameters.put("graphiqlVersion", npmVersion("graphql.graphiql.version", graphiQLConfiguration.getVersion()));
         parameters.put("graphiqlExplorerPluginVersion", npmVersion("graphql.graphiql.explorer-plugin-version",
                 graphiQLConfiguration.getExplorerPluginVersion()));
@@ -132,11 +140,6 @@ public class GraphiQLController {
         parameters.put("graphqlWsPath", escapeJsString(graphQLWsPath));
         parameters.put("pageTitle", escapeHtml(graphiQLConfiguration.getPageTitle()));
         parameters.put("graphiqlPath", escapeJsString(GraphQLConfiguration.withLeadingSlash(graphiQLConfiguration.getPath())));
-        graphiQLConfiguration.getTemplateParameters().forEach((name, value) ->
-                // De-capitalize and de-hyphenate the parameter names.
-                // Otherwise, `graphiql.template-parameters.magicWord` would be put as `magic-word` in the
-                // parameters map as Micronaut normalises properties and stores them lowercase hyphen separated.
-                parameters.put(NameUtils.decapitalize(NameUtils.dehyphenate(name)), value));
         return replaceParameters(this.rawTemplate, parameters);
     }
 
@@ -191,6 +194,8 @@ public class GraphiQLController {
                 case '&' -> sb.append("\\x26");
                 case '\n' -> sb.append("\\n");
                 case '\r' -> sb.append("\\r");
+                case '\u2028' -> sb.append("\\u2028");
+                case '\u2029' -> sb.append("\\u2029");
                 default -> sb.append(c);
             }
         }

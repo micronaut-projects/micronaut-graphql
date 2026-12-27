@@ -290,7 +290,12 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (directory == null) {
             return null;
         }
-        Path path = directory.resolve(schemaFile);
+        Path root = directory.toAbsolutePath().normalize();
+        Path path = root.resolve(schemaFile).normalize();
+        if (!path.startsWith(root)) {
+            context.fail("The GraphQL client schema path escapes " + directory + ": " + schemaFile, client);
+            return null;
+        }
         ClientFiles.Schema schema = files.schema(path);
         if (schema.schema() != null) {
             return new Schema(schema.schema());
@@ -443,7 +448,13 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (directory == null) {
             return null;
         }
-        Path file = ClientFiles.document(directory, documentName.strip());
+        Path file;
+        try {
+            file = ClientFiles.document(directory, documentName.strip());
+        } catch (IllegalArgumentException e) {
+            context.fail(e.getMessage(), method);
+            return null;
+        }
         if (file == null) {
             context.fail("The GraphQL document " + documentName + " does not exist: there is no " + documentName + ".graphql or "
                 + documentName + ".gql in " + directory, method);

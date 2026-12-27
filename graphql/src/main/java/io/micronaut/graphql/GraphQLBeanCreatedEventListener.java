@@ -29,6 +29,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import jakarta.annotation.PreDestroy;
@@ -62,6 +63,7 @@ import java.util.Set;
  * @since 1.0
  */
 @Singleton
+@Internal
 @RequiresGraphQL
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
@@ -159,14 +161,8 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             // as that of automatic persisted queries, which validates a document against it
             limiting.add(CachingPreparsedDocumentProvider.SCHEMA_RECORDING);
         }
-        FieldTimeoutInstrumentation timeouts = fieldTimeouts == null ? null
-                : new FieldTimeoutInstrumentation(graphQLSchema, fieldTimeouts, configuration.getFieldTimeout(),
-                        configuration.getFieldTimeouts());
-        Instrumentation chained = new OperationInstrumentationChain(instrumentation, limiting, timeouts);
-        GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
-                ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
-                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(rolesResolver)))))
-                : graphQLSchema;
+        Instrumentation chained = new OperationInstrumentationChain(instrumentation, limiting, timeouts(graphQLSchema));
+        GraphQLSchema schema = readingBeanProperties(graphQLSchema);
         CachingPreparsedDocumentProvider documentProvider = cache;
         return graphQL.transform(builder -> {
             builder.instrumentation(chained);
@@ -177,6 +173,26 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                 builder.preparsedDocumentProvider(documentProvider);
             }
         });
+    }
+
+    /**
+     * @return what times out the fields of a schema, or {@code null} if no field timeout is configured
+     */
+    private @Nullable FieldTimeoutInstrumentation timeouts(GraphQLSchema schema) {
+        return fieldTimeouts == null ? null
+                : new FieldTimeoutInstrumentation(schema, fieldTimeouts, configuration.getFieldTimeout(),
+                        configuration.getFieldTimeouts());
+    }
+
+    /**
+     * @return the schema, whose default data fetcher reads properties through bean introspection if
+     * it was that of GraphQL Java
+     */
+    private GraphQLSchema readingBeanProperties(GraphQLSchema schema) {
+        return usesSingletonPropertyDataFetcher(schema.getCodeRegistry())
+                ? schema.transform(builder -> builder.codeRegistry(schema.getCodeRegistry().transform(codeRegistry ->
+                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(rolesResolver)))))
+                : schema;
     }
 
     private Instrumentation instrumentation(Instrumentation existing) {

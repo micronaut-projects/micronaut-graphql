@@ -222,17 +222,7 @@ The processor writes no other resource for the runtime: the classes of a module 
 
 A `@GraphQLApi` bean that no module's class lists, such as one compiled without the processor, has its methods found by scanning them, as does a bean one of whose listed resolver methods it no longer has, or has with other parameter types, since its module compiled. A bean that still has every method its module's class lists is bound from that list alone: a resolver method added since the module compiled is bound only once the module is compiled again. `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer` and `ExecutableSchemaFactory` beans apply on every path. The definitions that the generated classes build have no source location: `getSourceLocation()` returns `null` for their types and fields, in a `TypeDefinitionRegistryConfigurer` too, as no file was parsed. An application that needs the line and column of a definition in its SDL file, for example to report it, sets `graphql.schema.locations` so that the files are parsed.
 
-Building the definitions from the generated class takes a fraction of the time that parsing the files takes. GraphQL Java then builds the executable schema from the definitions, which is the same work on every path, and which is now most of the time it takes to create the `GraphQL` bean. The medians of runs in a fresh JVM:
-
-[cols="2,1,1"]
-|===
-| | Parsed | Generated
-
-| Definitions of the binding test suite's schema (13 types) | 115 ms | 20 ms
-| Definitions of a schema of 300 types and 3,000 fields | 124 ms | 20 ms
-| Executable schema of the 300 types (the same work on both paths) | 280–580 ms | 250–280 ms
-| The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
-|===
+Building the definitions from the generated class avoids parsing the SDL files at runtime, leaving GraphQL Java's executable schema assembly as the main schema-creation cost.
 
 == Modules
 
@@ -370,7 +360,7 @@ To register named `DataLoader` instances explicitly per request instead of using
 
 snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-examples/guide", tags="imports,clazz"]
 
-By default (`graphql.schema.check-data-loaders=true`), startup fails if a resolver declares a `DataLoader` parameter when no `DataLoaderRegistrar` or `DataLoaderRegistry` bean exists. Override `DataLoaderRegistrar#getDataLoaderNames()` to declare static loader names so startup also catches renamed or missing loaders (if any registrar leaves `getDataLoaderNames()` empty, the name check is skipped for dynamic registrars).
+By default (`graphql.schema.check-data-loaders=true`), schema initialization fails if a resolver declares a `DataLoader` parameter when no `DataLoaderRegistrar` or `DataLoaderRegistry` bean exists (because the `GraphQL` bean is built lazily on first use unless an eager bean such as `ManifestDocumentStore` triggers it at startup). Override `DataLoaderRegistrar#getDataLoaderNames()` to declare static loader names so initialization also catches renamed or missing loaders (if any registrar leaves `getDataLoaderNames()` empty, the name check is skipped for dynamic registrars).
 
 See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry` options.
 

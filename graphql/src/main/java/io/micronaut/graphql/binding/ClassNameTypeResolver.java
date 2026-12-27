@@ -53,7 +53,7 @@ final class ClassNameTypeResolver implements TypeResolver {
 
     private static final Logger LOG = LoggerFactory.getLogger(ClassNameTypeResolver.class);
 
-    private static final String[] PLATFORM_PACKAGES = {"java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala."};
+    private static final String[] PLATFORM_PACKAGES = {"java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala.", "io.micronaut.aop."};
 
     /**
      * The name of the GraphQL type of each class that no module's table lists, read from the class,

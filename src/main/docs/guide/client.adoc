@@ -263,7 +263,7 @@ snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples
 
 In Kotlin, a query or a subscription may also return a `Flow`:
 
-snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="flow", language="kotlin"]
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="flow", languages="kotlin"]
 
 A `Flow` needs the Kotlin runtime of Micronaut, which converts a `Publisher` to it. Without this dependency, the build passes and the call fails:
 
@@ -287,5 +287,7 @@ A subscription may go without an event for a long time. How long depends on the 
 === Limits
 
 Incoming WebSocket events are bounded by `graphql.client.max-buffered-events` (1024 by default), and SSE events, and each part of a `multipart/mixed` incremental response, are bounded by `graphql.client.max-event-size` (16 MiB by default).
+
+To test a `@GraphQLClient` without running a GraphQL server, see <<testing-client-stub, Testing a client against a stub server>>.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.client.GraphQLClientConfiguration.adoc[]

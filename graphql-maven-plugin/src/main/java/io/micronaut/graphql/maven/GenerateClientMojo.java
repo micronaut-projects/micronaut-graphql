@@ -20,18 +20,24 @@ import io.micronaut.graphql.generator.SourceFiles;
 import io.micronaut.graphql.generator.client.ClientGenerator;
 import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
 import io.micronaut.graphql.generator.client.NullabilityMode;
+import org.apache.maven.artifact.DependencyResolutionRequiredException;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.LifecyclePhase;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
+import org.apache.maven.plugins.annotations.ResolutionScope;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -49,7 +55,8 @@ import java.util.stream.Stream;
  *
  * @since 6.0.0
  */
-@Mojo(name = "generate-client", defaultPhase = LifecyclePhase.GENERATE_SOURCES, threadSafe = true)
+@Mojo(name = "generate-client", defaultPhase = LifecyclePhase.GENERATE_SOURCES, threadSafe = true,
+    requiresDependencyResolution = ResolutionScope.COMPILE)
 public class GenerateClientMojo extends AbstractGraphQLMojo {
 
     private static final String GENERATED_LIST_PREFIX = ".micronaut-graphql-client-";
@@ -78,8 +85,8 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
      * Whether to annotate the generated types with {@code @Serdeable}; the project then needs
      * {@code micronaut-serde-jackson}.
      */
-    @Parameter(property = "graphql.serdeable", defaultValue = "false")
-    boolean serdeable;
+    @Parameter(property = "graphql.serdeable", defaultValue = "true")
+    boolean serdeable = true;
 
     /**
      * The Java types of scalars by scalar name or {@code Type.field}, overriding classpath
@@ -148,9 +155,10 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
             .orElseThrow();
         ClientGenerator.Result result;
         try {
+            Map<String, String> classpathScalars = loadProjectScalars();
             result = ClientGenerator.generate(new ClientGeneratorConfig(schema, List.of(operationsDirectory.toPath()),
                 outputDirectory.toPath(), packageName, serdeable, scalars == null ? Map.of() : scalars, baseDirectory(),
-                NullabilityMode.parse(nullability), failOnUnmappedScalars, style));
+                NullabilityMode.parse(nullability), failOnUnmappedScalars, style), classpathScalars);
         } catch (GraphQLSourceException e) {
             throw new MojoFailureException(e.getMessage(), e);
         }
@@ -163,6 +171,32 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
         result.warnings().forEach(warning -> getLog().warn(warning));
         project.addCompileSourceRoot(outputDirectory.getAbsolutePath());
         getLog().info("Generated " + result.files().size() + " GraphQL client source file(s) in " + outputDirectory);
+    }
+
+    private Map<String, String> loadProjectScalars() {
+        List<String> elements;
+        try {
+            elements = project.getCompileClasspathElements();
+        } catch (DependencyResolutionRequiredException e) {
+            getLog().warn("Unable to inspect compile classpath for " + ClientGeneratorConfig.SCALARS_RESOURCE + ": " + e.getMessage());
+            return Map.of();
+        }
+        if (elements == null || elements.isEmpty()) {
+            return Map.of();
+        }
+        List<URL> urls = new ArrayList<>(elements.size());
+        for (String element : elements) {
+            try {
+                urls.add(Path.of(element).toUri().toURL());
+            } catch (MalformedURLException e) {
+                getLog().warn("Skipping invalid classpath entry " + element + ": " + e.getMessage());
+            }
+        }
+        try (URLClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), null)) {
+            return new LinkedHashMap<>(ClientGeneratorConfig.loadClasspathScalars(loader));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to scan compile classpath for " + ClientGeneratorConfig.SCALARS_RESOURCE, e);
+        }
     }
 
     private String executionId() {

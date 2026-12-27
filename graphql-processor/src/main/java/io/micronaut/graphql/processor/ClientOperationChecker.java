@@ -186,8 +186,16 @@ final class ClientOperationChecker {
         String[] headerParameters = new String[parameters.length];
         Map<String, ParameterElement> bound = new HashMap<>();
         for (int i = 0; i < parameters.length; i++) {
-            String headerName = headerName(parameters[i]);
-            String name = headerName == null ? bind(parameters[i], definitions, bound) : null;
+            ParameterElement parameter = parameters[i];
+            String headerName = headerName(parameter);
+            if (headerName != null && parameter.hasAnnotation(GraphQLClientVisitor.GRAPHQL_VARIABLE)) {
+                fail("The parameter " + parameter.getName() + " of " + describe()
+                    + " cannot be annotated with both @Header and @GraphQLVariable");
+                headerParameters[i] = "";
+                names[i] = "";
+                continue;
+            }
+            String name = headerName == null ? bind(parameter, definitions, bound) : null;
             headerParameters[i] = headerName == null ? "" : headerName;
             names[i] = name == null ? "" : name;
         }

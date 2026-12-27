@@ -82,8 +82,12 @@ final class ClientFiles {
      * @return the document file, or null if there is none
      */
     static @Nullable Path document(Path directory, String name) {
+        Path root = directory.toAbsolutePath().normalize();
         for (String extension : DOCUMENT_EXTENSIONS) {
-            Path file = directory.resolve(name + extension);
+            Path file = root.resolve(name + extension).normalize();
+            if (!file.startsWith(root)) {
+                throw new IllegalArgumentException("GraphQL client document path escapes " + directory + ": " + name);
+            }
             if (Files.isRegularFile(file)) {
                 return file;
             }

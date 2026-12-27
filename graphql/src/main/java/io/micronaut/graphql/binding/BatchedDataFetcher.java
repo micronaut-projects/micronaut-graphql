@@ -158,18 +158,19 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     private CompletionStage<?> load(Collection<?> keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request,
                                     GraphQLContext graphQLContext, @Nullable PropagatedContext propagatedContext) {
         Object[] arguments = new Object[binders.length];
-        for (int i = 0; i < binders.length; i++) {
-            arguments[i] = binders[i].bind(keys, environment, request);
-        }
         Object result;
         try {
+            for (int i = 0; i < binders.length; i++) {
+                arguments[i] = binders[i].bind(keys, environment, request);
+            }
             result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
         } catch (Throwable e) {
             Object partial = partialValues(e, keys, propagatedContext);
-            if (partial == null) {
-                throw e;
+            if (partial != null) {
+                return CompletableFuture.completedFuture(partial);
             }
-            return CompletableFuture.completedFuture(partial);
+            // DataLoader expects a failed future rather than a synchronous exception or Error from load
+            return CompletableFuture.failedFuture(e);
         }
         // cancelling the values that the fields loaded does not reach the result, of which the
         // data loader holds a dependent stage: it is cancelled when the operation is cancelled

@@ -48,7 +48,13 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |`422 Unprocessable Entity`
 
 |Operation exceeds `graphql.execution.timeout`
-|`503 Service Unavailable`
+|`503 Service Unavailable` (configurable via `graphql.http.execution-timeout-status`)
+
+|Execution rejected by the executor (e.g., saturated pool)
+|`503 Service Unavailable` (`UNAVAILABLE`, configurable via `graphql.http.execution-rejected-status`)
+
+|Invalid `Accept` header
+|`400 Bad Request`
 
 |Unsupported `Content-Type`
 |`415 Unsupported Media Type`

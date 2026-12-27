@@ -211,7 +211,14 @@ public final class HttpGraphQLClientTransport {
             httpRequest.accept(MULTIPART_MIXED_DEFER, MediaType.TEXT_EVENT_STREAM_TYPE, GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
             Map<String, Object> accumulated = new LinkedHashMap<>();
-            return Flux.from(rawClient.exchange(httpRequest, bodyPayload, null))
+            Publisher<? extends HttpResponse<?>> exchange;
+            try {
+                exchange = rawClient.exchange(httpRequest, bodyPayload, null);
+            } catch (RuntimeException | Error e) {
+                bodyPayload.close();
+                throw e;
+            }
+            return Flux.from(exchange)
                 .concatMap(response -> incrementalResults(response, accumulated));
         });
     }

@@ -88,17 +88,21 @@ public enum GraphQLRequestOutcome {
             return SUCCESS;
         }
         // without data, the error is about the operation; with data, it is that of a field
-        if (!result.isDataPresent() && hasError(result, GraphQLErrorType.TIMEOUT)) {
+        if (!result.isDataPresent()) {
+            return ofOperationErrors(result);
+        }
+        return hasError(result, GraphQLErrorType.INTERNAL_ERROR) ? INTERNAL_ERROR : REQUEST_ERROR;
+    }
+
+    private static GraphQLRequestOutcome ofOperationErrors(ExecutionResult result) {
+        if (hasError(result, GraphQLErrorType.TIMEOUT)) {
             return TIMEOUT;
         }
-        if (!result.isDataPresent() && hasError(result, GraphQLErrorType.UNAVAILABLE)) {
+        if (hasError(result, GraphQLErrorType.UNAVAILABLE)) {
             return CANCELLED;
         }
         if (hasError(result, GraphQLErrorType.INTERNAL_ERROR)) {
             return INTERNAL_ERROR;
-        }
-        if (result.isDataPresent()) {
-            return REQUEST_ERROR;
         }
         // not executed: a document that does not parse or validate, or a malformed request, or else a refusal
         for (GraphQLError e : result.getErrors()) {

@@ -105,10 +105,13 @@ public final class GraphQLStubServer implements AutoCloseable {
         InetAddress loopback = InetAddress.getLoopbackAddress();
         try {
             server = HttpServer.create(new InetSocketAddress(loopback, 0), 0);
-            uri = new URI("http", null, loopback.getHostAddress(), server.getAddress().getPort(), null, null, null);
         } catch (IOException e) {
             throw new UncheckedIOException("The GraphQL stub server cannot listen on " + loopback, e);
+        }
+        try {
+            uri = new URI("http", null, loopback.getHostAddress(), server.getAddress().getPort(), null, null, null);
         } catch (URISyntaxException e) {
+            server.stop(0);
             throw new IllegalStateException("The GraphQL stub server has no URI on " + loopback, e);
         }
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("graphql-stub-server-", 0).factory());
@@ -156,6 +159,16 @@ public final class GraphQLStubServer implements AutoCloseable {
      */
     public List<StubRequest> requests() {
         return List.copyOf(requests);
+    }
+
+    /**
+     * Clears all registered stubs and recorded requests.
+     *
+     * @since 6.0.0
+     */
+    public void reset() {
+        answers.clear();
+        requests.clear();
     }
 
     /**
@@ -235,7 +248,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         exchange.getRequestHeaders().forEach((name, values) -> headers.put(name, List.copyOf(values)));
         StubRequest recorded = new StubRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-            Collections.unmodifiableMap(headers), query, operationName, variables, extensions);
+            Collections.unmodifiableMap(headers), query, documentId, operationName, variables, extensions);
         return new Request(recorded, operation, documentId);
     }
 
@@ -477,6 +490,7 @@ public final class GraphQLStubServer implements AutoCloseable {
         private final String path;
         private final Map<String, List<String>> headers;
         private final @Nullable String query;
+        private final @Nullable String documentId;
         private final @Nullable String operationName;
         private final Map<String, @Nullable Object> variables;
         private final Map<String, @Nullable Object> extensions;
@@ -485,6 +499,7 @@ public final class GraphQLStubServer implements AutoCloseable {
                             String path,
                             Map<String, List<String>> headers,
                             @Nullable String query,
+                            @Nullable String documentId,
                             @Nullable String operationName,
                             Map<String, @Nullable Object> variables,
                             Map<String, @Nullable Object> extensions) {
@@ -492,6 +507,7 @@ public final class GraphQLStubServer implements AutoCloseable {
             this.path = path;
             this.headers = headers;
             this.query = query;
+            this.documentId = documentId;
             this.operationName = operationName;
             this.variables = variables;
             this.extensions = extensions;
@@ -528,6 +544,14 @@ public final class GraphQLStubServer implements AutoCloseable {
          */
         public @Nullable String query() {
             return query;
+        }
+
+        /**
+         * @return the persisted document id, or null if the request has none
+         * @since 6.0.0
+         */
+        public @Nullable String documentId() {
+            return documentId;
         }
 
         /**

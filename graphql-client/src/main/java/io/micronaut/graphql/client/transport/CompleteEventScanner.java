@@ -30,12 +30,14 @@ final class CompleteEventScanner {
      */
     static final String COMPLETE = "complete";
 
-    private static final String BYTE_ORDER_MARK = "\u00EF\u00BB\u00BF";
-    private static final String EVENT = "event:";
-    private static final String DATA = "data";
+    private static final byte[] BYTE_ORDER_MARK = new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+    private static final byte[] EVENT = "event".getBytes(StandardCharsets.ISO_8859_1);
+    private static final byte[] EVENT_COMPLETE = "event:complete".getBytes(StandardCharsets.ISO_8859_1);
+    private static final byte[] EVENT_SPACE_COMPLETE = "event: complete".getBytes(StandardCharsets.ISO_8859_1);
+    private static final byte[] DATA = "data".getBytes(StandardCharsets.ISO_8859_1);
 
     // a longer line cannot name the event
-    private final byte[] line = new byte[(BYTE_ORDER_MARK + EVENT + " " + COMPLETE).length() + 1];
+    private final byte[] line = new byte[BYTE_ORDER_MARK.length + EVENT_SPACE_COMPLETE.length + 1];
     private int length;
     private boolean firstLine = true;
     private boolean afterCarriageReturn;
@@ -72,26 +74,43 @@ final class CompleteEventScanner {
      * @return whether the line is the blank one that ends a {@code complete} event without data
      */
     private boolean endLine() {
-        String text = new String(line, 0, length, StandardCharsets.ISO_8859_1);
+        int start = 0;
+        int len = length;
         length = 0;
         if (firstLine) {
             firstLine = false;
-            if (text.startsWith(BYTE_ORDER_MARK)) {
-                text = text.substring(BYTE_ORDER_MARK.length());
+            if (startsWith(start, len, BYTE_ORDER_MARK)) {
+                start += BYTE_ORDER_MARK.length;
             }
         }
-        if (text.isEmpty()) {
+        if (start == len) {
             boolean ends = named && !withData;
             named = false;
             withData = false;
             return ends;
         }
-        if (text.startsWith(EVENT) || text.equals("event")) {
+        if (startsWith(start, len, EVENT) && (len - start == EVENT.length || line[start + EVENT.length] == ':')) {
             // the last name of an event is its name
-            named = text.equals(EVENT + COMPLETE) || text.equals(EVENT + " " + COMPLETE);
-        } else if (text.startsWith(DATA + ":") || text.equals(DATA)) {
+            named = equalsBytes(start, len, EVENT_COMPLETE) || equalsBytes(start, len, EVENT_SPACE_COMPLETE);
+        } else if (startsWith(start, len, DATA) && (len - start == DATA.length || line[start + DATA.length] == ':')) {
             withData = true;
         }
         return false;
+    }
+
+    private boolean startsWith(int start, int end, byte[] prefix) {
+        if (end - start < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (line[start + i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean equalsBytes(int start, int end, byte[] expected) {
+        return end - start == expected.length && startsWith(start, end, expected);
     }
 }

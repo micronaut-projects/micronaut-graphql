@@ -229,6 +229,7 @@ class GraphQLGradlePluginFunctionalTest {
             graphql {
                 client {
                     schemaFiles.setFrom(file('remote/weather.graphqls'))
+                    serdeable = false
                 }
             }
             """);
@@ -262,7 +263,7 @@ class GraphQLGradlePluginFunctionalTest {
 
     @Test
     void removingTheClientSchemaRemovesTheGeneratedSources() {
-        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client' } }\n");
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; serdeable = false } }\n");
         write("src/main/resources/graphql/schema.graphqls", SCHEMA);
         write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
         Path generated = projectDir.resolve("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
@@ -418,6 +419,7 @@ class GraphQLGradlePluginFunctionalTest {
             graphql {
                 client {
                     packageName = 'example.client'
+                    serdeable = false
                     scalars = [Date: 'java.time.LocalDate']
                 }
             }
@@ -460,7 +462,7 @@ class GraphQLGradlePluginFunctionalTest {
     @Test
     void reusesTheConfigurationCacheAndBuildCache() {
         write("settings.gradle", "rootProject.name = 'cc'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
-        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client' } }\n");
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; serdeable = false } }\n");
         write("src/main/resources/graphql/schema.graphqls", SCHEMA);
         write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
         run("graphqlUpdateBaseline");
@@ -573,6 +575,7 @@ class GraphQLGradlePluginFunctionalTest {
             graphql {
                 client {
                     packageName = 'example.client'
+                    serdeable = false
                     nullability = 'NONE'
                     scalars = [Date: 'java.time.LocalDate', 'Book.published': 'java.time.Instant']
                 }
@@ -793,6 +796,12 @@ class GraphQLGradlePluginFunctionalTest {
 
             dependencies {
                 compileOnly 'org.jspecify:jspecify:1.0.0'
+            }
+
+            graphql {
+                client {
+                    serdeable = false
+                }
             }
             """.formatted(System.getProperty("graphql.build.repository")));
         write("src/main/resources/graphql/schema.graphqls", SCHEMA);

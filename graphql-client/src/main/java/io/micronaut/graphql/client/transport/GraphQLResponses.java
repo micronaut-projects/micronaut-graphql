@@ -55,6 +55,7 @@ public final class GraphQLResponses {
     private static final String ERRORS = "errors";
     private static final String EXTENSIONS = "extensions";
     private static final int MAX_INDEX_DIGITS = String.valueOf(Integer.MAX_VALUE).length();
+    private static final int MAX_MERGE_DEPTH = 64;
 
     private GraphQLResponses() {
     }
@@ -173,7 +174,7 @@ public final class GraphQLResponses {
         Object initialData = incoming.get("data");
         if (initialData instanceof Map<?, ?> dataMap) {
             Map<String, Object> target = ensureDataMap(accumulated);
-            deepMergeMaps(target, (Map<String, Object>) dataMap);
+            deepMergeMaps(target, (Map<String, Object>) dataMap, 0);
         } else if (incoming.containsKey("data") && !accumulated.containsKey("data")) {
             accumulated.put("data", initialData);
         }
@@ -203,7 +204,7 @@ public final class GraphQLResponses {
         if (item.get("data") instanceof Map<?, ?> patchData) {
             Map<String, Object> target = navigateToMap(ensureDataMap(accumulated), path);
             if (target != null) {
-                deepMergeMaps(target, (Map<String, Object>) patchData);
+                deepMergeMaps(target, (Map<String, Object>) patchData, 0);
             }
         } else if (item.get("items") instanceof List<?> items) {
             applyItems(ensureDataMap(accumulated), path, items);
@@ -354,8 +355,11 @@ public final class GraphQLResponses {
         return current instanceof List<?> list ? (List<Object>) list : null;
     }
 
-    private static void deepMergeMaps(Map<String, Object> target, Map<String, Object> patch) {
-        patch.forEach((key, incoming) -> target.put(key, deepMerge(target.get(key), incoming)));
+    private static void deepMergeMaps(Map<String, Object> target, Map<String, Object> patch, int depth) {
+        if (depth > MAX_MERGE_DEPTH) {
+            throw new IllegalStateException("Incremental GraphQL response exceeded maximum nesting depth of " + MAX_MERGE_DEPTH);
+        }
+        patch.forEach((key, incoming) -> target.put(key, deepMerge(target.get(key), incoming, depth + 1)));
     }
 
     /**
@@ -363,14 +367,17 @@ public final class GraphQLResponses {
      * the objects of a list, and otherwise the later one
      */
     @SuppressWarnings("unchecked")
-    private static @Nullable Object deepMerge(@Nullable Object existing, @Nullable Object incoming) {
+    private static @Nullable Object deepMerge(@Nullable Object existing, @Nullable Object incoming, int depth) {
+        if (depth > MAX_MERGE_DEPTH) {
+            throw new IllegalStateException("Incremental GraphQL response exceeded maximum nesting depth of " + MAX_MERGE_DEPTH);
+        }
         if (existing instanceof Map<?, ?> target && incoming instanceof Map<?, ?> patch) {
-            deepMergeMaps((Map<String, Object>) target, (Map<String, Object>) patch);
+            deepMergeMaps((Map<String, Object>) target, (Map<String, Object>) patch, depth);
             return target;
         }
         if (existing instanceof List<?> target && incoming instanceof List<?> patch && target.size() == patch.size()) {
             for (int i = 0; i < patch.size(); i++) {
-                ((List<Object>) target).set(i, deepMerge(target.get(i), patch.get(i)));
+                ((List<Object>) target).set(i, deepMerge(target.get(i), patch.get(i), depth + 1));
             }
             return target;
         }
