@@ -23,6 +23,7 @@ import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.model.ObjectFactory;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
+import org.jspecify.annotations.Nullable;
 
 import javax.inject.Inject;
 import java.nio.charset.StandardCharsets;
@@ -53,7 +54,7 @@ public abstract class GraphQLExtension {
 
     private final ObjectFactory objects;
     private final GraphQLClientExtension client;
-    private FileCollection defaultSchemaFiles;
+    private @Nullable FileCollection defaultSchemaFiles;
 
     /**
      * @param objects the object factory
