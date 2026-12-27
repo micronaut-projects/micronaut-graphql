@@ -38,6 +38,7 @@ import io.micronaut.core.type.WildcardArgument;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -402,13 +403,15 @@ final class InputConverter {
         for (int i = 0; i < argCount; i++) {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
-            Object value = nullOrDefault(values.get(argPlan.graphQLName), objectType, argPlan.graphQLName, argPlan.nullTakesDefault, environment);
-            if (argPlan.isPresent(values) && (value != null || !argPlan.nullTakesDefault)) {
-                arguments[i] = field(argPlan.graphQLName, value, argType, fieldType(objectType, argPlan.graphQLName), environment, depth);
-            } else {
-                arguments[i] = omittedConstructorValue(argType);
-                KotlinDefaultConstructor.omit(masks, i);
+            if (argPlan.isPresent(values)) {
+                Object value = nullOrDefault(values.get(argPlan.graphQLName), objectType, argPlan.graphQLName, argPlan.nullTakesDefault, environment);
+                if (value != null || !argPlan.nullTakesDefault) {
+                    arguments[i] = field(argPlan.graphQLName, value, argType, fieldType(objectType, argPlan.graphQLName), environment, depth);
+                    continue;
+                }
             }
+            arguments[i] = omittedConstructorValue(argType);
+            KotlinDefaultConstructor.omit(masks, i);
         }
 
         T bean = plan.instantiate(arguments, masks);
@@ -416,8 +419,10 @@ final class InputConverter {
             Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
             if (values.containsKey(propPlan.graphQLName)) {
                 Object value = nullOrDefault(values.get(propPlan.graphQLName), objectType, propPlan.graphQLName, propPlan.nullTakesDefault, environment);
-                propPlan.property.set(bean, field(propPlan.graphQLName, value, propType,
-                        fieldType(objectType, propPlan.graphQLName), environment, depth));
+                if (value != null || !propPlan.nullTakesDefault) {
+                    propPlan.property.set(bean, field(propPlan.graphQLName, value, propType,
+                            fieldType(objectType, propPlan.graphQLName), environment, depth));
+                }
             } else if (InputValue.class.equals(propPlan.property.getType())) {
                 propPlan.property.set(bean, InputValue.omitted());
             }
@@ -509,7 +514,18 @@ final class InputConverter {
      * @return that type, or the array of it, of as many dimensions as the argument has
      */
     private static Argument<?> bindVariable(Argument<?> argument, Argument<?> bound) {
-        return argument.getType().isArray() ? arrayOfVariable(argument, argument.getType(), bound) : bound;
+        if (argument.getType().isArray()) {
+            return arrayOfVariable(argument, argument.getType(), bound);
+        }
+        AnnotationMetadata argMetadata = argument.getAnnotationMetadata();
+        if (argMetadata.isEmpty()) {
+            return bound;
+        }
+        AnnotationMetadata boundMetadata = bound.getAnnotationMetadata();
+        AnnotationMetadata merged = boundMetadata.isEmpty()
+                ? argMetadata
+                : new AnnotationMetadataHierarchy(argMetadata, boundMetadata);
+        return Argument.of(bound.getType(), bound.getName(), merged, bound.getTypeParameters());
     }
 
     private static Argument<?> arrayOfVariable(Argument<?> argument, Class<?> erased, Argument<?> bound) {
@@ -662,11 +678,17 @@ final class InputConverter {
                 Argument<?> arg = rawArgs[i];
                 constructed.add(arg.getName());
                 BeanProperty<T, Object> argProperty = introspection.getProperty(arg.getName()).orElse(null);
-                boolean ignored = argProperty != null && argProperty.hasAnnotation(GraphQLIgnore.class);
+                boolean ignored = arg.getAnnotationMetadata().hasAnnotation(GraphQLIgnore.class)
+                        || argProperty != null && argProperty.hasAnnotation(GraphQLIgnore.class);
                 // KSP gives a parameter with a default argument as nullable, but not its property
                 boolean nullTakesDefault = nullTakesDefault(type, arg)
                         || argProperty != null && nullTakesDefault(type, argProperty.asArgument());
-                ctorPlans[i] = new ConstructorArgPlan(arg, graphQLName(arg.getAnnotationMetadata(), arg.getName()), ignored, nullTakesDefault);
+                String fieldName = arg.getAnnotationMetadata().stringValue(GraphQLName.class)
+                        .filter(s -> !s.isEmpty())
+                        .or(() -> argProperty == null ? Optional.empty()
+                                : argProperty.getAnnotationMetadata().stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                        .orElse(arg.getName());
+                ctorPlans[i] = new ConstructorArgPlan(arg, fieldName, ignored, nullTakesDefault);
             }
             List<PropertyPlan<T>> props = new ArrayList<>();
             for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {

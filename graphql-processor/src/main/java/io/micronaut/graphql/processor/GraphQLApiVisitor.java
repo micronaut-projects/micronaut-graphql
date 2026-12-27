@@ -32,6 +32,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -90,6 +91,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * compilation.
      */
     private final Map<String, Object> kspFiles = new HashMap<>();
+    private final Set<String> visitedMethods = new HashSet<>();
     private boolean written;
 
     @Override
@@ -106,6 +108,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public void start(VisitorContext context) {
         apis.clear();
         kspFiles.clear();
+        visitedMethods.clear();
         written = false;
     }
 
@@ -129,6 +132,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (!method.getOwningType().hasStereotype(GraphQLApi.class)) {
             return;
         }
+        visitedMethods.add(methodKey(method.getOwningType(), method));
         // the checks of the method on its own, reported once, and the type of a @Field method recorded
         // in its metadata before the bean definition is written
         new ResolverMethodBinder(method, context, context::fail).binding();
@@ -219,13 +223,16 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         return new CheckedModule(id, classes, bindings, schema, generated, problems, validator);
     }
 
-    private static List<ResolverBinding> bindings(List<ClassElement> classes, VisitorContext context) {
+    private List<ResolverBinding> bindings(List<ClassElement> classes, VisitorContext context) {
         List<ResolverBinding> bindings = new ArrayList<>();
         for (ClassElement api : classes) {
             for (MethodElement method : api.getEnclosedElements(ElementQuery.ALL_METHODS)) {
                 if (method.getOwningType().hasStereotype(GraphQLApi.class)) {
-                    // the errors were reported when the method was visited
-                    ResolverBinding binding = new ResolverMethodBinder(method, context, (message, element) -> { }).binding();
+                    // Inherited methods from non-@GraphQLApi superclasses are not visited by visitMethod
+                    ResolverMethodBinder.Reporter reporter = visitedMethods.add(methodKey(api, method))
+                            ? context::fail
+                            : (message, element) -> { };
+                    ResolverBinding binding = new ResolverMethodBinder(method, context, reporter).binding();
                     if (binding != null) {
                         bindings.add(binding);
                     }
@@ -233,6 +240,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             }
         }
         return bindings;
+    }
+
+    private static String methodKey(ClassElement owner, MethodElement method) {
+        return owner.getName() + "#" + method.getDescription(true);
     }
 
     /**

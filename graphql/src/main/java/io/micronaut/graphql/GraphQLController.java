@@ -205,7 +205,10 @@ public class GraphQLController {
                     return executeJson(body, httpRequest, responseType);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-                String document = query != null ? query : new String(body, StandardCharsets.UTF_8);
+                String document = query != null ? query : new String(body, httpRequest.getCharacterEncoding());
+                if (query == null && document.isBlank()) {
+                    throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The GraphQL request body is required");
+                }
                 GraphQLRequest request = graphQLRequest(document, emptyToNull(operationName),
                         decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
                         POST_OPERATIONS, httpRequest, httpResponse);
@@ -234,6 +237,11 @@ public class GraphQLController {
                     try {
                         data = body.toByteArray();
                     } catch (Throwable ex) {
+                        try {
+                            body.close();
+                        } catch (Throwable closeEx) {
+                            ex.addSuppressed(closeEx);
+                        }
                         bytes.completeExceptionally(ex);
                         return;
                     }
@@ -311,7 +319,8 @@ public class GraphQLController {
         }
         // cancelling the response cancels the collection of the parts, an operation that has not
         // started on the blocking executor yet, or the execution once it has started
-        CompletableFuture<MutableHttpResponse<byte[]>> execution = composeCancellable(GraphQLMultipartParser.collectParts(body), parts -> {
+        CompletableFuture<MutableHttpResponse<byte[]>> execution = composeCancellable(
+                GraphQLMultipartParser.collectParts(body, httpConfiguration.getMultipart().getMaxParts()), parts -> {
             try {
                 return executeMultipartRequest(parts, httpRequest, responseType);
             } catch (GraphQLRequestException e) {

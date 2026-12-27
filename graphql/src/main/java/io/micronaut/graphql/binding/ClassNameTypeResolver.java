@@ -40,7 +40,7 @@ final class ClassNameTypeResolver implements TypeResolver {
 
     static final ClassNameTypeResolver INSTANCE = new ClassNameTypeResolver();
 
-    private static final String[] PLATFORM_PACKAGES = {"java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala."};
+    private static final String[] PLATFORM_PACKAGES = {"java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala.", "io.micronaut.aop."};
 
     private static final ClassValue<String> NAMES = new ClassValue<>() {
         @Override
@@ -61,7 +61,7 @@ final class ClassNameTypeResolver implements TypeResolver {
         }
         for (Class<?> type = object.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
             // a platform class, such as a JDK proxy class, can still implement interfaces of the application
-            GraphQLObjectType objectType = isPlatformType(type) ? null : schema.getObjectType(NAMES.get(type));
+            GraphQLObjectType objectType = objectType(schema, type);
             if (objectType != null) {
                 return objectType;
             }
@@ -73,12 +73,13 @@ final class ClassNameTypeResolver implements TypeResolver {
         return null;
     }
 
+    private static @Nullable GraphQLObjectType objectType(GraphQLSchema schema, Class<?> type) {
+        return isPlatformType(type) ? null : schema.getObjectType(NAMES.get(type));
+    }
+
     private static @Nullable GraphQLObjectType resolveInterfaces(GraphQLSchema schema, Class<?>[] interfaces) {
         for (Class<?> iface : interfaces) {
-            if (isPlatformType(iface)) {
-                continue;
-            }
-            GraphQLObjectType objectType = schema.getObjectType(NAMES.get(iface));
+            GraphQLObjectType objectType = objectType(schema, iface);
             if (objectType != null) {
                 return objectType;
             }

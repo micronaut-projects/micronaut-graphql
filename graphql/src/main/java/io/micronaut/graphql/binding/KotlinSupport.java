@@ -205,8 +205,13 @@ final class KotlinSupport {
             try {
                 Object result = invocation.apply(continuation);
                 if (!KotlinUtils.isKotlinCoroutineSuspended(result)) {
-                    job.complete();
-                    future.complete(result);
+                    if (result instanceof Result.Failure failure) {
+                        job.completeExceptionally(failure.exception);
+                        future.completeExceptionally(failure.exception);
+                    } else {
+                        job.complete();
+                        future.complete(result);
+                    }
                 }
             } catch (Throwable e) {
                 job.completeExceptionally(e);
