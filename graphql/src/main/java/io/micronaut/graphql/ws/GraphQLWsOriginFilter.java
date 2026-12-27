@@ -178,11 +178,7 @@ final class GraphQLWsOriginFilter implements Ordered {
         try {
             URI originUri = new URI(origin.trim());
             String scheme = originUri.getScheme();
-            if (scheme == null || originUri.getHost() == null
-                    || originUri.getRawUserInfo() != null
-                    || originUri.getRawPath() != null && !originUri.getRawPath().isEmpty()
-                    || originUri.getRawQuery() != null
-                    || originUri.getRawFragment() != null) {
+            if (scheme == null || !isOrigin(originUri)) {
                 return false;
             }
             int defaultPort = switch (scheme.toLowerCase(Locale.ROOT)) {
@@ -206,6 +202,15 @@ final class GraphQLWsOriginFilter implements Ordered {
         } catch (URISyntaxException | IllegalArgumentException e) {
             return false;
         }
+    }
+
+    /**
+     * @return whether a URI has a host, and nothing that an origin does not have
+     */
+    private static boolean isOrigin(URI uri) {
+        return uri.getHost() != null && uri.getRawUserInfo() == null
+                && (uri.getRawPath() == null || uri.getRawPath().isEmpty())
+                && uri.getRawQuery() == null && uri.getRawFragment() == null;
     }
 
     private static boolean isLoopback(String host) {
