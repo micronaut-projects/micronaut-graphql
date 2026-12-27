@@ -7,6 +7,8 @@ import type { int } from "micronaut";
 import { BookInput } from "./BookInput";
 import { LibraryClient } from "./LibraryClient";
 // end::imports[]
+import { BranchLibraryClient } from "./BranchLibraryClient";
+import { BranchRecorder } from "./BranchRecorder";
 
 // tag::clazz[]
 @MicronautTest
@@ -22,6 +24,21 @@ export class LibraryClientTest {
         Assertions.assertNull(await this.client.book("42"));
     }
 // end::clazz[]
+
+    @Inject
+    private branchClient!: BranchLibraryClient;
+
+    @Inject
+    private branchRecorder!: BranchRecorder;
+
+    @Test
+    async filterOfOneClient(): Promise<void> {
+        const before = this.branchRecorder.requests();
+        await this.client.books();
+        Assertions.assertEquals(before, this.branchRecorder.requests());
+        await this.branchClient.books();
+        Assertions.assertEquals(before + 1, this.branchRecorder.requests());
+    }
 
     @Test
     async bookById(): Promise<void> {
