@@ -784,6 +784,65 @@ class GraphQLReloadTest {
     }
 
     @Test
+    void theTimeoutsOfFieldsApplyToTheChangedSchema() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1").property("graphql.execution.field-timeout", "200ms")
+                .property("graphql.execution.field-timeouts.Query.slow", "100ms");
+            harness.resource(SCHEMA_FILE, "type Query { hello: String slow: String } type Subscription { ticks: Int }");
+            // a field with a name that starts with slow has no value
+            harness.source("example.GraphQLFactory", TICKS_FACTORY.replace("environment -> environment.getField().getName()",
+                "environment -> environment.getField().getName().startsWith(\"slow\")"
+                    + " ? new java.util.concurrent.CompletableFuture<String>() : environment.getField().getName()"));
+            harness.start();
+            assertTimedOut(query(harness, "{ hello slow }"), "slow");
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, "type Query { hello: String slow: String slowAdded: String } type Subscription { ticks: Int }");
+            harness.reload();
+            assertEquals(generation, harness.generation());
+            assertTimedOut(query(harness, "{ hello slow slowAdded }"), "slow", "slowAdded");
+        }
+    }
+
+    private static void assertTimedOut(String result, String... fields) {
+        assertTrue(result.contains("\"hello\":\"hello\""), result);
+        for (String field : fields) {
+            assertTrue(result.contains("\"path\":[\"" + field + "\"]") && result.contains("TIMEOUT"), result);
+        }
+    }
+
+    @Test
+    void aFieldWithATimeoutIsRemovedAndRestored() throws Exception {
+        String check = "io.micronaut.graphql.FieldTimeoutCheck";
+        ListAppender<ILoggingEvent> appender = attachAppender(check);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1").property("graphql.execution.field-timeouts.Book.pages", "1s");
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES);
+            harness.source("example.Book", BOOK);
+            harness.source("example.BookApi", BOOK_API.formatted("one"));
+            harness.start();
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            assertEquals(List.of(), appender.list);
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+            assertEquals(1, appender.list.size());
+            assertTrue(appender.list.getFirst().getFormattedMessage().contains("names Book.pages, which is no field of the schema"));
+
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            assertEquals(1, appender.list.size());
+        } finally {
+            ((Logger) LoggerFactory.getLogger(check)).detachAppender(appender);
+        }
+    }
+
+    @Test
     void theDeveloperIsToldToCompileTheModuleWhenItsOnlySchemaFileIsDeleted() throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
@@ -955,11 +1014,15 @@ class GraphQLReloadTest {
     }
 
     private static ListAppender<ILoggingEvent> attachAppender() {
+        return attachAppender(RELOADER);
+    }
+
+    private static ListAppender<ILoggingEvent> attachAppender(String logger) {
         // written by the thread that compiles the schema files, and read by the test
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.list = new CopyOnWriteArrayList<>();
         appender.start();
-        ((Logger) LoggerFactory.getLogger(RELOADER)).addAppender(appender);
+        ((Logger) LoggerFactory.getLogger(logger)).addAppender(appender);
         return appender;
     }
 

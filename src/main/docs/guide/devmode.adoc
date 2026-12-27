@@ -60,6 +60,8 @@ A change of the configuration under `graphql` recreates the `GraphQL` bean, exce
 * The configuration under `graphql.execution`, `graphql.persisted-documents`, `graphql.graphql-ws`, `graphql.metrics` and `graphql.tracing`, which the beans that serve the requests read when they are created.
 * The configuration under `graphql.client`, some of which a <<client, declarative client>> reads only when it is first used. This does not need the server module.
 
+When a change of the schema removes a field that `graphql.execution.field-timeouts` names, the application starts all the same in development mode, and logs the error that <<field-timeouts, stops it from starting>> otherwise.
+
 A change under `graphql.graphiql`, such as `graphql.graphiql.page-title`, recreates the GraphiQL controller, which renders its page once. A change of `graphql.path` or `graphql.graphiql.path` recreates the controllers of the GraphQL, schema and GraphiQL endpoints that the application created. The development router builds its route table again when a controller is destroyed, so the next request is routed at the current paths to the new controllers, and the GraphQL over WebSocket connections stay open. A path changed before any of these controllers was created restarts the application, as the routes are still at the old paths.
 
 == Requests and connections
