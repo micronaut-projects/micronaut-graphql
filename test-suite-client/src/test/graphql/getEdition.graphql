@@ -1,0 +1,7 @@
+query GetEdition($at: DateTime, $reprints: [DateTime!]!) {
+    edition(at: $at, reprints: $reprints) {
+        sent
+        at
+        reprints
+    }
+}
