@@ -25,6 +25,7 @@ import graphql.language.Field;
 import graphql.language.FragmentDefinition;
 import graphql.language.FragmentSpread;
 import graphql.language.InlineFragment;
+import graphql.language.Node;
 import graphql.language.OperationDefinition;
 import graphql.language.SelectionSet;
 import graphql.language.SourceLocation;
@@ -76,6 +77,8 @@ final class ClientSelectionChecker {
     private final OperationDefinition operation;
     private final MethodElement method;
     private final Map<String, FragmentDefinition> fragments;
+    // the fragments that the document spreads more than once
+    private final Set<String> shared;
     private final Set<String> reportedCycles = new HashSet<>();
     private boolean elements;
     // whether what the method gives may lack a deferred field: a value given before the last payload
@@ -86,23 +89,37 @@ final class ClientSelectionChecker {
                            @Nullable GraphQLSchema schema,
                            OperationDefinition operation,
                            MethodElement method,
-                           Map<String, FragmentDefinition> fragments) {
+                           Map<String, FragmentDefinition> fragments,
+                           Set<String> shared) {
         this.parent = parent;
         this.schema = schema;
         this.operation = operation;
         this.method = method;
         this.fragments = fragments;
+        this.shared = shared;
     }
 
     boolean isElements() {
         return elements;
     }
 
+    /**
+     * @return whether the selections are those of the root of a subscription, where GraphQL does not allow {@code __typename}
+     */
+    boolean isSubscriptionRoot(Selections selections) {
+        return selections.depth() == 0 && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
+    }
+
     void checkFragmentCycles() {
         checkFragmentCycles(operation.getSelectionSet(), new LinkedHashSet<>(), new HashSet<>());
     }
 
-    @Nullable List<String> checkResult() {
+    /**
+     * @param typenames finds what to add to the operation, or null if that is done
+     * @return the path of the value that the method returns, or null if it cannot return it. If the operation needs an
+     * addition, the return type is not checked: that is for the operation with it, whose fields a class may have as properties
+     */
+    @Nullable List<String> checkResult(@Nullable ClientTypenames typenames) {
         Returned returned = returned();
         if (returned != null) {
             deferredMayBeMissing = returned.deferredMayBeMissing();
@@ -126,6 +143,9 @@ final class ClientSelectionChecker {
         }
         if (elements) {
             resultType = (GraphQLOutputType) ((GraphQLList) GraphQLTypeUtil.unwrapNonNull(resultType)).getWrappedType();
+        }
+        if (typenames != null && typenames.find(resultType, selected.selections(), returned.type())) {
+            return selected.path();
         }
         checkOutput(resultType, selected.selections(), returned.type(), returned.nonNull(), selected.what(),
             "the return type of " + parent.describe());
@@ -284,6 +304,20 @@ final class ClientSelectionChecker {
         return "The field " + type.getName() + "." + selection.name() + (key.equals(selection.name()) ? "" : " (" + key + ")");
     }
 
+    /**
+     * @return the type that the document has a selection set on, which the type of an object may narrow
+     */
+    GraphQLCompositeType typeOf(Spot spot) {
+        if (spot.outer() == null) {
+            return rootType();
+        }
+        GraphQLCompositeType outer = typeOf(spot.outer());
+        if (spot.node() instanceof Field field) {
+            return (GraphQLCompositeType) GraphQLTypeUtil.unwrapAll(fieldType(outer, field.getName()));
+        }
+        return spot.typeCondition() == null ? outer : compositeType(spot.typeCondition().getName(), outer);
+    }
+
     private @Nullable GraphQLObjectType rootType() {
         return switch (operation.getOperation()) {
             case QUERY -> schema.getQueryType();
@@ -363,8 +397,8 @@ final class ClientSelectionChecker {
                 + ", which is not a class with properties");
             return;
         }
-        if (type.isInterface() || type.isAbstract()) {
-            // a polymorphic type, whose subtypes Micronaut Serialization picks
+        if (type.isInterface() || type.isAbstract() || KspSources.isKotlinSealed(type)) {
+            // a polymorphic type, whose subtypes the JSON mapper picks
             return;
         }
         if (!parent.isDeserializable(type)) {
@@ -372,7 +406,13 @@ final class ClientSelectionChecker {
                 + type.getName() + " with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Map<String, Selection> selected = collect(schemaType, selections);
-        readProperties(type, schemaType).forEach((name, property) -> {
+        JsonNames names = JsonNames.read(type, parent.isDatabind());
+        Set<String> withoutName = new HashSet<>();
+        Map<String, Element> properties = readProperties(type, names, withoutName);
+        if (!withoutName.isEmpty()) {
+            parent.warnOfNames(type, names, "the selected fields of " + schemaType.getName());
+        }
+        properties.forEach((name, property) -> {
             Selection selection = selected.get(name);
             if (selection == null) {
                 parent.fail("The property " + property.getName() + " of " + type.getName() + " is not selected: the operation of " + parent.describe()
@@ -386,8 +426,7 @@ final class ClientSelectionChecker {
     }
 
     private void checkProperty(Selection selection, String fieldWhat, Element property, String propertyWhat) {
-        ClassElement propertyType = property instanceof ParameterElement parameter ? parameter.getGenericType()
-            : ((PropertyElement) property).getGenericType();
+        ClassElement propertyType = propertyType(property);
         boolean nonNull = JavaTypes.isNonNull(property, propertyType);
         GraphQLOutputType fieldType = selection.type();
         if (selection.conditional() && fieldType instanceof GraphQLNonNull nonNullType) {
@@ -407,12 +446,18 @@ final class ClientSelectionChecker {
         checkOutput(fieldType, selection.selections(), propertyType, nonNull, fieldWhat, propertyWhat);
     }
 
+    static ClassElement propertyType(Element property) {
+        return property instanceof ParameterElement parameter ? parameter.getGenericType()
+            : ((PropertyElement) property).getGenericType();
+    }
+
     /**
-     * @return the properties that are read, by their JSON names; one whose name is not known is left out, with a warning
+     * @param type        a class into which the client reads values
+     * @param names       the names of its properties
+     * @param withoutName is given the names of the properties whose JSON names are not known
+     * @return the other properties that are read, by their JSON names
      */
-    private Map<String, Element> readProperties(ClassElement type, GraphQLCompositeType schemaType) {
-        JsonNames names = JsonNames.read(type, parent.isDatabind());
-        Set<String> withoutName = new HashSet<>();
+    static Map<String, Element> readProperties(ClassElement type, JsonNames names, Set<String> withoutName) {
         Map<String, Element> properties = new LinkedHashMap<>();
         Map<String, PropertyElement> beanProperties = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
@@ -434,9 +479,6 @@ final class ClientSelectionChecker {
                 properties.putIfAbsent(name, property);
             }
         }
-        if (!withoutName.isEmpty()) {
-            parent.warnOfNames(type, names, "the selected fields of " + schemaType.getName());
-        }
         return properties;
     }
 
@@ -455,20 +497,31 @@ final class ClientSelectionChecker {
     }
 
     private Selections rootSelections() {
-        return new Selections(List.of(new Occurrence(operation.getSelectionSet(), Set.of())), 0);
+        return new Selections(List.of(new Occurrence(Set.of(), new Spot(null, operation, null, operation.getSelectionSet(), true))), 0);
     }
 
     private Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents) {
+        return collect(parentType, parents, false);
+    }
+
+    /**
+     * @return what an object of the type has in the response, without what fragments on other types select
+     */
+    Map<String, Selection> collectOf(GraphQLObjectType object, Selections parents) {
+        return collect(object, parents, true);
+    }
+
+    private Map<String, Selection> collect(GraphQLCompositeType parentType, Selections parents, boolean exact) {
         Map<String, Gathered> gathered = new LinkedHashMap<>();
         for (Occurrence occurrence : parents.occurrences()) {
-            gather(parentType, occurrence.selectionSet(), occurrence.conditions(), parents.depth(), gathered, new HashSet<>());
+            gather(parentType, occurrence, parents.depth(), gathered, new HashSet<>(), exact);
         }
         Map<String, Selection> fields = new LinkedHashMap<>();
         for (Map.Entry<String, Gathered> entry : gathered.entrySet()) {
             Gathered field = entry.getValue();
             boolean guaranteed = parents.occurrences().stream()
                 .allMatch(parentOccurrence -> guaranteed(parentOccurrence.conditions(), field.occurrences()));
-            List<Occurrence> withSelections = field.occurrences().stream().filter(o -> o.selectionSet() != null).toList();
+            List<Occurrence> withSelections = field.occurrences().stream().filter(o -> o.spot().selectionSet() != null).toList();
             fields.put(entry.getKey(), new Selection(field.name(), field.type(), new Selections(withSelections, parents.depth() + 1),
                 !guaranteed));
         }
@@ -519,36 +572,51 @@ final class ClientSelectionChecker {
         return true;
     }
 
-    private void gather(GraphQLCompositeType parentType, SelectionSet selectionSet, Set<Condition> conditions, int depth,
-                        Map<String, Gathered> fields, Set<String> visited) {
-        for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
-            Set<Condition> here = withDirectives(conditions, selection);
+    /**
+     * @param exact whether the parent type is that of the object, to which other fragments than those that cover it do not apply
+     */
+    private void gather(GraphQLCompositeType parentType, Occurrence parentOccurrence, int depth, Map<String, Gathered> fields,
+                        Set<String> visited, boolean exact) {
+        Spot spot = parentOccurrence.spot();
+        for (graphql.language.Selection<?> selection : spot.selectionSet().getSelections()) {
+            Set<Condition> here = withDirectives(parentOccurrence.conditions(), selection);
             if (selection instanceof Field field) {
                 GraphQLOutputType type = fieldType(parentType, field.getName());
                 if (type != null) {
                     fields.computeIfAbsent(field.getResultKey(), key -> new Gathered(field.getName(), type, new ArrayList<>()))
-                        .occurrences().add(new Occurrence(field.getSelectionSet(), here));
+                        .occurrences().add(new Occurrence(here, new Spot(spot, field, null, field.getSelectionSet(), spot.own())));
                 }
             } else if (selection instanceof InlineFragment fragment) {
-                TypeName condition = fragment.getTypeCondition();
-                GraphQLCompositeType fragmentType = condition == null ? parentType : compositeType(condition.getName(), parentType);
-                gather(fragmentType, fragment.getSelectionSet(), withTypeCondition(here, fragmentType, parentType, depth), depth, fields,
-                    visited);
+                gatherFragment(parentType, new Occurrence(here, new Spot(spot, fragment, fragment.getTypeCondition(), fragment.getSelectionSet(),
+                    spot.own())), depth, fields, visited, exact);
             } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())
                 && visited.add(spread.getName())) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
-                GraphQLCompositeType fragmentType = compositeType(fragment.getTypeCondition().getName(), parentType);
-                gather(fragmentType, fragment.getSelectionSet(), withTypeCondition(here, fragmentType, parentType, depth), depth, fields,
-                    visited);
+                gatherFragment(parentType, new Occurrence(here, new Spot(spot, spread, fragment.getTypeCondition(), fragment.getSelectionSet(),
+                    spot.own() && !shared.contains(spread.getName()))), depth, fields, visited, exact);
                 visited.remove(spread.getName());
             }
+        }
+    }
+
+    private void gatherFragment(GraphQLCompositeType parentType, Occurrence fragment, int depth, Map<String, Gathered> fields,
+                                Set<String> visited, boolean exact) {
+        TypeName condition = fragment.spot().typeCondition();
+        GraphQLCompositeType fragmentType = condition == null ? parentType : compositeType(condition.getName(), parentType);
+        if (!exact) {
+            // an object type may narrow the type of a field of its interfaces
+            GraphQLCompositeType type = parentType instanceof GraphQLObjectType && covers(fragmentType, parentType) ? parentType : fragmentType;
+            gather(type, new Occurrence(withTypeCondition(fragment.conditions(), fragmentType, parentType, depth), fragment.spot()),
+                depth, fields, visited, false);
+        } else if (covers(fragmentType, parentType)) {
+            gather(parentType, fragment, depth, fields, visited, true);
         }
     }
 
     /**
      * @return the type of a field, one of introspection included, or null if the type has no such field
      */
-    private @Nullable GraphQLOutputType fieldType(GraphQLCompositeType parentType, String name) {
+    @Nullable GraphQLOutputType fieldType(GraphQLCompositeType parentType, String name) {
         if (name.equals(Introspection.TypeNameMetaFieldDef.getName())) {
             return Introspection.TypeNameMetaFieldDef.getType();
         }
@@ -637,19 +705,21 @@ final class ClientSelectionChecker {
         if (fragmentType.getName().equals(parentType.getName())) {
             return true;
         }
-        List<GraphQLObjectType> objects;
-        if (parentType instanceof GraphQLObjectType object) {
-            objects = List.of(object);
-        } else if (parentType instanceof GraphQLInterfaceType anInterface) {
-            objects = schema.getImplementations(anInterface);
-        } else if (parentType instanceof GraphQLUnionType union) {
-            objects = union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-        } else {
-            return false;
-        }
-        return objects.stream().allMatch(object -> fragmentType instanceof GraphQLObjectType
+        return possibleTypes(schema, parentType).stream().allMatch(object -> fragmentType instanceof GraphQLObjectType
             ? fragmentType.getName().equals(object.getName())
             : schema.isPossibleType(fragmentType, object));
+    }
+
+    /**
+     * @return the object types that a value of a type may be
+     */
+    static List<GraphQLObjectType> possibleTypes(GraphQLSchema schema, GraphQLCompositeType type) {
+        return switch (type) {
+            case GraphQLObjectType object -> List.of(object);
+            case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
+            case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+            default -> List.of();
+        };
     }
 
     private Set<String> syntacticKeys(SelectionSet selectionSet) {
@@ -748,16 +818,33 @@ final class ClientSelectionChecker {
                             String what) {
     }
 
-    private record Selection(String name, GraphQLOutputType type, Selections selections, boolean conditional) {
+    record Selection(String name, GraphQLOutputType type, Selections selections, boolean conditional) {
     }
 
-    private record Selections(List<Occurrence> occurrences, int depth) {
+    record Selections(List<Occurrence> occurrences, int depth) {
     }
 
-    private record Occurrence(@Nullable SelectionSet selectionSet, Set<Condition> conditions) {
+    record Occurrence(Set<Condition> conditions, Spot spot) {
     }
 
-    private sealed interface Condition permits Literal, Atom {
+    /**
+     * A selection set on the way from the operation to a field, where each spread of a fragment has its own.
+     *
+     * @param outer         the selection set that it is selected in, or null for that of the operation
+     * @param node          the field, fragment or spread that it belongs to, or the operation
+     * @param typeCondition the type condition of the fragment, or null if it has none
+     * @param selectionSet  the selection set in the document, or null for a field without one
+     * @param own           whether nothing else reads this selection set, as no fragment around it is spread again
+     */
+    record Spot(@Nullable Spot outer, Node<?> node, @Nullable TypeName typeCondition, @Nullable SelectionSet selectionSet,
+                boolean own) {
+
+        boolean isFragment() {
+            return outer != null && !(node instanceof Field);
+        }
+    }
+
+    sealed interface Condition permits Literal, Atom {
     }
 
     private record Literal(String variable, boolean value) implements Condition {

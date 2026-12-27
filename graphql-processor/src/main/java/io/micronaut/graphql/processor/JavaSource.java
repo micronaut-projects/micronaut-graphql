@@ -220,8 +220,8 @@ final class JavaSource {
      * Finds the types that a name may stand for. The compiler knows which one it is, but does not tell
      * a processor. So this looks everywhere that a name may come from, and leaves out only what is
      * certainly hidden, rather than repeat the compiler's rules of which types are visible, inherited
-     * or imported: a type too many fails the build, which importing the annotation by its name, or
-     * writing its package, solves. One too few leaves a field unprotected.
+     * or imported: a type too many fails the build, which writing the package of the annotation
+     * solves. One too few leaves a field unprotected.
      *
      * @param unit the parsed source
      * @param name the name of a type as the source writes it
@@ -232,8 +232,9 @@ final class JavaSource {
         Set<TypeElement> found = simpleCandidates(unit, names[0]);
         for (int i = 1; i < names.length; i++) {
             Set<TypeElement> members = new HashSet<>();
+            Set<TypeElement> searched = new HashSet<>();
             for (TypeElement declaring : found) {
-                addMembers(declaring, names[i], members);
+                addMembers(declaring, names[i], members, searched);
             }
             found = members;
         }
@@ -249,17 +250,18 @@ final class JavaSource {
      */
     private Set<TypeElement> simpleCandidates(CompilationUnitTree unit, String name) {
         Set<TypeElement> found = new HashSet<>();
+        Set<TypeElement> searched = new HashSet<>();
         for (Element outer = type; outer instanceof TypeElement declaring; outer = outer.getEnclosingElement()) {
             if (addDeclared(declaring, name, found)) {
                 return found;
             }
-            addMembers(declaring, name, found);
+            addMembers(declaring, name, found, searched);
         }
         boolean named = false;
         for (ImportTree imported : unit.getImports()) {
             String path = imported.getQualifiedIdentifier().toString();
             if (!imported.isModule() && path.endsWith("." + name)) {
-                addImported(path, name, found);
+                addImported(path, name, found, searched);
                 // a static import may be of a method or a field of the name
                 named |= !imported.isStatic();
             }
@@ -272,7 +274,7 @@ final class JavaSource {
             if (imported.isModule()) {
                 addExported(context.getElements().getModuleElement(path), name, found, new HashSet<>());
             } else if (path.endsWith(".*")) {
-                addImported(path, name, found);
+                addImported(path, name, found, searched);
             }
         }
         found.addAll(context.getElements().getAllTypeElements("java.lang." + name));
@@ -282,11 +284,11 @@ final class JavaSource {
     /**
      * Adds the types of a name that an import may import, from a package or from a class.
      */
-    private void addImported(String path, String name, Set<TypeElement> found) {
+    private void addImported(String path, String name, Set<TypeElement> found, Set<TypeElement> searched) {
         String container = path.substring(0, path.lastIndexOf('.'));
         found.addAll(context.getElements().getAllTypeElements(container + "." + name));
         for (TypeElement declaring : context.getElements().getAllTypeElements(container)) {
-            addMembers(declaring, name, found);
+            addMembers(declaring, name, found, searched);
         }
     }
 
@@ -309,12 +311,18 @@ final class JavaSource {
 
     /**
      * Adds the types of a name that a type declares or inherits, those that it does not see included.
+     *
+     * @param searched the types searched for the name already: a type may inherit an interface along
+     *                 many paths
      */
-    private void addMembers(TypeElement declaring, String name, Set<TypeElement> found) {
+    private void addMembers(TypeElement declaring, String name, Set<TypeElement> found, Set<TypeElement> searched) {
+        if (!searched.add(declaring)) {
+            return;
+        }
         addDeclared(declaring, name, found);
         for (TypeMirror supertype : context.getTypes().directSupertypes(declaring.asType())) {
             if (context.getTypes().asElement(supertype) instanceof TypeElement superclass) {
-                addMembers(superclass, name, found);
+                addMembers(superclass, name, found, searched);
             }
         }
     }

@@ -6,8 +6,8 @@ classes that JMH generates for them, the startup application and its harness, wi
 benchmark. The 5.x build in `benchmarks/v5` is not part of the repository's build.
 
 CI runs the [allocation check](#the-allocation-check), which fails when a benchmark allocates more
-than its recorded baseline. No timing numbers have been recorded yet: see
-[What has been recorded](#what-has-been-recorded).
+than its recorded baseline. [What has been recorded](#what-has-been-recorded) has the timings of
+6.0, and of 5.x to compare with.
 
 ## Layout
 
@@ -266,14 +266,15 @@ response of a JVM depends on the free cores, and the RSS on the memory.
 
 ## What has been recorded
 
-Only the allocation baseline, `allocation-baseline.txt`. These have not been recorded yet:
+- **The allocation baseline**, `allocation-baseline.txt`: see [The allocation
+  check](#the-allocation-check).
+- **A timing baseline** of 27 December 2026: throughput, latency, startup time and memory of 6.0,
+  and the HTTP cases on 5.1.0. [`results/2026-12-27-baseline.md`](results/2026-12-27-baseline.md)
+  has the numbers in tables, what they show, and how they were measured.
 
-- **A timing baseline.** There is no throughput, latency, startup time or memory number of 6.0 in
-  `benchmarks/results/`, nor one of 5.x to compare with. To record it, run the five parts of
-  `record.sh` with the same label, as [Recording results](#recording-results) says, and commit the
-  files.
-- **Targets.** None have been set. Choose them from the timing baseline once there is one, and write
-  them here.
+These have not been recorded yet:
+
+- **Targets.** None have been set. Choose them from the timing baseline, and write them here.
 - **Numbers before and after the performance changes of 6.0.** None are recorded here. To measure
   one of them, revert it on a branch, so that the benchmarks stay the same, and run
   `record.sh suite before` there and `record.sh suite after` without the revert, on the same
