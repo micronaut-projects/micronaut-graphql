@@ -28,7 +28,8 @@ import java.util.function.UnaryOperator;
  * the elements of a list. For a property with accessors it is that of the accessor, and the same part
  * of the type of the field has the annotations that the accessor's lacks: whether the value can be
  * null, and the scalar that it is. A field of another type, such as one whose value the accessor
- * converts, tells nothing.
+ * converts, tells nothing, and neither does one for a wildcard such as {@code ? super Book}, which
+ * has the name of its bound but stands for any value.
  *
  * @param type  the type
  * @param field the type of the field, or {@code null} if there is none, or it is another type
@@ -50,7 +51,8 @@ record DeclaredType(ClassElement type, @Nullable ClassElement field) {
      * @return the declared type
      */
     static DeclaredType of(ClassElement type, @Nullable ClassElement field) {
-        boolean same = field != null && field.getName().equals(type.getName()) && field.getArrayDimensions() == type.getArrayDimensions();
+        boolean same = field != null && field.getName().equals(type.getName()) && field.getArrayDimensions() == type.getArrayDimensions()
+                && !JavaTypes.hasLowerBound(type);
         return new DeclaredType(type, same ? field : null);
     }
 
