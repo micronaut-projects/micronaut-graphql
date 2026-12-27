@@ -32,6 +32,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -283,7 +284,7 @@ final class BuiltInScalars {
         @Override
         public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             if (isTemporal(dataFetcherResult)) {
-                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
+                Object value = dataFetcherResult instanceof Instant instant ? atUtc(instant) : dataFetcherResult;
                 return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
@@ -314,6 +315,15 @@ final class BuiltInScalars {
         @Override
         public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
             return new StringValue(serialize(input, context, locale));
+        }
+
+        private OffsetDateTime atUtc(Instant instant) {
+            try {
+                return instant.atOffset(ZoneOffset.UTC);
+            } catch (DateTimeException e) {
+                // beyond the years that a date and time has
+                throw unwritable("an ISO-8601 " + name, instant);
+            }
         }
 
         /**

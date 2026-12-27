@@ -304,6 +304,11 @@ class MicroProfileScalarsSpec extends CompilingSpec {
             @GraphQLApi
             public class Api {
                 @Query
+                public String valid() {
+                    return "yes";
+                }
+
+                @Query
                 public Object at(String kind) {
                     return switch (kind) {
                         case "text" -> "s3cret";
@@ -311,6 +316,8 @@ class MicroProfileScalarsSpec extends CompilingSpec {
                         case "entity" -> new Account("s3cret");
                         case "entity whose toString fails" -> new Account(null);
                         case "value of another Java type" -> java.net.URI.create("s3cret");
+                        case "earliest instant" -> java.time.Instant.MIN;
+                        case "latest instant" -> java.time.Instant.MAX;
                         default -> new Object() {
                             @Override
                             public String toString() { return "s3cret"; }
@@ -327,11 +334,12 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         ApplicationContext context = start([:], api)
 
         when:
-        ExecutionResult result = context.getBean(GraphQL).execute("{ at(kind: \"$kind\") }")
+        ExecutionResult result = context.getBean(GraphQL).execute("{ valid at(kind: \"$kind\") }")
 
-        then:
-        result.data == [at: null]
+        then: "only the field fails"
+        result.getData() == [valid: "yes", at: null]
         result.errors*.message == ["Can't serialize value (/at) : Expected an ISO-8601 DateTime but was $actual" as String]
+        result.errors[0].path == ["at"]
         !context.getBean(GraphQLJsonSerializer).serialize(result.toSpecification()).contains("s3cret")
 
         cleanup:
@@ -344,6 +352,8 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         "entity"                      | "Account"
         "entity whose toString fails" | "Account"
         "value of another Java type"  | "URI"
+        "earliest instant"            | "Instant"
+        "latest instant"              | "Instant"
         "anonymous class"             | "test.Api\$1"
     }
 

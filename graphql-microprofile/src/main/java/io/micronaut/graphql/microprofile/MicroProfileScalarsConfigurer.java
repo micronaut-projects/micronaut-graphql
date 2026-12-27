@@ -31,6 +31,7 @@ import io.micronaut.core.order.Ordered;
 import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
 import jakarta.inject.Singleton;
 
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -79,7 +80,7 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
                 return switch (dataFetcherResult) {
                     case OffsetDateTime dateTime -> write(dateTime);
                     case ZonedDateTime dateTime -> write(dateTime.toOffsetDateTime());
-                    case Instant instant -> write(instant.atOffset(ZoneOffset.UTC));
+                    case Instant instant -> write(atUtc(instant));
                     case LocalDateTime dateTime -> write(dateTime);
                     case String text -> write(parse(text, message -> unwritable(text)));
                     default -> throw unwritable(dataFetcherResult);
@@ -124,6 +125,15 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
     public int getOrder() {
         // first, so that a configurer of the application that wires a DateTime replaces it
         return Ordered.HIGHEST_PRECEDENCE;
+    }
+
+    private static OffsetDateTime atUtc(Instant instant) {
+        try {
+            return instant.atOffset(ZoneOffset.UTC);
+        } catch (DateTimeException e) {
+            // beyond the years that a date and time has
+            throw unwritable(instant);
+        }
     }
 
     /**

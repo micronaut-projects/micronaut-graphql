@@ -34,6 +34,8 @@ import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.time.Instant
+
 /**
  * The error of a value that a built-in scalar cannot write, which the client receives, has the
  * type of the server's value but not the value.
@@ -55,6 +57,9 @@ class BuiltInScalarOutputErrorSpec extends Specification {
             "entity whose toString fails": new Account(null),
             "number whose toString fails": new Amount(),
             "value of another Java type": URI.create(SECRET),
+            // an Instant has more years than a date and time with an offset
+            "earliest instant": Instant.MIN,
+            "latest instant": Instant.MAX,
             // of Java, as Groovy gives its own a simple name
             "anonymous class": Collections.enumeration([SECRET])
     ]
@@ -62,7 +67,8 @@ class BuiltInScalarOutputErrorSpec extends Specification {
     static final Map<String, String> ACTUAL = [
             "text": "a String that is not one", "long text": "a String that is not one", "empty text": "a String that is not one",
             "entity": "Account", "entity whose toString fails": "Account", "number whose toString fails": "Amount",
-            "value of another Java type": "URI", "anonymous class": VALUES["anonymous class"].class.name
+            "value of another Java type": "URI", "earliest instant": "Instant", "latest instant": "Instant",
+            "anonymous class": VALUES["anonymous class"].class.name
     ]
 
     @Shared
