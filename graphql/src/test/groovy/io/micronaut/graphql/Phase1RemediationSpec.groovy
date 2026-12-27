@@ -36,6 +36,7 @@ import io.micronaut.json.JsonMapper
 import org.reactivestreams.Subscriber
 import org.reactivestreams.Subscription
 import reactor.core.publisher.Flux
+import reactor.core.scheduler.Schedulers
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -44,7 +45,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 class Phase1RemediationSpec extends Specification {
@@ -111,6 +114,32 @@ class Phase1RemediationSpec extends Specification {
         end << ["rejected", "cancelled"]
     }
 
+    void "a part that the executor refuses to release is left to the server, and the request has its own error"() {
+        given: "files that arrive on a thread that must not block"
+        def files = (1..3).collect { Files.writeString(directory.resolve("refused" + it), "x") }
+        def parts = files.withIndex().collect { file, i ->
+            CompletedFileUpload.ofFile(new FormFieldMetadata("p" + i, "p" + i, MediaType.TEXT_PLAIN_TYPE),
+                    new TemporaryFileResource(file), 1)
+        }
+        MultipartBody body = { Subscriber<? super CompletedPart> sub ->
+            Flux.fromIterable(parts).publishOn(Schedulers.parallel()).subscribe(sub)
+        } as MultipartBody
+
+        when:
+        GraphQLMultipartParser.collectParts(body, 2, { throw new RejectedExecutionException() } as Executor).get(2, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause instanceof GraphQLRequestException
+        e.cause.message.contains("more than 2 parts")
+
+        when: "the request ends, which closes them"
+        parts*.close()
+
+        then:
+        files.every { !Files.exists(it) }
+    }
+
     void "empty application/graphql body is rejected with 422"() {
         given:
         def executor = Executors.newSingleThreadExecutor()
@@ -163,6 +192,23 @@ class Phase1RemediationSpec extends Specification {
         result.errors.size() == 1
         result.errors[0].message != null
         result.errors[0].errorType != null
+    }
+
+    void "GraphQLErrorMapper.failed leaves alone the errors of an aborted execution that it drops"() {
+        given:
+        def mapper = new GraphQLErrorMapper(List.of(), null, List.of(),
+                new GraphQLExecutionConfiguration.ErrorsConfiguration(), 1)
+        def dropped = Mock(GraphQLError)
+
+        when:
+        def result = mapper.failed(new AbortExecutionException([new NullMessageError(), dropped, dropped]))
+
+        then:
+        0 * dropped._
+        result.errors.size() == 2
+        result.errors[0].message != null
+        result.errors[1].errorType == GraphQLErrorType.TOO_MANY_ERRORS
+        result.errors[1].extensions == [droppedErrors: 2]
     }
 
     void "GraphiQL template-parameters cannot override built-in parameters"() {

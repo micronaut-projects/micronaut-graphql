@@ -222,15 +222,12 @@ final class FormatMapping {
             || targets.stream().anyMatch(target -> target.hasDeclaredAnnotation(GraphQLInputFormat.class))) {
             return;
         }
-        List<Element> getterSources = new ArrayList<>(2);
-        getterSources.add(property.getReadMethod().get());
-        property.getField().ifPresent(getterSources::add);
         ClassElement type = IdTypes.leaf(value(property.getGenericType()));
         boolean number = NUMBER_TYPES.contains(type.getName());
         if (!number && !DATE_TYPES.contains(type.getName())) {
             return;
         }
-        Optional<AnnotationValue<Annotation>> outFmt = firstFormat(getterSources, number);
+        Optional<AnnotationValue<Annotation>> outFmt = firstFormat(getterSources(property), number);
         Optional<AnnotationValue<Annotation>> inFmt = firstFormat(setterSources(property.getWriteMethod().get()), number);
         if (outFmt.isEmpty() || inFmt.isEmpty()) {
             return;
@@ -273,17 +270,34 @@ final class FormatMapping {
     }
 
     /**
-     * @return the elements that may have the format that the input field of a property is parsed
-     * with, those of its setter first
+     * @param property  a property of a model class
+     * @param parameter the parameter of the constructor that sets it, if any
+     * @return the elements that have the format that the input field of a property is parsed with: those
+     * of its setter, if both it and the getter have a format, as {@link #applySplitInputFormat} has it, or
+     * else all of them
      */
-    static List<Element> inputSources(PropertyElement property) {
-        List<Element> sources = new ArrayList<>();
-        property.getWriteMethod().ifPresent(setter -> sources.addAll(setterSources(setter)));
-        for (Element source : sources(property)) {
-            if (!sources.contains(source)) {
-                sources.add(source);
+    static List<Element> inputSources(PropertyElement property, @Nullable ParameterElement parameter) {
+        MethodElement setter = property.getWriteMethod().orElse(null);
+        if (setter != null && property.getReadMethod().isPresent()) {
+            boolean number = NUMBER_TYPES.contains(IdTypes.leaf(value(property.getGenericType())).getName());
+            if (firstFormat(getterSources(property), number).isPresent() && firstFormat(setterSources(setter), number).isPresent()) {
+                return setterSources(setter);
             }
         }
+        List<Element> sources = sources(property);
+        if (parameter != null) {
+            sources.add(parameter);
+        }
+        return sources;
+    }
+
+    /**
+     * @return the elements that may have the format of the object type's field: the getter, and the field
+     */
+    private static List<Element> getterSources(PropertyElement property) {
+        List<Element> sources = new ArrayList<>(2);
+        property.getReadMethod().ifPresent(sources::add);
+        property.getField().ifPresent(sources::add);
         return sources;
     }
 

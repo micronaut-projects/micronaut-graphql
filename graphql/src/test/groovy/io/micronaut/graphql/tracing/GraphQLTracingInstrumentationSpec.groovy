@@ -166,6 +166,30 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         GraphQLRequestOutcome.CANCELLED    | StatusCode.UNSET
     }
 
+    void "the span of a field whose data fetcher still blocks ends with a request that is over: #outcome"() {
+        given:
+        def state = instrumentation.createState(null)
+        def observation = instrumentation.observe(GraphQLRequest.builder("{ ticks }").build())
+        instrumentation.beginExecution(executionParameters(observation), state)
+        def fetch = instrumentation.beginFieldFetching(parameters(), state)
+
+        when: "the request is over, and the data fetcher has not returned"
+        observation.complete(outcome, null, new RuntimeException())
+
+        then: "no span is left open, and that of the field ends first"
+        spans.finishedSpanItems.size() == 2
+        spans.finishedSpanItems[0].parentSpanId == spans.finishedSpanItems[1].spanId
+
+        when: "the data fetcher returns after all"
+        fetch.onCompleted("late", null)
+
+        then:
+        spans.finishedSpanItems.size() == 2
+
+        where:
+        outcome << [GraphQLRequestOutcome.TIMEOUT, GraphQLRequestOutcome.CANCELLED]
+    }
+
     void "a failed batch records the type of its exception, without its message"() {
         given:
         def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry(spans), new GraphQLTracingConfiguration())

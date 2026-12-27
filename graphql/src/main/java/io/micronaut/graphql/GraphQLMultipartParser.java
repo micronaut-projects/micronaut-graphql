@@ -257,12 +257,8 @@ final class GraphQLMultipartParser {
             try {
                 part.closeAsync(ioExecutor);
             } catch (RejectedExecutionException _) {
-                // the executor is shut down, as the application stops
-                try {
-                    part.close();
-                } catch (IOException _) {
-                    // there is nothing more to release
-                }
+                // the server releases the part with the request. To close it here may block this
+                // thread, which Micronaut refuses with an exception
             }
         }
     }

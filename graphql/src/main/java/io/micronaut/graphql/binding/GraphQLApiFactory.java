@@ -705,13 +705,10 @@ final class GraphQLApiFactory {
         /**
          * Binds the resolver methods of a bean that the generated class of its module lists.
          *
-         * @return whether each of them is an executable method of the bean, which it is unless the
-         * class changed since the module compiled
+         * @return whether they are the resolver methods of the bean, which they are unless the class
+         * changed since the module compiled
          */
         private boolean bindGenerated(BeanDefinition<?> definition, Supplier<Object> bean, List<GeneratedResolver> resolvers) {
-            if (resolvers.isEmpty()) {
-                return true;
-            }
             Map<String, List<ExecutableMethod<?, ?>>> methods = new HashMap<>();
             for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
                 methods.computeIfAbsent(method.getMethodName(), name -> new ArrayList<>(1)).add(method);
