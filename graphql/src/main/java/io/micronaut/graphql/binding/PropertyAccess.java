@@ -26,7 +26,9 @@ import org.jspecify.annotations.Nullable;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
@@ -127,6 +129,13 @@ public final class PropertyAccess {
         if (type.isInterface()) {
             return declared;
         }
+        if (type.isRecord()) {
+            for (RecordComponent component : type.getRecordComponents()) {
+                if (component.getName().equals(propertyName)) {
+                    declared = declared.and(access(component));
+                }
+            }
+        }
         for (Field field : type.getDeclaredFields()) {
             if (field.getName().equals(propertyName)) {
                 declared = declared.and(access(field));
@@ -157,13 +166,13 @@ public final class PropertyAccess {
     }
 
     /**
-     * @param element a type, a method or a field
+     * @param element a type, a method, a record component or a field
      * @return the access that its annotations set
      */
     static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
         for (Annotation annotation : element.getAnnotations()) {
-            access = access.and(access(annotation.annotationType()));
+            access = access.and(access(annotation, new HashSet<>()));
         }
         return access;
     }
@@ -174,6 +183,29 @@ public final class PropertyAccess {
      */
     static Access access(Class<? extends Annotation> annotationType) {
         return access(annotationType, new HashSet<>());
+    }
+
+    private static Access access(Annotation annotation, Set<Class<?>> seen) {
+        Class<? extends Annotation> annotationType = annotation.annotationType();
+        if (annotationType.getName().equals(AccessRule.SECURED)) {
+            return securedAccess(annotation);
+        }
+        return access(annotationType, seen);
+    }
+
+    private static Access securedAccess(Annotation annotation) {
+        try {
+            Object raw = annotation.annotationType().getMethod("value").invoke(annotation);
+            if (raw instanceof String[] values) {
+                Set<String> rules = Set.of(values);
+                if (!rules.contains(AccessRule.DENY_ALL_RULE) && rules.contains(AccessRule.IS_ANONYMOUS)) {
+                    return Access.PERMITTED;
+                }
+            }
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            // treat unreadable @Secured conservatively as restricted
+        }
+        return Access.RESTRICTED;
     }
 
     /**
@@ -192,7 +224,7 @@ public final class PropertyAccess {
         }
         Access access = Access.NONE;
         for (Annotation meta : annotationType.getAnnotations()) {
-            access = access.and(access(meta.annotationType(), seen));
+            access = access.and(access(meta, seen));
         }
         return access;
     }

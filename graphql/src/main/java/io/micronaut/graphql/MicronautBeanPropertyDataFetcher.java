@@ -20,7 +20,7 @@ import graphql.schema.DataFetcherFactory;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
-import graphql.schema.PropertyDataFetcher;
+import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
@@ -97,7 +97,7 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (propertyValue != UNRESOLVED) {
             return (T) unwrap(propertyValue);
         }
-        return (T) unwrap(PropertyDataFetcher.fetching(propertyName).get(fieldDefinition, source, environmentSupplier));
+        return (T) unwrap(SingletonPropertyDataFetcher.singleton().get(fieldDefinition, source, environmentSupplier));
     }
 
     @Override
@@ -136,7 +136,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      * introspected or has no such property
      */
     private static Object resolve(Class<?> type, String propertyName) {
-        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
+        Class<?> target = unwrapProxy(type);
+        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(target).orElse(null);
         Object property = introspection == null ? UNRESOLVED : resolve(introspection, propertyName);
         if (property instanceof BeanProperty<?, ?> beanProperty) {
             PropertyAccess access = PropertyAccess.of(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata());
@@ -148,19 +149,28 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             if (PropertyAccess.isDecided(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
                 return property;
             }
-            DeniedProperty denied = restricted(type, beanProperty.getName(), "its introspection does not carry the annotation");
+            DeniedProperty denied = restricted(target, beanProperty.getName(), "its introspection does not carry the annotation");
             if (denied != null) {
                 return denied;
             }
         } else if (property == UNRESOLVED) {
             // read otherwise without the introspection, which would not check the annotation
-            DeniedProperty denied = restricted(type, propertyName, introspection == null ? "it is not introspected"
+            DeniedProperty denied = restricted(target, propertyName, introspection == null ? "it is not introspected"
                     : "its introspection does not include the property");
             if (denied != null) {
                 return denied;
             }
         }
         return property;
+    }
+
+    private static Class<?> unwrapProxy(Class<?> type) {
+        Class<?> current = type;
+        while (current.getName().contains("$Intercepted") && current.getSuperclass() != null
+                && current.getSuperclass() != Object.class) {
+            current = current.getSuperclass();
+        }
+        return current;
     }
 
     /**

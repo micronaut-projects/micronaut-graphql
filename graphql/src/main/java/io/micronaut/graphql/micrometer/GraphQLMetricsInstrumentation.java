@@ -123,7 +123,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
         }
-        return cause.getClass().getSimpleName();
+        return nonEmptyClassName(cause.getClass(), "unknown");
     }
 
     /**
@@ -137,9 +137,19 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
             if (classification instanceof Enum<?> constant) {
                 return constant.name();
             }
-            return classification == null ? GraphQLMetrics.ERROR : classification.getClass().getSimpleName();
+            return classification == null ? GraphQLMetrics.ERROR : nonEmptyClassName(classification.getClass(), GraphQLMetrics.ERROR);
         }
         return GraphQLMetrics.NONE;
+    }
+
+    private static String nonEmptyClassName(Class<?> type, String fallback) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            String simple = current.getSimpleName();
+            if (!simple.isEmpty()) {
+                return simple;
+            }
+        }
+        return fallback;
     }
 
     /**

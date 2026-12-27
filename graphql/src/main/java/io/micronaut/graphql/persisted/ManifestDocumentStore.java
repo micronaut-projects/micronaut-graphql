@@ -93,6 +93,11 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
     }
 
     @Override
+    public int getOrder() {
+        return LOWEST_PRECEDENCE;
+    }
+
+    @Override
     public CompletionStage<@Nullable String> find(String id) {
         return CompletableFuture.completedFuture(documents.get(id));
     }
