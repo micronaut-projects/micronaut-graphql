@@ -58,3 +58,25 @@ Over HTTP, the user is whoever the credentials of the request authenticate: send
 == Timeouts
 
 A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the tester cancels what it waited for. The cancellation is best effort. A tester that runs requests in process cancels the execution: with the built-in transports a data fetcher that is blocked is interrupted, and the execution stops fetching, but the stage of a custom transport may ignore the cancellation, and its work may then go on after the assertion fails. A tester over HTTP cancels its exchange with the server, which closes the connection or stream: the server stops sending, but a resolver that is already running there may go on until it returns.
+
+== Testing a client against a stub server
+
+An application that calls another service with a <<client,`@GraphQLClient`>> can test the client against a stub of that service. The `micronaut-graphql-client-test` module has one, api:graphql.client.test.GraphQLStubServer[], which needs neither the service nor the server module of Micronaut GraphQL:
+
+dependency:micronaut-graphql-client-test[groupId="io.micronaut.graphql",scope="testImplementation"]
+
+snippet::io.micronaut.graphql.docs.LibraryClientStubTest[project-base="docs-examples/client", tags="clazz"]
+<1> The server listens on a free port of the loopback interface, and is closed with the test.
+<2> The URL of the client's service id is that of the stub. The stub serves every path.
+<3> The answer to the operation named `BookById`: the `data` of its response, as JSON.
+<4> The `GET` and `POST` requests that the stub could read, with their method, path, headers, document, operation name, variables and extensions. A WebSocket handshake is not among them. The `headers()` are a `Map<String, List<String>>` whose names match in any case.
+
+A request is answered by the name of its operation: the `operationName` it gives, or else the name of the only operation of its document. An anonymous operation, such as `{ books { id } }`, cannot be stubbed, so name the operations that a test stubs. A request that matches no stub is answered with a GraphQL error that names the stubbed operations. The last stub of a name replaces those before it.
+
+A client method that returns the value of the field throws for a response with errors. One that returns `GraphQLResponse<T>` does not, so the answer to an unmatched request reaches the test as a response: assert its `errors()` too.
+
+The stub answers queries and mutations only, not subscriptions. Like the server of Micronaut GraphQL, it runs only a query over `GET`, and refuses a request whose `operationName` its document does not define, that has none for a document with several operations, or that has both a document and a `documentId`. Like that server by default, it takes a `POST` of `application/json` only, and refuses a request that has a `documentId` instead of a document: the server takes `application/graphql` bodies and persisted documents only when a setting turns them on.
+
+It answers a request that sends only the hash of a persisted query as the server of Micronaut GraphQL does with automatic persisted queries, with `PersistedQueryNotFound` and status `422`, but each time, and checks neither the hash nor the version of the extension. The messages of its other refusals are its own. It ignores the `Accept` header and always answers with `application/graphql-response+json`.
+
+The stub does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
