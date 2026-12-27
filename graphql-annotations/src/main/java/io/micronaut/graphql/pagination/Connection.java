@@ -17,6 +17,7 @@ package io.micronaut.graphql.pagination;
 
 import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -40,6 +41,7 @@ import java.util.function.Function;
 // for KSP, which does not see that a compiled class is a record, and so not its properties
 @AccessorsStyle(readPrefixes = "")
 @Introspected
+@GraphQLAccessChecked
 public record Connection<T>(List<Edge<T>> edges, PageInfo pageInfo) {
 
     /**
