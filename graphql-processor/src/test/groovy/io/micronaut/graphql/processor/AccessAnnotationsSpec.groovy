@@ -21,12 +21,20 @@ import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.annotation.GraphQLAccessChecked
 import io.micronaut.inject.BeanDefinition
 import jakarta.annotation.security.RolesAllowed
+import spock.lang.TempDir
+
+import javax.tools.ToolProvider
+import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * The access annotations of resolver methods and of the types they return, and those that they
  * inherit.
  */
 class AccessAnnotationsSpec extends AbstractTypeElementSpec {
+
+    @TempDir
+    Path directory
 
     static final String TYPES = '''
         package test;
@@ -55,6 +63,8 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         '''
 
     static final String OWN = '@Introspected record Account(@Own String id) { public String id() { return id; } }'
+
+    static final String HIDDEN = 'class Hidden { private @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {} }'
 
     static final String RESOLVER = 'public @Query @Nullable String audit() { return null; }'
 
@@ -223,7 +233,7 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "a method with parameters"                | true       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { public String id(String prefix) { return prefix + id(); } }'
     }
 
-    void "an annotation of a component is the one that the compiler finds by its name: #description"() {
+    void "an annotation of a component is an access annotation if one that its name may stand for is: #description"() {
         when:
         String source = """
             package test;
@@ -256,9 +266,57 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "not one that an imported class inherits"      | true  | "import test.Heir.*; import test.Restricted.*;"           | "class Heir extends Unrestricted {} class Outer { $OWN }"
         "one that a statically imported class inherits" | false | "import static test.Heir.*;"                             | "class Heir extends Unrestricted {} class Outer { $OWN }"
         "not a private one of a superclass"            | true  | "import test.Restricted.*;"                               | "class Hidden { private @interface Own {} } class Outer extends Hidden { $OWN }"
-        "one that the class around the record inherits" | false | "import test.Restricted.*;"                              | "class Outer extends Unrestricted { $OWN }"
+        "one that may be hidden by an inherited one"   | true  | "import test.Restricted.*;"                              | "class Outer extends Unrestricted { $OWN }"
         "one of the package before an imported package" | false | "import test.Restricted.*;"                              | "@Target(ElementType.METHOD) @interface Own {} class Outer { $OWN }"
+        "not an inner class of an imported class"      | true  | "import static test.Holder.*; import test.Restricted.*;"  | "class Holder { class Own {} } class Outer { $OWN }"
+        "not one within such an inner class"           | true  | "import static test.Holder.*; import test.Around.*;"      | "class Holder { class Nested { @Target(ElementType.METHOD) @interface Own {} } } class Around { static class Nested extends Restricted {} } class Outer { ${OWN.replace('@Own', '@Nested.Own')} }"
+        "one that is imported by its name"             | false | "import test.Unrestricted.Own; import test.Restricted.*;" | "class Outer { $OWN }"
+        "one that is written with its package"         | false | "import test.Restricted.*;"                               | "class Outer { ${OWN.replace('@Own', '@test.Unrestricted.Own')} }"
+        "one of the name of a superclass's private one" | true | "import test.Unrestricted.Own;"                           | "$HIDDEN class Outer extends Hidden { $OWN }"
+        "the same, written with its package"           | false | ""                                                        | "$HIDDEN class Outer extends Hidden { ${OWN.replace('@Own', '@test.Unrestricted.Own')} }"
         "an imported one before one of a module"       | true  | "import module java.base; import test.Restricted.*;"      | "class Outer { ${OWN.replace('@Own', '@Native')} }"
+    }
+
+    void "an annotation of a component may be one that a module exports only to the module of the record: #fails"() {
+        given:
+        Path sources = Files.createDirectories(directory.resolve("sources"))
+        [
+            "shapes/module-info.java"         : "module shapes { exports shapes.annotations to app; }",
+            "shapes/shapes/annotations/Own.java": """
+                package shapes.annotations;
+                @java.lang.annotation.Target(java.lang.annotation.ElementType.METHOD) $annotation public @interface Own {}
+                """,
+            "app/module-info.java"            : "module app { requires shapes; }",
+            "app/app/Api.java"                : """
+                package app;
+
+                import module shapes;
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi class Api { @Query Account account() { return null; } }
+                $OWN
+                """
+        ].each { name, text ->
+            Files.createDirectories(sources.resolve(name).parent)
+            Files.writeString(sources.resolve(name), text)
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream()
+
+        when:
+        int result = ToolProvider.getSystemJavaCompiler().run(null, output, output, "-proc:full", "-d", directory.resolve("classes").toString(),
+                "-classpath", System.getProperty("java.class.path"), "--module-source-path", sources.toString(), "--module", "app",
+                "--add-reads", "app=ALL-UNNAMED", "--add-reads", "shapes=ALL-UNNAMED",
+                "-A" + SchemaFiles.MODE_OPTION + "=" + SchemaFiles.CODE_FIRST)
+
+        then:
+        (result != 0) == fails
+        fails == output.toString().contains('The component id of app.Account has an access annotation that the accessor does not have')
+
+        where:
+        annotation                                                | fails
+        ""                                                        | false
+        '@jakarta.annotation.security.RolesAllowed("ADMIN")'      | true
     }
 
     void "an access annotation of a component of a nested record that the accessor does not have fails the build"() {

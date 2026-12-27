@@ -16,6 +16,20 @@ snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-
 
 Every `DataLoaderRegistrar` bean is invoked once before each operation starts, populating a fresh per-request `DataLoaderRegistry` so cached keys are never shared across requests. Any `org.dataloader.instrumentation.DataLoaderInstrumentation` beans (including Micronaut Micrometer metrics and OpenTelemetry tracing) automatically instrument those loaders.
 
+The batch function of a loader that a registrar registers runs in the propagated context of the operation, on whatever thread it is dispatched. The loaders of a `DataLoaderRegistry` bean, and those that a resolver adds, are not given that context: they run in the one of the thread that dispatches them. Only the call of the batch function does: callbacks that run later, and a batch that a `ValueCache` or a `BatchLoaderScheduler` starts on another thread, do not get the context. A `DelegatingDataLoader` that is registered as it is, and not as a copy (see api:graphql.DataLoaderRegistrar[]), is not wrapped, so its batch function does not get the context.
+
+Each event of a subscription gets its own copies of those loaders, with the same batch functions and options and with empty caches, so it loads afresh and never gets a value that another event loaded. Prime only what the batch function can load again: a copy does not have the primed values. The following are shared by the events:
+
+* A `ValueCache` or a `CacheMap` that a loader is given, and the loaders of a `DataLoaderRegistry` bean. They are left as they are.
+* A `DelegatingDataLoader` of a registrar that is registered as it is, and not as a copy. Its cache is emptied when an event begins, but events that overlap can get values of each other.
+* A loader that you keep a reference to. It is never that of an event, so what you prime through it does not reach the events. Look the loader up in the environment, or take it as a parameter.
+* A loader that the method of the subscription itself adds to the registry, before the first event. Its cache is not emptied.
+* All loaders, if a `GraphQLExecutionInputCustomizer`, or a api:graphql.GraphQLInterceptor[] through `configureExecutionInput`, replaces the registry of the operation, or if a bean listener adds an instrumentation to the finished `GraphQL` bean that gives data fetchers an environment type of its own.
+
+Whatever gets the environment of a field in an event sees the registry of that event: a resolver, a `@Batched` field, an instrumentation, or a api:graphql.annotation.GraphQLError[] method. A `DataFetcherExceptionHandler`, and code that takes the registry from the `ExecutionContext` or the `ExecutionInput`, get that of the operation. `getStatistics()` of the registry of the operation also counts what the events load with the loaders of a registrar, but not what they load with a loader that a resolver adds during an event.
+
+If there is a `DataLoaderRegistrar` or a `@Batched` field, a loader that a resolver adds to the registry while an event is executed belongs to that event. Otherwise the events share it, and the resolver must clear it if an event is to load afresh. A load that starts after its event is complete, and that nobody waits for, is not dispatched.
+
 [[late-loads]]
 == Loads that start later
 

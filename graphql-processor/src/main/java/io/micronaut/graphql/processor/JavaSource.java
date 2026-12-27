@@ -33,7 +33,7 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
-import javax.lang.model.element.Modifier;
+import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ModuleElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
@@ -49,12 +49,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * The source of a class that javac compiles, a stub of kapt included. It tells the access annotations
@@ -167,11 +163,12 @@ final class JavaSource {
      * @return whether an annotation of the source is an access annotation, unless it lets everyone in.
      * The rules that the source gives {@code @Secured}, or an alias for them, are not read: such an
      * annotation has no effect on a component either way, and belongs on the accessor. An annotation
-     * that cannot be found counts as one
+     * that cannot be found counts as one, and so does one whose name may stand for one
      */
     private boolean restrictsAccess(CompilationUnitTree unit, AnnotationTree annotation) {
-        TypeElement annotationType = resolve(unit, annotation.getAnnotationType().toString());
-        return annotationType == null || restrictsAccess(annotationType, new HashSet<>());
+        List<TypeElement> annotationTypes = candidates(unit, annotation.getAnnotationType().toString()).stream()
+                .filter(candidate -> candidate.getKind() == ElementKind.ANNOTATION_TYPE).toList();
+        return annotationTypes.isEmpty() || annotationTypes.stream().anyMatch(candidate -> restrictsAccess(candidate, new HashSet<>()));
     }
 
     /**
@@ -220,126 +217,123 @@ final class JavaSource {
     }
 
     /**
+     * Finds the types that a name may stand for. The compiler knows which one it is, but does not tell
+     * a processor. So this looks everywhere that a name may come from, and leaves out only what is
+     * certainly hidden, rather than repeat the compiler's rules of which types are visible, inherited
+     * or imported: a type too many fails the build, which writing the package of the annotation
+     * solves. One too few leaves a field unprotected.
+     *
      * @param unit the parsed source
      * @param name the name of a type as the source writes it
-     * @return the type, looked for as the compiler does, or {@code null} if there is none
+     * @return the types, the one that the compiler finds among them
      */
-    private @Nullable TypeElement resolve(CompilationUnitTree unit, String name) {
+    private Set<TypeElement> candidates(CompilationUnitTree unit, String name) {
         String[] names = name.split("\\.");
-        TypeElement resolved = resolveSimple(unit, names[0]);
-        for (int i = 1; i < names.length && resolved != null; i++) {
-            resolved = member(resolved, names[i], true, member -> true);
+        Set<TypeElement> found = simpleCandidates(unit, names[0]);
+        for (int i = 1; i < names.length; i++) {
+            Set<TypeElement> members = new HashSet<>();
+            Set<TypeElement> searched = new HashSet<>();
+            for (TypeElement declaring : found) {
+                addMembers(declaring, names[i], members, searched);
+            }
+            found = members;
         }
-        return resolved != null ? resolved : context.getElements().getTypeElement(name);
+        if (names.length > 1) {
+            found.addAll(context.getElements().getAllTypeElements(name));
+        }
+        return found;
     }
 
     /**
-     * @return the type of a simple name: among the types that the classes around the class declare or
-     * inherit, the imported ones, those of the package, those of the imported packages and types, and
-     * those of the imported modules
+     * @return the types that a simple name may stand for. A type that a class around this one declares,
+     * that is imported by its name, or that is in the package hides those that are looked for after it
      */
-    private @Nullable TypeElement resolveSimple(CompilationUnitTree unit, String name) {
+    private Set<TypeElement> simpleCandidates(CompilationUnitTree unit, String name) {
+        Set<TypeElement> found = new HashSet<>();
+        Set<TypeElement> searched = new HashSet<>();
         for (Element outer = type; outer instanceof TypeElement declaring; outer = outer.getEnclosingElement()) {
-            TypeElement found = member(declaring, name, true, member -> true);
-            if (found != null || declaring.getSimpleName().contentEquals(name)) {
-                return found != null ? found : declaring;
+            if (addDeclared(declaring, name, found)) {
+                return found;
+            }
+            addMembers(declaring, name, found, searched);
+        }
+        boolean named = false;
+        for (ImportTree imported : unit.getImports()) {
+            String path = imported.getQualifiedIdentifier().toString();
+            if (!imported.isModule() && path.endsWith("." + name)) {
+                addImported(path, name, found, searched);
+                // a static import may be of a method or a field of the name
+                named |= !imported.isStatic();
             }
         }
-        List<ImportTree> single = new ArrayList<>();
-        List<ImportTree> onDemand = new ArrayList<>();
-        List<String> ofModules = new ArrayList<>();
+        if (named || addDeclared(context.getElements().getPackageOf(type), name, found)) {
+            return found;
+        }
         for (ImportTree imported : unit.getImports()) {
             String path = imported.getQualifiedIdentifier().toString();
             if (imported.isModule()) {
-                addPackages(context.getElements().getModuleElement(path), ofModules, new HashSet<>());
-            } else if (path.endsWith("." + name)) {
-                single.add(imported);
+                addExported(context.getElements().getModuleElement(path), name, found, new HashSet<>());
             } else if (path.endsWith(".*")) {
-                onDemand.add(imported);
+                addImported(path, name, found, searched);
             }
         }
-        return Stream.of(
-                        single.stream().map(imported -> imported(imported, name)),
-                        Stream.of(inPackage(context.getElements().getPackageOf(type).getQualifiedName().toString(), name)),
-                        onDemand.stream().map(imported -> imported(imported, name)),
-                        Stream.of(inPackage("java.lang", name)),
-                        ofModules.stream().map(exported -> inPackage(exported, name)))
-                .flatMap(Function.identity())
-                .flatMap(Optional::stream)
-                .findFirst()
-                .orElse(null);
+        found.addAll(context.getElements().getAllTypeElements("java.lang." + name));
+        return found;
     }
 
     /**
-     * @return the type of a simple name that an import of the type, or of all types of its package or
-     * of the class around it, imports. Only a static import imports what the class inherits
+     * Adds the types of a name that an import may import, from a package or from a class.
      */
-    private Optional<TypeElement> imported(ImportTree imported, String name) {
-        String path = imported.getQualifiedIdentifier().toString();
+    private void addImported(String path, String name, Set<TypeElement> found, Set<TypeElement> searched) {
         String container = path.substring(0, path.lastIndexOf('.'));
-        TypeElement declaring = context.getElements().getTypeElement(container);
-        return declaring == null ? inPackage(container, name)
-                : Optional.ofNullable(member(declaring, name, imported.isStatic(), this::isVisible));
-    }
-
-    private Optional<TypeElement> inPackage(String name, String simpleName) {
-        return Optional.ofNullable(context.getElements().getTypeElement(name.isEmpty() ? simpleName : name + "." + simpleName))
-                .filter(this::isVisible);
+        found.addAll(context.getElements().getAllTypeElements(container + "." + name));
+        for (TypeElement declaring : context.getElements().getAllTypeElements(container)) {
+            addMembers(declaring, name, found, searched);
+        }
     }
 
     /**
-     * @return whether an import into the source imports the type
+     * Adds the types of a name in the packages that a module, or one that it requires transitively,
+     * exports, to whichever modules.
      */
-    private boolean isVisible(TypeElement declared) {
-        return declared.getModifiers().contains(Modifier.PUBLIC)
-                || !declared.getModifiers().contains(Modifier.PRIVATE) && isSamePackage(declared, type);
-    }
-
-    private boolean isSamePackage(Element first, Element second) {
-        return context.getElements().getPackageOf(first).equals(context.getElements().getPackageOf(second));
-    }
-
-    /**
-     * Adds the packages that an import of a module imports: those that it, or a module that it
-     * requires transitively, exports.
-     */
-    private static void addPackages(@Nullable ModuleElement module, List<String> packages, Set<ModuleElement> seen) {
+    private void addExported(@Nullable ModuleElement module, String name, Set<TypeElement> found, Set<ModuleElement> seen) {
         if (module == null || !seen.add(module)) {
             return;
         }
         for (ModuleElement.Directive directive : module.getDirectives()) {
-            if (directive instanceof ModuleElement.ExportsDirective exports && exports.getTargetModules() == null) {
-                packages.add(exports.getPackage().getQualifiedName().toString());
+            if (directive instanceof ModuleElement.ExportsDirective exports) {
+                addDeclared(exports.getPackage(), name, found);
             } else if (directive instanceof ModuleElement.RequiresDirective requires && requires.isTransitive()) {
-                addPackages(requires.getDependency(), packages, seen);
+                addExported(requires.getDependency(), name, found, seen);
             }
         }
     }
 
     /**
-     * @param declaring a type
-     * @param name      the simple name of a type that is its member
-     * @param inherited whether to look for one that it inherits too
-     * @param visible   whether the source sees a member. One that it does not see hides no other
-     * @return the member, or {@code null} for none
+     * Adds the types of a name that a type declares or inherits, those that it does not see included.
+     *
+     * @param searched the types searched for the name already: a type may inherit an interface along
+     *                 many paths
      */
-    private @Nullable TypeElement member(TypeElement declaring, String name, boolean inherited, Predicate<TypeElement> visible) {
-        for (TypeElement member : ElementFilter.typesIn(declaring.getEnclosedElements())) {
-            if (member.getSimpleName().contentEquals(name) && visible.test(member)) {
-                return member;
+    private void addMembers(TypeElement declaring, String name, Set<TypeElement> found, Set<TypeElement> searched) {
+        if (!searched.add(declaring)) {
+            return;
+        }
+        addDeclared(declaring, name, found);
+        for (TypeMirror supertype : context.getTypes().directSupertypes(declaring.asType())) {
+            if (context.getTypes().asElement(supertype) instanceof TypeElement superclass) {
+                addMembers(superclass, name, found, searched);
             }
         }
-        // a class inherits no private members, and those of its package only from a class of the same
-        Predicate<TypeElement> inheritable = visible.and(member -> member.getModifiers().contains(Modifier.PUBLIC)
-                || member.getModifiers().contains(Modifier.PROTECTED)
-                || !member.getModifiers().contains(Modifier.PRIVATE) && isSamePackage(member, declaring));
-        for (TypeMirror supertype : inherited ? context.getTypes().directSupertypes(declaring.asType()) : List.<TypeMirror>of()) {
-            TypeElement found = context.getTypes().asElement(supertype) instanceof TypeElement superclass
-                    ? member(superclass, name, true, inheritable) : null;
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
+    }
+
+    /**
+     * @return whether a type or a package declares a type of the name, which is added
+     */
+    private static boolean addDeclared(Element declaring, String name, Set<TypeElement> found) {
+        List<TypeElement> declared = ElementFilter.typesIn(declaring.getEnclosedElements()).stream()
+                .filter(member -> member.getSimpleName().contentEquals(name)).toList();
+        found.addAll(declared);
+        return !declared.isEmpty();
     }
 }
