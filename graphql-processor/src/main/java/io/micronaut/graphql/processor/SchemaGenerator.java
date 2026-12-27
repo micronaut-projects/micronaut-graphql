@@ -44,6 +44,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -1123,7 +1124,7 @@ final class SchemaGenerator {
                     continue;
                 }
                 String fieldName = parameter.stringValue(GraphQLName.class).filter(s -> !s.isEmpty())
-                        .or(() -> property == null ? java.util.Optional.empty()
+                        .or(() -> property == null ? Optional.empty()
                                 : property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
                         .orElse(parameter.getName());
                 String previous = parametersByField.putIfAbsent(fieldName, parameter.getName());

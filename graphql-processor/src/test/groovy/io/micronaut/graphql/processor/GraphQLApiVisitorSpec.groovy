@@ -253,6 +253,92 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message =~ /Api\.java:\d+: error: graphql\/schema\.graphqls:4:13: The field Query\.book has no argument isbn/
     }
 
+    void "an inherited method whose overload takes a class of the same simple name is checked on its own"() {
+        given:
+        schema("type Query { first(filter: Filter): String second(filter: Filter): String } input Filter { text: String }")
+
+        when: "the inherited overload is the one that is invalid"
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            class First {
+                @Introspected
+                public record Filter(String text) {}
+            }
+
+            class Second {
+                @Introspected
+                public record Filter(String text) {}
+            }
+
+            class Base {
+                @Query("first")
+                @Batched
+                String find(First.Filter filter) { return ""; }
+            }
+
+            @GraphQLApi
+            class Api extends Base {
+                @Query("second")
+                String find(Second.Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@Batched applies only to @Field methods")
+    }
+
+    void "the setters of a generic input class are checked with the type arguments of each use"() {
+        given:
+        schema('''
+            type Query { text(box: TextBox): String count(box: CountBox): String }
+            input TextBox { value: String }
+            input CountBox { value: Int }
+            ''')
+
+        when:
+        buildBeanDefinition('test.Api', genericBox("Integer"))
+
+        then:
+        noExceptionThrown()
+
+        when: "one of them has another type"
+        buildBeanDefinition('test.Api', genericBox("java.time.LocalDate"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field CountBox.value has the type Int in the schema, which java.time.LocalDate does not map to")
+    }
+
+    private static String genericBox(String count) {
+        '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class Box<T> {
+                private T value;
+                public T getValue() { return value; }
+                public void setValue(T value) { this.value = value; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String text(Box<String> box) { return ""; }
+
+                @Query
+                String count(Box<''' + count + '''> box) { return ""; }
+            }
+            '''
+    }
+
     void "a resolver that uses a type another processor generates is bound in the round the type exists"() {
         given:
         schema(SCHEMA + '''
