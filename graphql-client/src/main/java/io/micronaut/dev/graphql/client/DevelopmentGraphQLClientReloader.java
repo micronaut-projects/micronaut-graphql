@@ -109,7 +109,7 @@ final class DevelopmentGraphQLClientReloader {
      */
     DevelopmentGraphQLClientReloader(BeanContext beanContext, DevRuntime runtime) {
         this.beanContext = beanContext;
-        this.projectDir = normalizePath(runtime.manifest().projectDir());
+        this.projectDir = runtime.manifest().projectDir().toAbsolutePath().normalize();
         this.compiler = new ChangedFilesCompiler(runtime, "GraphQL client files",
             (context, files) -> warnIfStale(files, directories(), clients(context)));
         if (beanContext instanceof WatchableBeanContext watchable) {
@@ -183,27 +183,34 @@ final class DevelopmentGraphQLClientReloader {
         if (name.isEmpty()) {
             return false;
         }
-        Path root = normalizePath(directory);
+        // confined as the annotation processor confines it, which does not follow symbolic links for that
+        Path root = directory.toAbsolutePath().normalize();
         Path boundary = root.startsWith(projectDir) ? projectDir : root;
-        Path schema = normalizePath(root.resolve(name));
-        if (!schema.startsWith(boundary)) {
-            return false;
-        }
-        Path target = normalizePath(file);
-        // the schema of a client is a file, or the schema files of a directory
-        return target.equals(schema) || target.startsWith(schema) && hasExtension(target, SCHEMA_EXTENSIONS);
+        Path schema = root.resolve(name).normalize();
+        return schema.startsWith(boundary) && (isSchema(file, schema) || isSchema(realPath(file), realPath(schema)));
     }
 
-    private static Path normalizePath(Path path) {
-        Path normalized = path.toAbsolutePath().normalize();
-        if (Files.exists(normalized)) {
+    /**
+     * @return Whether the file is the schema of a client, which is a file, or the schema files of a directory
+     */
+    private static boolean isSchema(Path file, Path schema) {
+        return file.equals(schema) || file.startsWith(schema) && hasExtension(file, SCHEMA_EXTENSIONS);
+    }
+
+    /**
+     * @return The path with its symbolic links followed. That of a file that was deleted is found by the closest directory
+     * that is still there
+     */
+    private static Path realPath(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
+        for (Path existing = absolute; existing != null; existing = existing.getParent()) {
             try {
-                return normalized.toRealPath();
+                return existing.toRealPath().resolve(existing.relativize(absolute));
             } catch (IOException _) {
-                return normalized;
+                // deleted: its directory may still be there
             }
         }
-        return normalized;
+        return absolute;
     }
 
     private static boolean hasExtension(Path file, List<String> extensions) {

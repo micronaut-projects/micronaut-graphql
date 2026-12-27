@@ -16,17 +16,25 @@ In development mode (`./gradlew mnDev` or `mvn mn:dev`), a change to the schema,
 |Recompile + restart
 |Validates and recompiles client documents when `@GraphQLClient` beans exist.
 
-|Resolver, wiring, scalar, instrumentation, or security SPI bean change
-|Reload in place
-|Recreates `GraphQL` and schema beans on added/removed definitions or retired classloaders.
+|Class of the application, such as a resolver, a scalar, an instrumentation or a security SPI
+|Restart
+|The new application builds a new `GraphQL` bean.
 
-|`graphql.path`, `graphql.graphiql.path`, or `graphql.graphiql.*`
+|Resolver, wiring or scalar bean added or removed without a restart
+|Reload in place
+|Recreates `GraphQL` and schema beans. An added instrumentation or security SPI bean needs a restart.
+
+|`graphql.path` or `graphql.graphiql.*`, except `graphql.graphiql.enabled`
 |Reload in place
 |Recreates affected controllers and rebuilds the development router table.
 
-|`graphql.enabled`, `graphql.execution.*`, `graphql.graphql-ws.*`, `graphql.persisted-documents.*`, `graphql.metrics.*`, `graphql.tracing.*`, `graphql.client.*`
+|`graphql.enabled`, `graphql.graphiql.enabled`, `graphql.schema.printer.enabled`, `graphql.execution.*`, `graphql.graphql-ws.*`, `graphql.persisted-documents.*`, `graphql.metrics.*`, `graphql.tracing.*`, `graphql.client.*`
 |Restart
 |Read at startup or copied when serving beans are created.
+
+|Other configuration under `graphql`
+|Reload in place
+|Recreates `GraphQL` and schema beans.
 |===
 
 [.multi-language-text.lang-scala]

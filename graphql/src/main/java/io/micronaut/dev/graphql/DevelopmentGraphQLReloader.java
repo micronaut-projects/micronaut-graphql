@@ -16,8 +16,6 @@
 package io.micronaut.dev.graphql;
 
 import graphql.GraphQL;
-import graphql.analysis.FieldComplexityCalculator;
-import graphql.execution.instrumentation.Instrumentation;
 import graphql.schema.DataFetcher;
 import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
@@ -41,7 +39,6 @@ import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLController;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
-import io.micronaut.graphql.GraphQLProtectionListener;
 import io.micronaut.graphql.GraphQLSchemaController;
 import io.micronaut.graphql.GraphiQLController;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -54,7 +51,6 @@ import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer;
 import io.micronaut.graphql.micrometer.GraphQLMetricsConfiguration;
 import io.micronaut.graphql.persisted.PersistedDocumentsConfiguration;
-import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.graphql.tracing.GraphQLTracingConfiguration;
 import io.micronaut.graphql.ws.GraphQLWsConfiguration;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -160,11 +156,7 @@ final class DevelopmentGraphQLReloader {
         GraphQLScalarProvider.class,
         GraphQLFieldDecorator.class,
         RuntimeWiringConfigurer.class,
-        ExecutableSchemaFactory.class,
-        Instrumentation.class,
-        FieldComplexityCalculator.class,
-        GraphQLProtectionListener.class,
-        GraphQLRolesResolver.class
+        ExecutableSchemaFactory.class
     );
 
     /**

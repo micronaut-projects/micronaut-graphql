@@ -424,6 +424,44 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void aDeletedSchemaFileIsNoticedWhenTheProjectIsReachedThroughALink() throws Exception {
+        Path application = Files.createDirectory(project.resolve("application"));
+        Path link = Files.createSymbolicLink(project.resolve("link"), application);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(link)) {
+            harness.resource("graphql-client/service.sdl", SCHEMA);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            startSources(harness, "service.sdl");
+            assertEquals("first", title(harness));
+
+            Path schema = link.resolve("src/main/resources/graphql-client/service.sdl");
+            Files.delete(schema);
+            harness.runtime().changed(Set.of(), Set.of(schema));
+            await("The client has no schema", () -> harness.runtime().lastFailure().isPresent());
+
+            Files.writeString(schema, SCHEMA);
+            harness.runtime().changed(Set.of(schema), Set.of());
+            await("The client has its schema again", () -> harness.runtime().lastFailure().isEmpty());
+            assertEquals("first", title(harness));
+        }
+    }
+
+    @Test
+    void aSchemaFileThatIsALinkOutOfTheProjectIsFollowed(@TempDir Path elsewhere) throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            Path service = Files.writeString(elsewhere.resolve("service.sdl"), SCHEMA);
+            Path directory = Files.createDirectories(project.resolve("src/main/resources/graphql-client"));
+            Files.createSymbolicLink(directory.resolve("service.sdl"), service);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            startSources(harness, "service.sdl");
+            assertEquals("first", title(harness));
+
+            harness.resource("graphql-client/service.sdl", "type Query { book: Book } type Book { name: String }");
+            harness.reload();
+            await("The document does not compile", () -> harness.runtime().lastFailure().isPresent());
+        }
+    }
+
+    @Test
     void aDocumentOutsideTheDirectoryThatAnOperationNamesIsFollowed() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.resource(SCHEMA_FILE, SCHEMA);
