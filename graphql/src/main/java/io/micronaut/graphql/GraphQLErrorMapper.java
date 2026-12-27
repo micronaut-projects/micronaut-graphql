@@ -18,6 +18,7 @@ package io.micronaut.graphql;
 import graphql.ErrorClassification;
 import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionResult;
+import graphql.GraphQLContext;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
@@ -29,6 +30,7 @@ import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -115,6 +117,39 @@ final class GraphQLErrorMapper {
         return errorMethods != null && errorMethods.needsEnvironments();
     }
 
+    /**
+     * Makes a failure of the source of a subscription the last event of its stream, after the
+     * events that the source gave before: a result without data, whose error
+     * {@link #mapErrors(ExecutionResult, FetchEnvironments)} maps as it does that of any field, and
+     * that each protocol sends as the error that ends the stream. A {@link VirtualMachineError}, and
+     * a failure of GraphQL Java to execute an event, still fail the stream.
+     *
+     * @param result  the result of an execution
+     * @param context the context of the execution
+     * @return the result, or that of a subscription with such a stream
+     */
+    static ExecutionResult sourceFailuresAsEvents(ExecutionResult result, GraphQLContext context) {
+        DataFetchingEnvironment field = context.get(OperationTypeInstrumentation.SUBSCRIPTION_FIELD_KEY);
+        if (field == null || !result.isDataPresent() || !(result.getData() instanceof Publisher<?> events)) {
+            return result;
+        }
+        FetchEnvironments environments = context.get(FetchEnvironments.KEY);
+        // the source completes as it fails, with its failure in the context
+        Flux<Object> mappable = ContextFlux.<Object>inCurrent(events).concatWith(Mono.defer(() -> {
+            Throwable failure = context.get(OperationTypeInstrumentation.SOURCE_FAILURE_KEY);
+            if (failure == null) {
+                return Mono.empty();
+            }
+            GraphQLError error = new ExceptionWhileDataFetching(field.getExecutionStepInfo().getPath(), failure,
+                    field.getField().getSourceLocation());
+            if (environments != null) {
+                environments.record(List.of(error), field);
+            }
+            return Mono.just(ExecutionResult.newExecutionResult().addError(error).build());
+        }));
+        return result.transform(builder -> builder.data(mappable));
+    }
+
     ExecutionResult mapErrors(ExecutionResult executionResult) {
         return mapErrors(executionResult, null);
     }
@@ -142,7 +177,9 @@ final class GraphQLErrorMapper {
             // them on a thread of its own
             PropagatedContext context = PropagatedContext.getOrEmpty();
             Flux<ExecutionResult> mappedEvents = ContextFlux.inCurrent(events).map(event -> StreamErrors.signalled(context, () ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)));
+                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)))
+                    // a handler may report no error for a failed source, which then just ends
+                    .filter(event -> event.isDataPresent() || !event.getErrors().isEmpty());
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;

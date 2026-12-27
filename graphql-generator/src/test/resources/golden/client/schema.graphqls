@@ -1,0 +1,103 @@
+directive @defer(if: Boolean! = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
+
+"The queries"
+type Query {
+  "Finds a book, for $1 or less"
+  book(id: ID!): Book
+  books(filter: BookFilter, genre: Genre = FICTION, first: Int): [Book!]!
+  search(text: String!): [SearchResult!]!
+  node(id: ID!): Node
+  matrix: [[Int]!]
+  shadow: Shadow
+}
+
+type Mutation {
+  addBook(input: BookInput!): Book!
+}
+
+type Subscription {
+  bookAdded(genre: Genre): Book!
+}
+
+interface Node {
+  id: ID!
+}
+
+"A published book"
+type Book implements Node {
+  id: ID!
+  """
+  The <b>title</b>, as {printed} on the cover \ spine
+  mailto:a@example.org */ $HOME & é
+  """
+  title: String!
+  genre: Genre
+  published: Date
+  updated: Date
+  pages: Long!
+  words: Long
+  price: Money
+  author: Author!
+  class: String
+  toString: String
+}
+
+type Author implements Node {
+  id: ID!
+  name: String!
+  books: [Book!]!
+}
+
+type Magazine {
+  title: String!
+  issue: Int!
+}
+
+union SearchResult = Book | Author | Magazine
+
+"The genre of a book"
+enum Genre {
+  FICTION
+  "Science books, 50% off"
+  SCIENCE
+  default
+}
+
+"What to find"
+input BookFilter {
+  "The start of the title"
+  title: String
+  limit: Int = 10
+  size: Int! = 20
+  by: BookBy
+  and: [BookFilter!]
+}
+
+input BookBy @oneOf {
+  id: ID
+  class: String
+}
+
+input BookInput {
+  title: String!
+  genre: Genre = SCIENCE
+  tags: [String]
+  published: Date
+}
+
+"A type whose fields have the names of Java types"
+type Shadow {
+  count: Int
+  ratio: Float
+  kind: Integer
+  record: record
+  variables(input: Variables): Boolean
+}
+
+enum Integer { ONE }
+enum record { var }
+input Variables { kind: Integer, count: Int }
+
+scalar Date
+scalar Long
+scalar Money

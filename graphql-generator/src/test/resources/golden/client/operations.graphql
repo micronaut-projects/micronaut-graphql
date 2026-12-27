@@ -1,0 +1,54 @@
+query GetBook($id: ID!, $details: Boolean!) {
+  book(id: $id) {
+    ...BookFields
+    author { name }
+    pages @include(if: $details)
+  }
+}
+
+query FindBooks($filter: BookFilter, $genre: Genre = SCIENCE, $first: Int) {
+  books(filter: $filter, genre: $genre, first: $first) {
+    ...BookFields
+    author { id books { author { name } } }
+    ... @defer { words published }
+  }
+  matrix
+}
+
+query Search($text: String!) {
+  search(text: $text) {
+    __typename
+    ... on Book { id title pages }
+    ... on Author { ...AuthorFields }
+    ... on Magazine { title issue }
+  }
+  node(id: "é\n\"1\"") { id ... on Author { name } }
+}
+
+query Shadow($input: Variables) {
+  shadow { count ratio kind record variables(input: $input) }
+}
+
+query ShadowCount {
+  shadow { count }
+}
+
+mutation AddBook($input: BookInput!) {
+  addBook(input: $input) { id genre price toString updated }
+}
+
+subscription bookAdded {
+  bookAdded { ...BookFields }
+}
+
+fragment BookFields on Book {
+  id
+  title
+  class
+  primary: author { ...AuthorFields }
+}
+
+fragment AuthorFields on Author {
+  id
+  name
+}

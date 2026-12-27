@@ -11,7 +11,7 @@ dependencies {
     // InputValue, which tells an omitted variable or input field from a null
     api(projects.micronautGraphqlAnnotations)
     compileOnly(mnSerde.micronaut.serde.api)
-    implementation(mn.micronaut.http.client.core)
+    api(mn.micronaut.http.client.core)
     implementation(mn.micronaut.json.core)
     // the WebSocket client is the Netty HTTP client's, which brings micronaut-websocket
     compileOnly(mn.micronaut.websocket)
@@ -24,6 +24,8 @@ dependencies {
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mn.micronaut.http.client)
     testImplementation(mn.micronaut.websocket)
+    // a Flow without micronaut-kotlin-runtime, which the client names in its error
+    testImplementation(mn.kotlinx.coroutines.core)
     testRuntimeOnly(mn.snakeyaml)
 }
 

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.GraphQLException;
 import graphql.analysis.FieldComplexityCalculator;
 import graphql.analysis.FieldComplexityEnvironment;
 import graphql.execution.ExecutionContext;
@@ -140,17 +141,36 @@ final class WeightedComplexity {
         if (definition == null) {
             return 0L;
         }
-        // also without arguments in the document, for the defaults of the schema
-        Map<String, Object> arguments = definition.getArguments().isEmpty()
-                ? Map.of()
-                : ValuesResolver.getArgumentValues(schema.getCodeRegistry(), definition.getArguments(),
-                        field.getArguments(), context.getCoercedVariables(), context.getGraphQLContext(), context.getLocale());
+        Map<String, Object> arguments = arguments(field, definition);
         Environment environment = new Environment(field, definition, parentType, arguments, parent);
         long children = 0L;
         if (GraphQLTypeUtil.unwrapAll(definition.getType()) instanceof GraphQLCompositeType childType) {
             children = measure(childType, environment, field.getSelectionSet());
         }
+        if (arguments == null) {
+            // the calculator takes the arguments for those that the schema declares. It still measures
+            // the fields below: a data fetcher that does not read its arguments succeeds
+            return Saturated.add(1L, children);
+        }
         return Math.max(0L, calculator.calculate(environment, Saturated.clamp(children)));
+    }
+
+    /**
+     * @return the arguments of a field, also without any in the document, for the defaults of the
+     * schema, or {@code null} if they are not valid. A variable that has a default may still be
+     * {@code null}, for an argument that is not. The field then fails when its arguments are read, and
+     * the rest of the operation is executed
+     */
+    private @Nullable Map<String, Object> arguments(Field field, GraphQLFieldDefinition definition) {
+        if (definition.getArguments().isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return ValuesResolver.getArgumentValues(schema.getCodeRegistry(), definition.getArguments(),
+                    field.getArguments(), context.getCoercedVariables(), context.getGraphQLContext(), context.getLocale());
+        } catch (GraphQLException e) {
+            return null;
+        }
     }
 
     private long spread(GraphQLCompositeType parentType, @Nullable Environment parent, String name) {
@@ -216,19 +236,23 @@ final class WeightedComplexity {
     }
 
     /**
-     * What a calculator is given, which notes how far up the calculator looks.
+     * What a calculator is given, which notes how far up the calculator looks. A field whose arguments
+     * are not valid is given neither by itself nor as the parent of another, which then has none, as a
+     * root field.
      */
     private final class Environment extends FieldComplexityEnvironment {
         private final int depth;
+        private final boolean valid;
 
         Environment(Field field, GraphQLFieldDefinition definition, GraphQLCompositeType parentType,
-                    Map<String, Object> arguments, @Nullable Environment parent) {
-            super(field, definition, parentType, arguments, parent);
+                    @Nullable Map<String, Object> arguments, @Nullable Environment parent) {
+            super(field, definition, parentType, arguments == null ? Map.of() : arguments, parent == null || !parent.valid ? null : parent);
             this.depth = WeightedComplexity.depth(parent) + 1;
+            this.valid = arguments != null;
         }
 
         @Override
-        public FieldComplexityEnvironment getParentEnvironment() {
+        public @Nullable FieldComplexityEnvironment getParentEnvironment() {
             highestRead = Math.min(highestRead, depth - 1);
             return super.getParentEnvironment();
         }

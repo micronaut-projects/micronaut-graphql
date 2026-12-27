@@ -1,0 +1,23 @@
+extend type Query {
+    volume(id: String!): Volume
+    volumes(first: Int): [Volume!]!
+    volumeDefault: String!
+    volumeSuspend(name: String!): String!
+    volumeTenant: String!
+    volumeCount: Int!
+    volumeNumber(number: Int!): Int!
+    volumeAge(years: Int!): Int!
+    volumeNextAge(number: Int!): Int!
+    volumePlace: String!
+}
+
+extend type Changes {
+    addVolume(title: String!): Volume!
+}
+
+type Volume {
+    id: String!
+    title: String!
+    shout(upper: Boolean): String!
+    batchedTitle: String!
+}

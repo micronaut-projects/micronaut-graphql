@@ -4,6 +4,13 @@ type Query {
     book(id: ID!): Book
     edition(at: DateTime, reprints: [DateTime!]!): Edition!
     fail: String
+    items: [Item!]!
+}
+
+union Item = Book | Film
+
+type Film {
+    minutes: Int!
 }
 
 type Mutation {

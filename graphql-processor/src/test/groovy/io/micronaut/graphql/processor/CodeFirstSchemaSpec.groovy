@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.GraphQL
 import graphql.language.AstPrinter
 import graphql.language.Document
 import graphql.language.StringValue
@@ -24,12 +25,14 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
 import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -61,6 +64,43 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
     void setup() {
         // no SDL files, so the schema is generated
         options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+    }
+
+    void "an application starts, and has the descriptions of its sources, when they have another encoding than UTF-8"() {
+        given:
+        Path module = Files.createDirectory(libraryDir.resolve("latin1"))
+        Path source = Files.write(module.resolve("Api.java"), '''
+            package latin1;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @GraphQLDescription("Zählt die Bücher")
+                public int count() { return 1; }
+            }
+            '''.getBytes(StandardCharsets.ISO_8859_1))
+        Path classes = Files.createDirectory(module.resolve("classes"))
+
+        when:
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:full", "-encoding", "ISO-8859-1", "-d", classes.toString(),
+                "-classpath", System.getProperty("java.class.path"), "-A" + SchemaFiles.MODE_OPTION + "=" + SchemaFiles.CODE_FIRST, source.toString())
+
+        then:
+        result == 0
+
+        when: "the application compares the generated schema with the hash of the one that was compiled"
+        URLClassLoader loader = new URLClassLoader([classes.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        GraphQL graphQL = context.getBean(GraphQL)
+
+        then:
+        graphQL.graphQLSchema.queryType.getFieldDefinition("count").description == "Zählt die Bücher"
+
+        cleanup:
+        context?.close()
+        loader?.close()
     }
 
     void "the schema is generated from the resolver methods and the types they reach"() {
@@ -435,6 +475,17 @@ enum Genre {
         AstPrinter.printAst(filter.fieldDefinitions.find { it.name == "limit" }.type) == 'Int!'
     }
 
+    void "@Bindable(defaultValue) works on a temporal input field whose built-in scalar the build renames"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.time.LocalDate=LocalDate"
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(generate(BINDABLE_DEFAULTS))
+
+        then:
+        inputField(registry, "SearchInput", "since") == 'since: LocalDate = "2020-01-31"'
+    }
+
     void "a default value of @Bindable that is not valid for the type of the input field fails the build: #description"() {
         when:
         generate('''
@@ -472,9 +523,9 @@ enum Genre {
         "not a number"        | "Double"       | "1,5"        | "Float: not a number"
         "not a boolean"       | "boolean"      | "yes"        | "Boolean!: not true or false"
         "not a constant"      | "Genre"        | "SCIFI"      | "Genre: not a constant of test.Genre, whose constants are FICTION, HISTORY"
-        "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a Date"
-        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a Time"
-        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a Time"
+        "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a java.time.LocalDate"
+        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a java.time.OffsetTime"
+        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a java.time.LocalTime"
         "not one character"   | "char"         | "ab"         | "String!: not one character for a char"
         "a list"              | "List<String>" | "a"          | "[String]: a list has no default value from @Bindable"
         "an input object"     | "Tag"          | "a"          | "TagInput: the type TagInput has no default value from @Bindable"

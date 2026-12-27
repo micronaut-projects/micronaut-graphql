@@ -1,0 +1,21 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Testing support for the declarative GraphQL client of Micronaut GraphQL: a stub server that answers operations by name, without the GraphQL server module"
+
+dependencies {
+    // only the JSON mapper and, to read the name of an operation, the parser of GraphQL Java: never micronaut-graphql,
+    // which would put the server on the class path of a client's tests
+    implementation(mn.micronaut.json.core)
+    implementation(libs.managed.graphql.java)
+
+    testAnnotationProcessor(mn.micronaut.inject.java)
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(projects.micronautGraphqlClient)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testImplementation(mn.micronaut.http.client)
+    testRuntimeOnly(mn.snakeyaml)
+    testRuntimeOnly(mnLogging.logback.classic)
+}

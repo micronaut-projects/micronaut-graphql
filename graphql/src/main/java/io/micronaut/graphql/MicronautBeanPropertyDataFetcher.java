@@ -61,7 +61,7 @@ import java.util.function.Supplier;
  * of a resolver method.
  *
  * <p>In the schema built from the schema and the bindings of the annotation processor, see
- * {@link #factory(ClassLoader, GraphQLRolesResolver)}, a field of a class that the processor bound to a property, in the
+ * {@link #factory(Collection, GraphQLRolesResolver)}, a field of a class that the processor bound to a property, in the
  * index it writes, is read from that property, by its Java name: the processor that named the
  * field need not have named the property as the one that wrote the introspection did, for a class
  * compiled in another module. Another field is read from the property that the introspection gives
