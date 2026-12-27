@@ -31,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
 
 /**
  * The configuration of the client generator.
@@ -208,7 +207,8 @@ public record ClientGeneratorConfig(
      *
      * <p>Resource entries follow the {@code fully.qualified.Type=ScalarName} format shared with
      * {@code graphql-processor} and are inverted to {@code ScalarName -> JavaType}. Resources are read in
-     * deterministic URL order; if multiple Java types map to the same scalar name, the first mapping wins.</p>
+     * the order of the class path, wherever its entries are; if multiple Java types map to the same scalar
+     * name, the first mapping wins.</p>
      *
      * @param classLoader the class loader to scan, or {@code null} for none
      * @return an immutable map of {@code ScalarName -> JavaType}
@@ -223,7 +223,7 @@ public record ClientGeneratorConfig(
     }
 
     private static Map<String, URL> scalarResources(ClassLoader classLoader) {
-        Map<String, URL> urls = new TreeMap<>();
+        Map<String, URL> urls = new LinkedHashMap<>();
         try {
             Enumeration<URL> resources = classLoader.getResources(SCALARS_RESOURCE);
             while (resources.hasMoreElements()) {
