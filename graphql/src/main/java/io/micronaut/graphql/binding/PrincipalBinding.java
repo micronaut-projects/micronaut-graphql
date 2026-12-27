@@ -20,7 +20,7 @@ import graphql.GraphqlErrorException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLErrorType;
-import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.security.RequestPrincipal;
 import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor;
 import io.micronaut.http.HttpRequest;
 import org.jspecify.annotations.Nullable;
@@ -90,12 +90,7 @@ final class PrincipalBinding {
      */
     @SuppressWarnings("java:S1452") // the type of the body is not known
     static @Nullable HttpRequest<?> httpRequest(GraphQLContext context) {
-        HttpRequest<?> httpRequest = context.get(HttpRequest.class);
-        if (httpRequest == null) {
-            GraphQLRequest request = context.get(GraphQLRequest.class);
-            httpRequest = request == null ? null : request.getHttpRequest();
-        }
-        return httpRequest;
+        return RequestPrincipal.httpRequest(null, context);
     }
 
     /**

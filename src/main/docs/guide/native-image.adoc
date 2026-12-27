@@ -1,0 +1,14 @@
+Micronaut GraphQL is designed for reflection-free GraalVM native images. Compile-time schema processing generates module descriptors, input constructor registration, and property access checks automatically.
+
+== Key requirements
+
+* *Domain types*: Annotate returned object types and input types with `@Introspected` or `@Serdeable` so <<setup, bean introspection>> reads properties and instantiates inputs without reflection.
+* *Build-time binding*: Include `micronaut-graphql-processor` on the annotation processor path so resolver methods, schema definitions, renamed enum values, and access annotations (`@GraphQLAccessChecked`) are verified and generated at compile time.
+* *Persisted document manifests*: JSON files on the classpath under `graphql/` and `META-INF/graphql/` are registered automatically in `resource-config.json`. Add custom resource patterns in your application's `resource-config.json` for manifests stored elsewhere.
+* *Non-default locales*: Formatting with `@Format` and `@GraphQLFormatLocale` requires `-H:IncludeLocales=<tag>` at native image build time for locales other than the JVM default.
+* *MicroProfile GraphQL*: `micronaut-graphql-microprofile` automatically includes `META-INF/microprofile-config.properties` and `META-INF/micronaut/graphql/microprofile/spec-scalars`.
+* *GraphQL Java resource bundles*: `micronaut-graphql` automatically includes the `i18n.Execution`, `i18n.Validation`, and `i18n.General` bundles.
+
+== Verifying native compatibility
+
+For types with access annotations (`@Secured`, `@RolesAllowed`, `@PermitAll`, `@DenyAll`) that are not introspected with annotation metadata, compile them with `micronaut-graphql-processor` so `IntrospectedAccessVisitor` can mark them `@GraphQLAccessChecked` instead of falling back to reflection (which denies access in a native image if reflection metadata is missing).

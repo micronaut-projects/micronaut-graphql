@@ -137,7 +137,7 @@ snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples
 
 To rename or disable built-in scalars (for example, to expose `LocalDate` as `LocalDate` and `OffsetDateTime` as `DateTime` or `OffsetDateTime` to match an existing schema), configure `graphql.schema.scalars`:
 
-[source,yaml]
+[configuration]
 ----
 graphql:
   schema:

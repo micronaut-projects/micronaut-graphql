@@ -72,10 +72,40 @@ public interface GraphQLTester {
     Request documentName(String name);
 
     /**
-     * @param timeout how long to wait for a response
+     * Starts a request that references a persisted document by its identifier.
+     *
+     * @param documentId the persisted document identifier
+     * @return the request
+     * @since 6.0.0
+     */
+    Request documentId(String documentId);
+
+    /**
+     * @param timeout how long to wait for a response; must be positive
      * @return a tester that waits that long
      */
     GraphQLTester withTimeout(Duration timeout);
+
+    /**
+     * Adds a default header sent with every request created from this tester. Request-level
+     * headers set via {@link Request#header(String, String)} override defaults with the same name.
+     *
+     * @param name  the header name
+     * @param value the header value
+     * @return a tester with the added default header
+     * @since 6.0.0
+     */
+    GraphQLTester withHeader(String name, String value);
+
+    /**
+     * Adds default headers sent with every request created from this tester, as
+     * {@link #withHeader(String, String)} does.
+     *
+     * @param headers the default headers
+     * @return a tester with the added default headers
+     * @since 6.0.0
+     */
+    GraphQLTester withHeaders(Map<String, String> headers);
 
     /**
      * Runs requests as a user. In process, a request is given an HTTP request whose principal is
@@ -245,7 +275,7 @@ public interface GraphQLTester {
         /**
          * @return the response, as the specification defines it, with data, errors and extensions
          */
-        Map<String, Object> toMap();
+        Map<String, @Nullable Object> toMap();
     }
 
     /**
@@ -306,6 +336,16 @@ public interface GraphQLTester {
          * @return the list
          */
         <T> EntityList<T> entityList(Class<T> elementType);
+
+        /**
+         * Converts the value, which must be a list.
+         *
+         * @param elementType the type of its elements
+         * @param <T>         the type
+         * @return the list
+         * @since 6.0.0
+         */
+        <T> EntityList<T> entityList(Argument<T> elementType);
     }
 
     /**

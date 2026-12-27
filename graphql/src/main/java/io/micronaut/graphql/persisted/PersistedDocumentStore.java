@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.persisted;
 
+import io.micronaut.core.order.Ordered;
 import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.CompletionStage;
@@ -36,7 +37,7 @@ import java.util.concurrent.CompletionStage;
  * @since 6.0.0
  */
 @FunctionalInterface
-public interface PersistedDocumentStore {
+public interface PersistedDocumentStore extends Ordered {
 
     /**
      * Finds a trusted document.

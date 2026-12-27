@@ -61,10 +61,11 @@ class GraphQLControllerParsingSpec extends Specification {
         ParserOptions.setDefaultOperationParserOptions(defaults)
 
         where:
-        holds                             | document                       || parsed | transport
-        "does not name a subscription"    | "{ a }"                        || false  | GraphQLRequest.Transport.HTTP
-        "holds a subscription"            | "subscription { a }"           || true   | GraphQLRequest.Transport.SSE
-        "names a subscription in a query" | "{ a(kind: \"subscription\") }" || true   | GraphQLRequest.Transport.HTTP
+        holds                                    | document                         || parsed | transport
+        "does not name a subscription"           | "{ a }"                          || false  | GraphQLRequest.Transport.HTTP
+        "holds a subscription"                   | "subscription { a }"             || true   | GraphQLRequest.Transport.SSE
+        "names a subscription in a query"        | "{ a(kind: \"subscription\") }"  || false  | GraphQLRequest.Transport.HTTP
+        "has a top-level subscription after a comment" | "# comment\nsubscription { a }" || true | GraphQLRequest.Transport.SSE
         parsing = parsed ? "parsed" : "not parsed"
     }
 }
