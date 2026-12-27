@@ -13,6 +13,7 @@ on:
       - 'graphql-generator/**'
       - 'graphql-microprofile/**'
       - 'graphql-processor/**'
+      - 'graphql-scalars/**'
       - 'graphql-test/**'
       - 'test-suite-binding/**'
       - 'test-suite-codefirst/**'
@@ -93,6 +94,7 @@ jobs:
           :micronaut-graphql-generator:test
           :micronaut-graphql-microprofile:test
           :micronaut-graphql-processor:test
+          :micronaut-graphql-scalars:test
           :micronaut-graphql-test:test
           :test-suite-binding:test
           :test-suite-codefirst:test
