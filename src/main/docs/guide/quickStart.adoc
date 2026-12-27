@@ -11,6 +11,11 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add the processor to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 [.lang-typescript]
 NOTE: For TypeScript, put `micronaut-graphql-processor` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
 

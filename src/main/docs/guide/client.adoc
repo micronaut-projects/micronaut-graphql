@@ -20,6 +20,11 @@ dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
 
 dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add both processors to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 [.lang-typescript]
 NOTE: For TypeScript, put `micronaut-graphql-processor` and `micronaut-serde-processor` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
 
@@ -91,6 +96,11 @@ tasks.named("compileJava") {
 
 Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
 
+[.multi-language-text.lang-scala]
+--
+For Scala, use `compileScala`, and pass the option to the compiler plugin as `-P:micronaut-scala:micronaut.graphql.client.dir=...`, in `scalaCompileOptions.additionalParameters`.
+--
+
 [.lang-typescript]
 NOTE: For TypeScript, declare the directory as an input of the task that runs the TypeScript compile tool, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application].
 
@@ -100,7 +110,7 @@ Java, kapt and KSP read the option only from the compiler's processor options, s
 
 A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `+__typename+`, the processor adds it to the operation:
 
-snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz", languages="java,kotlin,groovy,typescript"]
+snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz", languages="java,kotlin,groovy,scala,typescript"]
 <1> The property that names the subtype
 <2> The name of the object type in the schema
 

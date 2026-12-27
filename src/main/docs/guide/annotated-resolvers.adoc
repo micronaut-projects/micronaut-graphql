@@ -4,6 +4,21 @@ Add the annotation processor:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add it to the compile classpath instead, as described in <<scala-setup, Setup>>. Pass the options of the processor to the compiler plugin, with `-P:micronaut-scala:` in place of the `-A` of `javac`:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileScala") {
+    scalaCompileOptions.additionalParameters.add("-P:micronaut-scala:micronaut.graphql.schema.mode=schema-first")
+    inputs.dir("src/main/resources/graphql") // <1>
+}
+----
+<1> Recompiles the classes when an SDL file changes, as <<recompiling-sdl, below>>.
+--
+
 [.lang-typescript]
 NOTE: For TypeScript, put `micronaut-graphql-processor` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application]. Pass the options of the processor, such as `-Amicronaut.graphql.schema.dir`, to the tool too.
 

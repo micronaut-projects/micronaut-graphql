@@ -30,6 +30,7 @@ micronaut-kotlin = "5.1.0"
 micronaut-security = "5.5.2"
 micronaut-serde = "3.2.6"
 micronaut-reactor = "4.3.0"
+micronaut-scala = "1.0.0-M4"
 micronaut-validation = "5.2.1"
 micronaut-data = "5.2.5"
 micronaut-micrometer = "6.1.0"
@@ -37,6 +38,8 @@ micronaut-tracing = "8.3.0"
 micronaut-sourcegen = "2.2.4"
 # the Logback of both benchmark runs, 6.0 and 5.x, so that they log alike
 logback = "1.5.29"
+
+scala = "3.9.0"
 
 maven = "3.10.0"
 maven-plugin-tools = "3.16.0"

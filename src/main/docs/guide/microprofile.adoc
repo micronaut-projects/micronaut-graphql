@@ -10,6 +10,11 @@ dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="
 
 dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",scope="implementation"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add the two `annotationProcessor` modules to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 [.lang-typescript]
 NOTE: For TypeScript, put `micronaut-graphql-processor` and `micronaut-graphql-microprofile` on the classpath of the TypeScript compile tool instead, see https://docs.micronaut.io/latest/guide/#tsBuilding[Building an Application]. The application needs `micronaut-graphql-microprofile` as an `implementation` dependency as well.
 
