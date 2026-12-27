@@ -5,6 +5,7 @@ import io.micronaut.graphql.generator.GraphQLSourceException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URL;
@@ -1199,8 +1200,33 @@ class ClientGeneratorTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "java.util.List<java.lang.Long>|java.util.List<java.lang.Long>",
+        "java.util.Map<java.lang.String, ?>|java.util.Map<java.lang.String, ?>",
+        "java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>|java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>",
+        "Comparable<String>|java.lang.Comparable<java.lang.String>",
+        "java.util.Map.Entry<String, int[]>|java.util.Map$Entry<java.lang.String, int[]>",
+        "java.util.List<java.lang.String[]>[][]|java.util.List<java.lang.String[]>[][]",
+        "byte[]|byte[]",
+        "java.time.Instant[]|java.time.Instant[]"})
+    void theTypeOfAScalarIsThatOfTheGeneratedComponent(String type, String expected) throws Exception {
+        Fixtures.write(dir, "schema.graphqls", "type Query { value: JSON, required: JSON!, many: [JSON!]! } scalar JSON");
+        Fixtures.write(dir, "ops/ops.graphql", "query Values { value required many }");
+
+        ClientGenerator.generate(config(false, Map.of("JSON", type)));
+
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")), Fixtures.read(dir.resolve("out/example/client/ValuesQuery.java")));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {dir.resolve("classes").toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals(List.of(expected, expected, "java.util.List<" + expected + ">"),
+                Arrays.stream(loader.loadClass("example.client.ValuesQuery").getRecordComponents())
+                    .map(component -> component.getGenericType().getTypeName()).toList());
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"a b", "java.util.", "class", "List<", "List<>", "List<String", "List<String>>", "Map<String,>", "String[",
-        "String) { } static { } record A(int", "String; int b", "List<?String>", "String/**/", "@Deprecated String"})
+        "String) { } static { } record A(int", "String; int b", "List<?String>", "String/**/", "@Deprecated String",
+        "java.util.List<int>", "java.util.List<? extends int>", "java.util.List<? super boolean>", "int<String>"})
     void aScalarMapsToNothingThatIsNotAJavaType(String type) throws Exception {
         Map<String, String> scalars = Map.of("JSON", type);
         assertThrows(IllegalArgumentException.class, () -> config(false, scalars));
