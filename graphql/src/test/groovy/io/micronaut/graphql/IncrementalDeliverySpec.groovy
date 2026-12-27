@@ -302,7 +302,8 @@ class IncrementalDeliverySpec extends Specification {
 
         when:
         state.release.countDown()
-        List<Map> rest = events(reader.text)
+        // one deadline for the whole of it, as a comment would start the read timeout again
+        List<Map> rest = events(CompletableFuture.supplyAsync { reader.text }.get(10, TimeUnit.SECONDS))
 
         then: "the fragment and the end of the stream follow, and no comment after it"
         rest.findAll { it.event } == [
