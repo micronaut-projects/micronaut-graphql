@@ -20,6 +20,7 @@ import io.micronaut.sourcegen.model.TypeDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -33,10 +34,7 @@ import java.util.Set;
  */
 final class JavaTypeSyntax {
 
-    /**
-     * The classes of {@code java.lang} that a type may name without their package.
-     */
-    private static final Set<String> LANG_TYPES = Set.of("String", "Integer", "Double", "Boolean", "Object");
+    private static final String LANG_PACKAGE = "java.lang.";
     private static final Set<String> PRIMITIVES = Set.of("boolean", "byte", "short", "char", "int", "long", "float", "double");
 
     private final String text;
@@ -56,10 +54,16 @@ final class JavaTypeSyntax {
 
     /**
      * @param name the name of a Java type
-     * @return the name, with its package if it is one of the classes of {@code java.lang} that need none
+     * @return the name, with its package if it is a class of {@code java.lang}, or one nested in it, which needs none
      */
     static String qualify(String name) {
-        return LANG_TYPES.contains(name) ? "java.lang." + name : name;
+        int nested = name.indexOf('.');
+        return isLangType(nested < 0 ? name : name.substring(0, nested)) ? LANG_PACKAGE + name : name;
+    }
+
+    private static boolean isLangType(String name) {
+        Class<?> type = Class.forName(Object.class.getModule(), LANG_PACKAGE + name);
+        return type != null && Modifier.isPublic(type.getModifiers());
     }
 
     /**
