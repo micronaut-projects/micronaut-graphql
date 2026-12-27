@@ -75,6 +75,8 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "long"                     | "BigInteger"    | "10"                       | false     | '10'
         "long"                     | "BigDecimal"    | "1e2"                      | false     | '100'
         "java.math.BigInteger"     | "BigDecimal"    | "1.50e2"                   | false     | '150'
+        "java.math.BigInteger"     | "BigDecimal"    | "1e99"                     | false     | '1' + '0' * 99
+        "java.math.BigInteger"     | "BigDecimal"    | "10e399"                   | false     | '1E+400'
         "long"                     | "Float"         | "1e2"                      | false     | '100'
         "java.math.BigDecimal"     | "BigDecimal"    | "1e2"                      | true      | '1E+2'
         "java.util.Optional<java.time.LocalDate>" | "Date" | "2020-01-31"         | true      | '"2020-01-31"'
@@ -176,6 +178,20 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.lang.Long"           | "BigDecimal"    | "ten"              | true   | true      | '"ten"'              | "not a number"
         "java.lang.Long"           | "Date"          | "ten"              | true   | true      | '"ten"'              | "not an integer"
         "java.time.LocalDate"      | "Long"          | "ten"              | true   | true      | '"ten"'              | "not a java.time.LocalDate: Text 'ten'"
+    }
+
+    void "a default value out of the range of the scalar or of the type fails the build: #type on #scalar, #value"() {
+        expect:
+        refusals(type, scalar, value, "1", false, false).every { it != null && it.contains("of type " + scalar + ": " + message) }
+
+        where:
+        type                   | scalar       | value    | message
+        "java.math.BigDecimal" | "Float"      | "1e400"  | "out of the range of the type Float"
+        "java.math.BigInteger" | "Float"      | "1e400"  | "out of the range of the type Float"
+        "double"               | "BigDecimal" | "1e400"  | "out of the range of a double"
+        "float"                | "Float"      | "1e39"   | "out of the range of a float"
+        "long"                 | "BigDecimal" | "1e19"   | "out of the range of a long"
+        "java.math.BigInteger" | "BigDecimal" | "1e1000" | "an integer of more than 1000 digits"
     }
 
     void "a default value of a type that has no scalar to rename fails the build under a scalar of the application: #type on #scalar"() {
