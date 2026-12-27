@@ -1,0 +1,187 @@
+This page shows how to move the code of an application from Micronaut GraphQL Tools 2.x (the `io.micronaut.graphql.tools` package) to Micronaut GraphQL 6.0. The configuration keys and error codes are in <<migration-tools-reference, Moving from Micronaut GraphQL Tools>>.
+
+The build, the SDL files and the arguments work as in <<migration-graphql-java-tools, Moving from graphql-java-tools>>: remove the `io.micronaut.graphql.tools` dependencies and follow that page. The tables below list what is particular to Tools. <<tools-silent-changes, Three changes>> are found neither by the compiler nor at the start.
+
+== Resolvers and parameters
+
+[cols="1,1"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0
+
+|`@GraphQLRootResolver`, `QueryResolver`, `MutationResolver`, `SubscriptionResolver`
+|`@GraphQLApi` on the class, and `@Query`, `@Mutation` or `@Subscription` on each method. A method without one of them is no resolver.
+
+|`@GraphQLTypeResolver(Book.class)`, `TypeResolver<Book>`
+|`@GraphQLApi` on the class, `@Field` on each method and `@Source Book` on the parameter that takes the book
+
+|`@GraphQLSchemaCoordinate("Book.summary")`
+|`@Field("summary")`, or for a root field the value of `@Query`, `@Mutation` or `@Subscription`. For `Interface.field`, one `@Field` method for each object type that implements the interface.
+
+|A contract interface with the annotations
+|The method annotations can stay on the interface (<<resolver-contracts, Resolver contracts>>), but the class that implements it needs `@GraphQLApi` itself.
+
+|`@GraphQLArgument("from")`
+|`@Argument("from")`
+
+|`@GraphQLContextValue("key")`
+|`@ContextValue("key")`. Values are not looked up by their type: in place of `byType`, give a key.
+
+|A `DataLoader<K, V>` parameter, matched by its `@Named` or its types
+|A `DataLoader<K, V>` parameter, matched by its name: replace `@Named` with `@Argument`, see <<tools-batch-loading, Batch loading>>
+
+|A `MutableHttpResponse` parameter
+|A api:graphql.GraphQLRequest[] parameter and its `getHttpResponse()`
+|===
+
+== Models and inputs
+
+[cols="1,1"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0
+
+|`@GraphQLInput`, `@GraphQLType`, `@GraphQLModels`
+|`@Introspected` or `@Serdeable`. For classes of another module, `@Introspected(classes = ...)`.
+
+|`@GraphQLType(name = "Book")`, `@GraphQLField("class")` on a property or enum constant
+|`@GraphQLName("Book")`, `@GraphQLName("class")`
+
+|A `@GraphQLField` method of a model class that takes arguments
+|A `@Field` method with a `@Source` parameter
+
+|`@GraphQLIgnore`
+|`@GraphQLIgnore` of `io.micronaut.graphql.annotation`
+
+|`ArgumentValue<T>`: `isOmitted()`, `isNull()`, `isPresent()`, `orElse(other)`
+|api:graphql.InputValue[]: the same
+
+|`ArgumentValue.ofNullable(value)`
+|`InputValue.of(value)`
+
+|`getValue()`
+|`orElse(null)`
+
+|`getRequired()`, which also fails for an explicit `null`
+|`Objects.requireNonNull(value.get())`, as `get()` fails only for an omitted value
+
+|`hasValue()`, `asOptional()`
+|`isPresent() && !isNull()`, `Optional.ofNullable(value.orElse(null))`
+|===
+
+[[tools-batch-loading]]
+== Batch loading
+
+Tools finds the batch loader beans and creates the registry. In 6.0, write a `@Batched` `@Field` method (<<batched-fields, Batched fields and DataLoaders>>), or keep the loader and register it under a name in a api:graphql.DataLoaderRegistrar[] bean (<<data-loaders, Using DataLoaders>>). A resolver takes it by that name: the name of the parameter, or the value of `@Argument`. Tools named a loader by its `@Named` qualifier, or else its class name with a lower-case first letter. Return the names from `getDataLoaderNames()` in every registrar, so that a parameter with a wrong name fails when the schema is built, rather than with its field.
+
+== Context, errors and extension points
+
+[cols="1,1"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0
+
+|`GraphQLContextContributor`, `GraphQLExecutionInputContributor`
+|A api:graphql.GraphQLInterceptor[] bean that calls `request.configureExecutionInput` (<<interceptors, Interceptors>>)
+
+|`GraphQLErrorsCustomizer`
+|A api:graphql.GraphQLInterceptor[] bean that changes the result of `chain.proceed`
+
+|`GraphQLExceptionMapper`
+|A `@GraphQLError` method, or a api:graphql.GraphQLExceptionHandler[] bean (<<exception-handlers, Typed exception handlers>>)
+
+|`GraphQLScalarMapping`
+|A api:graphql.binding.GraphQLScalarProvider[] bean
+
+|`SchemaDirective`, `GraphQLRuntimeWiringCustomizer`
+|A api:graphql.binding.RuntimeWiringConfigurer[] bean, which registers a `SchemaDirectiveWiring` under the name of its directive
+
+|`GraphQLTypeDefinitionRegistryCustomizer`, `GraphQLSchemaCustomizer`
+|A api:graphql.binding.TypeDefinitionRegistryConfigurer[] or api:graphql.binding.ExecutableSchemaFactory[] bean. A factory turns off the check for directives without a wiring.
+
+|`GraphQLFieldFetcherDecorator`
+|A api:graphql.binding.GraphQLFieldDecorator[] bean
+
+|`GraphQLBuilderCustomizer`
+|No hook on the builder: an `Instrumentation` bean, or a `GraphQL` bean of your own (<<graphql-bean, Configuring the GraphQL Bean>>)
+|===
+
+== Client and generated code
+
+[cols="1,1"]
+|===
+|Micronaut GraphQL Tools |Micronaut GraphQL 6.0
+
+|The annotations of `io.micronaut.graphql.tools.client.annotation`
+|Those of `io.micronaut.graphql.client.annotation` (<<client, Declarative GraphQL Client>>), with a copy of the schema of the service in `src/main/resources/graphql-client`
+
+|`@GraphQLOperation("bookById")`, the name of an operation in a file
+|`@GraphQLOperation(documentName = "bookById")`, the name of the file, and `operationName` for a file with several operations
+
+|`@GraphQLOperation` without a value, for the operation named like the method
+|No default: give `documentName` or the document
+
+|`name`, `method = Method.GET`, `payload = Payload.DATA`
+|`operationName`, `useGet = true`, `@GraphQLPath("")`
+
+|`timeout`
+|No timeout for each method. The HTTP client has its `read-timeout`.
+
+|`getData()`, `getErrors()` of `GraphQLResponse`
+|`data()`, `errors()`
+
+|`dataOrThrow()`, `requireData()`, the HTTP response of a `GraphQLResponse`
+|No equivalent. A method that returns the value itself throws api:graphql.client.GraphQLClientException[] for errors.
+
+|`GraphQLHttpClient`, for a request that is built at run time
+|No equivalent
+
+|A generated client interface and request classes
+|The <<build-plugins, build plugins>> generate records only. Write the interface: a method has `@GraphQLOperation(GetBookQuery.DOCUMENT)` and `@GraphQLPath("")`, and returns the record. A selection of a union or an interface is one record with the fields of all its types.
+
+|Generated server types and resolver interfaces
+|No equivalent. Keep the generated sources as your own and change their annotations.
+|===
+
+[[tools-silent-changes]]
+== Changes that neither the compiler nor the start reports
+
+=== A directive that changes the value of a field
+
+By default, Tools runs the whole operation on the `blocking` executor. 6.0 moves each synchronous resolver method instead, so the data fetcher of such a method returns a `CompletableFuture`, not the value, and a `SchemaDirectiveWiring` that reads what the fetcher returns gets the future. One that checks the type of the value leaves it as it is. One that makes a string of it, as here, answers `JAVA.UTIL.CONCURRENT.COMPLETABLEFUTURE@...` without an error:
+
+snippet::io.micronaut.graphql.docs.UppercaseDirective[project-base="docs-examples/guide", tags="before", languages="java,kotlin,groovy"]
+<1> With Tools this was the value of the field.
+
+Wrap the data fetcher with `graphql.schema.DataFetcherFactories`, which applies your function to the value of a future when it is there. The same goes for a api:graphql.binding.GraphQLFieldDecorator[].
+
+snippet::io.micronaut.graphql.docs.UppercaseDirective[project-base="docs-examples/guide", tags="after", languages="java,kotlin,groovy"]
+<1> Called with the value.
+
+=== Code that now runs on an event loop
+
+By default, Tools runs every resolver method on the `blocking` executor. In 6.0 a method that returns a `CompletionStage` or a publisher, a Kotlin `suspend` function and a `@NonBlocking` method run on the thread that calls them, which for an HTTP request can be an event loop (<<annotated-resolvers, Resolver methods>>). What they do before they return or suspend, such as a database query, then blocks that loop.
+
+snippet::io.micronaut.graphql.docs.MigrationApi[project-base="docs-examples/guide", tags="before", languages="java,kotlin,groovy"]
+<1> An event loop thread for this root field.
+
+Name the executor, on the method or on its class:
+
+snippet::io.micronaut.graphql.docs.MigrationApi[project-base="docs-examples/guide", tags="after", languages="java,kotlin,groovy"]
+<1> Runs on the `blocking` executor.
+
+With `graphql.execution.timeout` set, an operation also starts off the event loop. A field still runs on the thread that completed the value of its parent.
+
+[configuration]
+----
+graphql:
+  execution:
+    timeout: 30s
+----
+
+The batch function of a loader that you keep runs on the thread that dispatches it, and `@ExecuteOn` on the loader bean, which Tools reads, does nothing in 6.0. Move what blocks to an executor in the function, or write a `@Batched` method, which runs like other resolver methods.
+
+=== A schema that cannot be built
+
+Tools built the schema at the start, so a scalar that no bean registers or a directive without a wiring stopped the application. 6.0 builds it for the first request (<<schema-errors, When the schema is built>>): the application starts, answers every GraphQL request with `500 Internal Server Error` and logs the reason. A bean that is created at the start and takes the `GraphQL` bean makes the start fail again:
+
+snippet::io.micronaut.graphql.docs.SchemaCheck[project-base="docs-examples/guide", tags="clazz", languages="java,kotlin,groovy"]
+<1> Created when the application starts.
+<2> To create the `GraphQL` bean, the schema is built.

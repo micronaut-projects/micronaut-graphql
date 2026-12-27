@@ -5,6 +5,7 @@ breaks: Breaking Changes
 migration: Upgrading from 5.x
 migration-graphql-java-tools: Moving from graphql-java-tools
 migration-graphql-spqr: Moving from GraphQL SPQR
+migration-tools-code: Moving code from Micronaut GraphQL Tools
 migration-tools-reference: Moving from Micronaut GraphQL Tools
 quickStart: Quick Start
 setup: Setup
