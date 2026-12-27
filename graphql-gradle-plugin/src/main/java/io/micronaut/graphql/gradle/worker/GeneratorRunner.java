@@ -34,9 +34,14 @@ import org.gradle.api.logging.Logging;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Runs the generator for the work actions, in the worker class loader.
@@ -130,6 +135,7 @@ final class GeneratorRunner {
         }
         ClientGenerator.Result result;
         try {
+            Map<String, String> classpathScalars = loadClasspathScalars(parameters.getScalarsClasspath());
             result = ClientGenerator.generate(new ClientGeneratorConfig(
                 schema,
                 operations,
@@ -141,7 +147,7 @@ final class GeneratorRunner {
                 NullabilityMode.parse(parameters.getNullability().get()),
                 parameters.getFailOnUnmappedScalars().get(),
                 parameters.getStyle().get()
-            ));
+            ), classpathScalars);
         } catch (GraphQLSourceException e) {
             throw new GradleException(e.getMessage());
         }
@@ -149,6 +155,31 @@ final class GeneratorRunner {
         ClientGenerator.clean(outputDirectory, result.files());
         result.warnings().forEach(warning -> LOG.warn("warning: {}", warning));
         LOG.info("Generated {} GraphQL client source file(s)", result.files().size());
+    }
+
+    private static Map<String, String> loadClasspathScalars(FileCollection classpath) {
+        if (classpath.isEmpty()) {
+            return Map.of();
+        }
+        List<URL> urls = new ArrayList<>();
+        for (File file : classpath.getFiles()) {
+            if (!file.exists()) {
+                continue;
+            }
+            try {
+                urls.add(file.toURI().toURL());
+            } catch (MalformedURLException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        if (urls.isEmpty()) {
+            return Map.of();
+        }
+        try (URLClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), null)) {
+            return ClientGeneratorConfig.loadClasspathScalars(loader);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to scan compile classpath for " + ClientGeneratorConfig.SCALARS_RESOURCE, e);
+        }
     }
 
     private static List<Path> paths(FileCollection files) {

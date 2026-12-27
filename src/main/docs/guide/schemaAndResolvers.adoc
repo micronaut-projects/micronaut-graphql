@@ -1,0 +1,7 @@
+This section covers defining GraphQL schemas and wiring resolvers in Micronaut GraphQL.
+
+* <<annotated-resolvers, Annotated Resolvers>> — schema-first resolvers with `@GraphQLApi`, `@Query`, `@Mutation`, `@Subscription`, and `@Field`.
+* <<code-first, Code-first Schemas>> — generating SDL from Java, Kotlin, or Groovy types at compile time.
+* <<scalars, Scalars>> — built-in, extended, and custom GraphQL scalars.
+* <<data-loaders, Using DataLoaders>> — batching field lookups with `@Batched` and `DataLoaderRegistrar`.
+* <<graphql-bean, Configuring the GraphQL Bean>> — direct GraphQL Java `GraphQL` bean wiring.

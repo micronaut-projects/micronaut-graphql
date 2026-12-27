@@ -14,6 +14,8 @@ micronautBom {
             p.name.contains('hello-world') ||
             p.name.startsWith('test-suite-') ||
             p.name.startsWith('benchmarks') ||
-            p.path.startsWith(':docs-examples')
+            p.path.startsWith(':docs-examples') ||
+            p.name == 'micronaut-graphql-gradle-plugin' ||
+            p.name == 'micronaut-graphql-maven-plugin'
     } as Spec<org.gradle.api.Project>)
 }

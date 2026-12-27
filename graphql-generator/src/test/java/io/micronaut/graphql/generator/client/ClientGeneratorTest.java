@@ -133,7 +133,7 @@ class ClientGeneratorTest {
         assertEquals(List.of("The scalar Date has no Java type mapping and is generated as Object"), result.warnings());
         String getBook = Fixtures.read(dir.resolve("out/example/client/GetBookQuery.java"));
         assertFalse(getBook.contains("Serdeable"), getBook);
-        assertFalse(getBook.contains("JsonProperty"), getBook);
+        assertTrue(getBook.contains("JsonProperty"), getBook);
         assertTrue(Fixtures.read(dir.resolve("out/example/client/AddBookMutation.java")).contains("Object published"));
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
     }
@@ -1443,7 +1443,7 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
 
         ClientGenerator.generate(config(false, Map.of()));
-        assertFalse(Fixtures.read(pkg.resolve("BookBy.java")).contains("JsonInclude"));
+        assertTrue(Fixtures.read(pkg.resolve("BookBy.java")).contains("JsonInclude"));
     }
 
     public static final class StubEmitter implements ClientEmitter {

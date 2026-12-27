@@ -28,6 +28,7 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Supplies the scalars of this module. It has the lowest precedence, so that a provider of higher
@@ -43,9 +44,9 @@ final class ExtendedScalarsProvider implements GraphQLScalarProvider {
     private static final List<GraphQLScalarType> SCALARS = List.of(
             // toString of Year and YearMonth does not write a year as parse reads it
             IsoCoercing.scalar("YearMonth", "An ISO-8601 month of a year, such as 2026-12",
-                    YearMonth.class, YearMonth::parse, DateTimeFormatter.ofPattern("uuuu-MM")::format),
+                    YearMonth.class, YearMonth::parse, DateTimeFormatter.ofPattern("uuuu-MM", Locale.ROOT)::format),
             IsoCoercing.scalar("Year", "An ISO-8601 year, such as 2026",
-                    Year.class, Year::parse, DateTimeFormatter.ofPattern("uuuu")::format),
+                    Year.class, Year::parse, DateTimeFormatter.ofPattern("uuuu", Locale.ROOT)::format),
             IsoCoercing.scalar("Duration", "An ISO-8601 duration of time, such as PT1H30M",
                     Duration.class, Duration::parse, Duration::toString),
             IsoCoercing.scalar("Period", "An ISO-8601 period of years, months and days, such as P1Y2M3D",

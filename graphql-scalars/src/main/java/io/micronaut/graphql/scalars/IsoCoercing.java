@@ -41,6 +41,7 @@ import java.util.function.Function;
  *              for a number that overflows, for one that is not valid
  * @param print writes the string
  * @param <T>   the Java type
+ * @since 6.0.0
  */
 @Internal
 record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
@@ -121,8 +122,17 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
     }
 
     private String expected(Object actual) {
-        String text = String.valueOf(actual);
-        return "Expected an ISO-8601 " + name + " but was "
-                + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+        String text;
+        if (actual == null) {
+            text = "null";
+        } else if (actual instanceof CharSequence cs) {
+            text = cs.length() > MAX_DESCRIBED ? cs.subSequence(0, MAX_DESCRIBED) + "..." : cs.toString();
+        } else if (actual instanceof Number || actual instanceof Boolean) {
+            text = String.valueOf(actual);
+        } else {
+            String simple = actual.getClass().getSimpleName();
+            text = simple.isEmpty() ? actual.getClass().getName() : simple;
+        }
+        return "Expected an ISO-8601 " + name + " but was " + text;
     }
 }
