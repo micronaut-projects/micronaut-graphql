@@ -86,7 +86,7 @@ final class ClientTypenames {
      * The braces of a document, and what may hold others: block strings, strings and comments.
      */
     private static final Pattern BRACES = Pattern.compile("""
-        \"""(?s:.*?)(?<!\\\\)\"""|"(?:[^"\\\\]++|\\\\.)*+"|#[^\\r\\n]*+|[{}]""");
+        \"""[^"\\\\]*+(?:(?:\\\\\"""|\\\\|"(?!""))[^"\\\\]*+)*+\"""|"(?:[^"\\\\]++|\\\\.)*+"|#[^\\r\\n]*+|[{}]""");
     private static final Set<String> TEXTS = Set.of("java.lang.String", "java.lang.CharSequence", "io.micronaut.json.tree.JsonNode");
     /**
      * The members that name the class of a value whose {@code __typename} is not that of a subtype.
@@ -214,11 +214,21 @@ final class ClientTypenames {
         if (spot.node() instanceof Field field) {
             return text.substring(offset(field), offset(spot.selectionSet())) + "{ " + selections + " }";
         }
-        String condition = (spot.typeCondition() == null ? "" : "on " + spot.typeCondition().getName() + " ")
-            // the only @defer that is left is one that never defers
-            + directives(spot).filter(directive -> !directive.getName().equals("defer"))
-            .map(directive -> AstPrinter.printAst(directive) + " ").distinct().collect(Collectors.joining());
+        String type = spot.typeCondition() == null ? "" : "on " + spot.typeCondition().getName() + " ";
+        String directives = copied((DirectivesContainer<?>) spot.node());
+        String ofFragment = spot.node() instanceof FragmentSpread spread ? copied(checker.fragment(spread)) : "";
+        if (!directives.isEmpty() && !ofFragment.isEmpty()) {
+            // a directive may be allowed only once in a place, and the spread and its fragment are two
+            return "... " + directives + "{ ... " + type + ofFragment + "{ " + selections + " } }";
+        }
+        String condition = type + directives + ofFragment;
         return condition.isEmpty() ? selections : "... " + condition + "{ " + selections + " }";
+    }
+
+    private static String copied(DirectivesContainer<?> node) {
+        // the only @defer that is left is one that never defers
+        return node.getDirectives().stream().filter(directive -> !directive.getName().equals("defer"))
+            .map(directive -> AstPrinter.printAst(directive) + " ").collect(Collectors.joining());
     }
 
     /**
