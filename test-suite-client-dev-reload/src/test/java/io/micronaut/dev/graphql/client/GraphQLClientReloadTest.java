@@ -513,6 +513,31 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void theDeletionOfTheFileThatADocumentIsALinkToIsFollowed() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource("shared/query.graphql", DOCUMENT);
+            // a link to a link, neither of which the runtime watches
+            Path directory = Files.createDirectories(project.resolve("clients"));
+            Files.writeString(directory.resolve("schema.graphqls"), SCHEMA);
+            Files.createSymbolicLink(directory.resolve("query.graphql"), Path.of("../src/main/resources/shared/query.graphql"));
+            Files.createSymbolicLink(directory.resolve("book.graphql"), Path.of("query.graphql"));
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=clients");
+            startSources(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            Path document = project.resolve("src/main/resources/shared/query.graphql");
+            Files.delete(document);
+            harness.runtime().changed(Set.of(), Set.of(document));
+            await("The client has no document", () -> harness.runtime().lastFailure().isPresent());
+
+            Files.writeString(document, CHANGED_DOCUMENT);
+            harness.runtime().changed(Set.of(document), Set.of());
+            await("The client has its document again", () -> harness.runtime().lastFailure().isEmpty());
+            assertEquals("changed", title(harness));
+        }
+    }
+
+    @Test
     void aDocumentOutsideTheDirectoryThatAnOperationNamesIsFollowed() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.resource(SCHEMA_FILE, SCHEMA);

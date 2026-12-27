@@ -95,6 +95,11 @@ final class DevelopmentGraphQLClientReloader {
      */
     private static final String DIRECTORY_OPTION = "micronaut.graphql.client.dir";
 
+    /**
+     * How many symbolic links to a file that is gone are followed: they may lead to each other.
+     */
+    private static final int MAX_LINKS = 8;
+
     private final BeanContext beanContext;
     private final ChangedFilesCompiler compiler;
     private final Path projectDir;
@@ -198,17 +203,33 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     /**
-     * @return The path with its symbolic links followed. That of a file that was deleted is found by the closest directory
-     * that is still there
+     * @return The path with its symbolic links followed. That of a file that was deleted, or of a link to one, is found by
+     * the closest directory that is still there
      */
     private static Path realPath(Path path) {
+        return realPath(path, MAX_LINKS);
+    }
+
+    private static Path realPath(Path path, int links) {
         Path absolute = path.toAbsolutePath().normalize();
         try {
             return absolute.toRealPath();
         } catch (IOException _) {
-            // deleted: its directory may still be there
             Path directory = absolute.getParent();
-            return directory == null ? absolute : realPath(directory).resolve(directory.relativize(absolute));
+            if (directory == null) {
+                return absolute;
+            }
+            Path real = realPath(directory, links).resolve(directory.relativize(absolute));
+            if (links > 0 && Files.isSymbolicLink(real)) {
+                try {
+                    // the file that it leads to was deleted
+                    return realPath(real.resolveSibling(Files.readSymbolicLink(real)), links - 1);
+                } catch (IOException _) {
+                    // deleted since
+                    return real;
+                }
+            }
+            return real;
         }
     }
 
