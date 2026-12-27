@@ -31,7 +31,7 @@ public class NoticeInput {
         this.text = text;
     }
 
-    @GraphQLName("message")
+    @GraphQLName(value = "text", input = "message")
     @NotBlank
     public String getText() {
         return text;
