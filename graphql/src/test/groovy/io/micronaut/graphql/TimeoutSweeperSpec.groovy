@@ -258,6 +258,35 @@ class TimeoutSweeperSpec extends Specification {
         stopped.get() == 1
     }
 
+    void "what works on a pending value is stopped once the value is ended, when the stopper takes nothing"() {
+        given:
+        TimeoutSweeper refused = new TimeoutSweeper(Duration.ofMillis(50), TimeoutSweeper.defaultCompleter(), Duration.ofMillis(500),
+                { Runnable task -> throw new RejectedExecutionException("full") } as Executor)
+        Queue<String> calls = new ConcurrentLinkedQueue<>()
+        CountDownLatch stopped = new CountDownLatch(1)
+
+        when:
+        refused.watch(new CompletableFuture<>(), timeout, { type -> calls.add(type as String) }, {
+            calls.add("stopped")
+            stopped.countDown()
+        })
+        if (closing) {
+            refused.close()
+        }
+
+        then:
+        stopped.await(5, TimeUnit.SECONDS)
+        calls as List == [ended, "stopped"]
+
+        cleanup:
+        refused.close()
+
+        where:
+        timeout                | closing || ended
+        Duration.ofMillis(200) | false   || "TIMEOUT"
+        Duration.ofHours(1)    | true    || "UNAVAILABLE"
+    }
+
     void "an operation whose completion blocks does not hold up the timeout of another"() {
         given:
         TimeoutSweeper sweeper = new TimeoutSweeper(Duration.ofMillis(50), TimeoutSweeper.defaultCompleter())

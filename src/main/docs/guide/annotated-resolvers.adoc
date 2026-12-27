@@ -136,6 +136,21 @@ tasks.named("compileGroovy") {
 }
 ----
 
+== Reviewing resolver changes
+
+The processor lists the resolver methods of each module, schema-first or code-first, in `META-INF/micronaut/graphql/generated/<module>/resolvers.txt`, one sorted line for each field that a method resolves. Compare the file of two builds to see a change that the schema does not show, such as another access rule, or a method that moved to another class. Set the `micronaut.graphql.module` option: without it, the directory changes with the names of the `@GraphQLApi` classes.
+
+[source,diff]
+----
+ Book.author = example.BookApi#author(java.util.List) @Batched(50) @ExecuteOn("io")
+-Query.book = example.BookApi#book(java.lang.String) @Secured["ROLE_ADMIN"]
++Query.book = example.BookApi#book(java.lang.String) @Secured["ROLE_USER"]
+-Query.count = example.BookApi#count()
++Query.count = example.CountApi#count()
+----
+
+A line shows the access rule that applies to the method, its own or else that of its class, and the executor of `@ExecuteOn`. Their values are in quotes, with the escapes of a Java string for a quote, a backslash, a line break and any other character that is not visible. A placeholder, such as `${app.role}`, is not resolved. A field without a line is read from a property, or resolved by a dependency, whose own file lists it. The application does not read the file.
+
 [[recompiling-sdl]]
 == Recompiling when an SDL file changes
 
@@ -196,7 +211,7 @@ An added file is found by scanning the classpath directory that holds the module
 For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the schema is built, the application merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans and finding each listed signature among their executable methods. That skips the discovery of the resolver methods from their annotations: which methods resolve which fields is read from the generated class, rather than worked out from the annotations of every method of every `@GraphQLApi` bean. A large schema is split over several methods and classes, so that a schema of any size compiles.
 
 [[schema-errors]]
-The schema is built when the `GraphQL` bean is first used, which is for the first request, not when the application starts. When it cannot be built, for example because an SDL file changed since its module compiled or a directive has no wiring, the application starts, but every GraphQL request is answered with `500 Internal Server Error`, and the log has the reason. A test that gets the `GraphQL` bean from the application context finds such an error before the application is deployed.
+The schema is built when the `GraphQL` bean is first used, which is for the first request, not when the application starts. When it cannot be built, for example because an SDL file changed since its module compiled or a directive has no wiring, the application starts, but every GraphQL request is answered with `500 Internal Server Error`, and the log has the reason. A test that gets the `GraphQL` bean from the application context finds such an error before the application is deployed. With <<field-timeouts, `graphql.execution.field-timeouts`>> set, the schema is built at startup, to check the names, and the start fails instead.
 
 The application parses SDL files only when:
 

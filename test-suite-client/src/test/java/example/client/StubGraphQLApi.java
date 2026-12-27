@@ -57,6 +57,11 @@ public class StubGraphQLApi {
             events.append("event: complete\ndata:\n\n");
             return HttpResponse.ok(events.toString()).contentType(MediaType.TEXT_EVENT_STREAM_TYPE);
         }
+        if (query.contains("edition")) {
+            // the variables as received, as a text and again as the fields
+            return graphql(HttpStatus.OK, "{\"data\":{\"edition\":{\"sent\":" + write(write(variables))
+                + ",\"at\":" + write(variables.get("at")) + ",\"reprints\":" + write(variables.get("reprints")) + "}}}");
+        }
         if (query.contains("addBook")) {
             Map<?, ?> input = (Map<?, ?>) variables.get("input");
             return graphql(HttpStatus.OK, "{\"data\":{\"addBook\":{\"id\":\"3\",\"title\":" + write(input.get("title"))
