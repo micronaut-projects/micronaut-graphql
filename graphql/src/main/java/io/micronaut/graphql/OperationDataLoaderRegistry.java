@@ -19,23 +19,24 @@ import io.micronaut.core.annotation.Internal;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
+import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
- * The instrumented data loader registry of an operation. A data loader that was built with instrumentations of the
- * registry calls each of them once. That is settled as the data loader is registered, so that the one that
+ * The data loader registry of an operation, or of an event of a subscription. A data loader that was built with
+ * instrumentations of the registry calls each of them once. That is settled as the data loader is registered, so that the one that
  * {@link #registerAndGet} returns is the one that is dispatched.
  *
  * @since 6.0.0
  */
 @Internal
-final class OperationDataLoaderRegistry extends DataLoaderRegistry {
+class OperationDataLoaderRegistry extends DataLoaderRegistry {
 
-    private final DataLoaderInstrumentation operationInstrumentation;
+    private final @Nullable DataLoaderInstrumentation operationInstrumentation;
 
-    OperationDataLoaderRegistry(DataLoaderInstrumentation instrumentation) {
+    OperationDataLoaderRegistry(@Nullable DataLoaderInstrumentation instrumentation) {
         super(new ConcurrentHashMap<>(), instrumentation);
         this.operationInstrumentation = instrumentation;
     }
@@ -61,6 +62,8 @@ final class OperationDataLoaderRegistry extends DataLoaderRegistry {
     }
 
     private DataLoader<?, ?> once(DataLoader<?, ?> dataLoader) {
-        return OperationDataLoaderInstrumentation.withoutInstrumentationOf(dataLoader, operationInstrumentation);
+        return operationInstrumentation == null
+                ? dataLoader
+                : OperationDataLoaderInstrumentation.withoutInstrumentationOf(dataLoader, operationInstrumentation);
     }
 }
