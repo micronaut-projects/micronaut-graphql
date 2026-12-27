@@ -289,6 +289,33 @@ The value of an `InputValue` is validated by the annotations of its type argumen
 
 Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. The publisher that a `@Subscription` method returns is subscribed to, asked for events and cancelled in that context too. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
 
+[[resolver-contracts]]
+== Resolver contracts
+
+An interface can carry the annotations of the resolver methods, as one can for a controller:
+
+snippet::io.micronaut.graphql.docs.ShelfContract[project-base="docs-examples/guide", tags="clazz"]
+
+The `@GraphQLApi` class that implements it does not repeat them:
+
+snippet::io.micronaut.graphql.docs.ShelfApi[project-base="docs-examples/guide", tags="clazz"]
+<1> A query named `shelf`, with an argument named `first`, as the interface declares it.
+
+The build copies the annotations onto the method of the class, as if they were written there:
+
+* Only from an interface, which must not have `@GraphQLApi` itself, and only for a method that the interface declares with `@Query`, `@Mutation`, `@Subscription` or `@Field`. A class takes nothing from its superclass.
+* All or nothing for each method. The method takes every annotation of `io.micronaut.graphql.annotation` that the method of the interface and its parameters have. If the method of the class, or one of its parameters, has one of these annotations itself, it takes none: to change one, repeat all of them. The build warns if none of those that it has declares a resolver method. So an interface that overrides a method with only a description is not the contract of it, and the build warns of that too.
+* An argument that the interface does not name with `@Argument` or `@GraphQLName` has the name of the parameter of the class.
+* The annotations of other libraries follow their own rules. `@Secured` is inherited. `@RolesAllowed` and `@ExecuteOn` are not, so put them on the class, see <<security, Security and Introspection>>. Annotations of MicroProfile GraphQL that declare a resolver method are not copied. Nor are nullability annotations and Javadoc, so repeat `@Nullable` and the like on the class.
+* A `@GraphQLApi` class that extends another one takes nothing for the methods that the other one has.
+* With kapt, a method of a Kotlin class takes nothing from an interface: repeat the annotations on it, the access annotations included, or use KSP. The build fails otherwise, and names what helps. If it fails only because of an overload that is no resolver method, put `@GraphQLIgnore` on that one.
+* kapt hides a method with a value class in its signature, also one for a type variable of the interface. Use KSP for it, and name the field, as in `@Query("price")`. There is no message if the interface itself has the value class.
+* With KSP, override the methods that the class implements by delegation (`by`).
+* In Groovy, a property does not take the annotations: write the getter of the interface instead. The build fails otherwise.
+* In Python, an abstract base class (`ABC`) is an interface if all of its methods are abstract. A method with annotations of its own still takes those of a parameter that it declares without any. A Python class can also implement a Java interface.
+
+The build fails if two interfaces declare the same resolver method, unless one of them extends the other. It also fails if the arguments are swapped, as when `transfer(@Argument("from") String from, @Argument("to") String to)` of the interface became `transfer(@Argument("to") String to, @Argument("from") String from)` and the class was not changed: the annotations are copied by position, so each parameter would get the value of the other. This needs the names in `@Argument` or `@GraphQLName`. Without them the parameters of the class name the arguments, and a swap is not reported. Nor is it for an interface of a library that was compiled without the names of its parameters.
+
 == Configuration
 
 .src/main/resources/application.yml

@@ -926,4 +926,128 @@ type Shelf {
         "shadowed, resolved by a @Field method" | "Shadowed"  | '@Field(type = "BookPage") int total(@Source SecuredPages.Shadowed<Book> page) { 0 }' | 'The component total of io.micronaut.graphql.processor.SecuredPages$Shadowed has an access annotation, which has no effect, as a @Field method resolves the field BookPage.total'
         "third named, resolved by a @Field method" | "ThreeNamed" | '@Field(type = "BookPage") int total(@Source SecuredPages.ThreeNamed<Book> page) { 0 }' | 'The component third of io.micronaut.graphql.processor.SecuredPages$ThreeNamed has an access annotation, which has no effect, as a @Field method resolves the field BookPage.total'
     }
+
+    void "a method takes the annotations of its contract: #method"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books(first: Int): [Book!]! }
+            type Book { title: String! summary(length: Int): String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            interface Contract<T> {
+                @Query List<T> books(@Argument("first") Integer limit)
+                @Field String summary(@Source T book, @Argument("length") Integer max)
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Contract<Book> {
+                @Override List<Book> books(Integer limit) { [] }
+                $method
+            }
+            """)
+
+        then:
+        definition.executableMethods.find { it.name == 'summary' }.arguments[1].annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument).get() == 'length'
+
+        where:
+        method << ["@Override String summary(Book book, Integer max) { '' }",
+                   "String summary(Book book, Integer max) { '' }",
+                   "@Delegate Contract<Book> other"]
+    }
+
+    void "a contract that a Groovy class does not follow fails the build: #expected"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), 'type Query { transfer(from: ID!, to: ID!): String }')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.graphql.annotation.*
+
+            interface Contract {
+                @Query String transfer(@Argument("from") String source, @Argument("to") String target)
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Contract {
+                @Override String transfer($parameters) { '' }
+            }
+            """)
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains(expected)
+
+        where:
+        parameters               | expected
+        'String to, String from' | 'The parameter to of test.GroovyApi.transfer gets the argument from'
+        'String from'            | "the method 'java.lang.String transfer(java.lang.String, java.lang.String)' must be implemented"
+    }
+
+    void "a property that implements a contract method fails the build: #property"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), 'type Query { prop: String }')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.graphql.annotation.*
+
+            interface Contract {
+                @Query("prop") String getProp()
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Contract {
+                $property
+            }
+            """)
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains('Write the getter getProp')
+
+        where:
+        property << ['String prop = "p"', 'final String prop = "p"']
+    }
+
+    void "a property with a written getter implements a contract method"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), 'type Query { prop: String }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.graphql.annotation.*
+
+            interface Contract {
+                @Query("prop") String getProp()
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Contract {
+                private String prop = "p"
+
+                @Override String getProp() { prop }
+            }
+            ''')
+
+        then:
+        definition.executableMethods.find { it.name == 'getProp' } != null
+    }
 }
