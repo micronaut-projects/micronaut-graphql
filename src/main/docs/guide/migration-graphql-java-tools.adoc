@@ -1,0 +1,84 @@
+This page shows how to move resolvers written for graphql-java-tools (the `graphql.kickstart.tools` package) to the <<annotated-resolvers, annotated resolvers>> of Micronaut GraphQL 6.0. Your SDL files stay. The resolver interfaces become annotations, and the build checks the resolvers against the schema.
+
+You do not have to move at once. An application can still build its own `GraphQL` bean with graphql-java-tools (<<graphql-bean, Configuring the GraphQL Bean>>).
+
+HTTP statuses, media types, limits and batches changed too: see <<migration, Upgrading from 5.x>>.
+
+== Set up the build
+
+Check the <<platform, Platform Requirements>>. Remove `com.graphql-java-kickstart:graphql-java-tools`, and add:
+
+dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
+
+Move the SDL files (`.graphqls`, `.gqls` or `.graphql`) to `src/main/resources/graphql`, and declare the directory as an input of the compilation, see <<recompiling-sdl, Recompiling when an SDL file changes>>. Remove the code that calls `SchemaParser`: the module builds the schema and the `GraphQL` bean.
+
+== Replace the resolver interfaces
+
+|===
+|graphql-java-tools |Micronaut GraphQL
+
+|`GraphQLQueryResolver`
+|`@GraphQLApi` on the class, `@Query` on each method
+
+|`GraphQLMutationResolver`
+|`@GraphQLApi` on the class, `@Mutation` on each method
+
+|`GraphQLSubscriptionResolver`
+|`@GraphQLApi` on the class, `@Subscription` on each method, which returns a `Publisher`
+
+|`GraphQLResolver<Book>`
+|`@GraphQLApi` on the class, `@Field` on each method, `@Source Book` on the parameter that takes the book
+|===
+
+The annotations are in `io.micronaut.graphql.annotation`. `@GraphQLApi` makes the class a singleton. A class that implemented several interfaces can stay one class.
+
+A method is a resolver only if it has an annotation. Put the annotation on the method of the class: resolver annotations are not inherited from an interface. The field name is the method name, or the value of the annotation. No prefix is removed, so `getBooks()` for the field `books` needs `@Query("books")`.
+
+snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="clazz"]
+<1> In place of the resolver interfaces.
+<2> In place of a method of a `GraphQLQueryResolver`.
+<3> `BookInput` is created from the argument `input`.
+<4> In place of a method of a `GraphQLResolver<Book>`. With `@Batched` it takes all the books of a request at once. Without it, it takes one `@Source Book book` and returns one `Author`.
+
+The schema of this example is in <<annotated-resolvers, Annotated Resolvers>>.
+
+== Check the arguments
+
+A parameter binds to the argument of the same name, or to the one that `@Argument("name")` gives. The order of the parameters does not matter. A parameter that names no argument fails the build, and so does an argument that no parameter takes, unless the method takes a `DataFetchingEnvironment`.
+
+A `DataFetchingEnvironment`, a `GraphQLContext` or a `DataLoader` can be at any position, see <<annotated-resolvers, Resolver methods>>. To tell an omitted argument from an explicit `null`, use api:graphql.InputValue[].
+
+== Annotate the models
+
+The module creates an input object with bean introspection, so annotate its class with `@Introspected` or `@Serdeable`. Annotate the classes that resolvers return too, so that their properties are read without reflection:
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide", tags="clazz"]
+
+A property binds to the input field of the same name. Jackson annotations such as `@JsonProperty` do not rename it: use `@GraphQLName`.
+
+A field with no `@Field` method is read from the property of the object. A public field without a getter is not a property, and neither is a method `title()` of a class that is not a record: the build fails and names them. Another method of a model class, such as one with parameters, does not resolve a field: write a `@Field` method instead. A `@Field` method belongs to an object type. For a field that an interface declares, write one for each object type that implements the interface.
+
+Nothing replaces `.dictionary()`. For an interface or union, name the class after the object type, or give it the name with `@GraphQLName`, see <<annotated-resolvers, Interfaces and unions>>.
+
+== Replace the rest
+
+|===
+|What |How
+
+|An exception handler
+|A method annotated with `@GraphQLError`, or a api:graphql.GraphQLExceptionHandler[] bean (<<exception-handlers, Typed exception handlers>>). An exception that nothing handles is masked: the client gets `Internal server error` and an `errorId`.
+
+|Values of the context object
+|A api:graphql.GraphQLInterceptor[] bean puts them in the `GraphQLContext`, and a resolver method takes one with `@ContextValue("key")` (<<interceptors, Interceptors>>)
+
+|A custom scalar
+|A api:graphql.binding.GraphQLScalarProvider[] bean
+
+|A directive with behaviour
+|A api:graphql.binding.RuntimeWiringConfigurer[] bean that registers its `SchemaDirectiveWiring`. Without a wiring for a directive that the schema applies, the schema cannot be built, and no request is answered. List a directive that only adds metadata under `graphql.schema.inert-directives`.
+
+|A data loader
+|`@Batched` on a `@Field` method, or a api:graphql.DataLoaderRegistrar[] bean (<<data-loaders, Using DataLoaders>>)
+|===
