@@ -62,15 +62,25 @@ import java.util.function.Function;
 final class BindableDefaults {
 
     /**
+     * The length of the longest number that the parser of GraphQL Java reads.
+     */
+    static final int MAX_LITERAL = 100;
+
+    /**
      * The {@code @DefaultValue} of MicroProfile GraphQL, which Micronaut GraphQL for MicroProfile
      * gives as {@code @Bindable} when the default is a simple value.
      */
     private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
 
     /**
-     * The most digits that a number scalar of Micronaut GraphQL reads.
+     * The most digits, and the largest scale, that a number scalar of Micronaut GraphQL reads.
      */
     private static final int MAX_DIGITS = 1000;
+
+    /**
+     * The length of the longest string that a number scalar of Micronaut GraphQL reads.
+     */
+    private static final int MAX_LENGTH = MAX_DIGITS + 16;
 
     private BindableDefaults() {
     }
@@ -173,8 +183,8 @@ final class BindableDefaults {
         return switch (scalar) {
             case "String" -> string(raw, javaType);
             case "ID" -> id(raw, stripped, javaType);
-            case "Int", "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
-            case "Float", "BigDecimal" -> number(stripped, javaType);
+            case "Int", "Long", "BigInteger" -> integer(scalar, new BigDecimal(integer(stripped, javaType)), javaType);
+            case "Float", "BigDecimal" -> number(scalar, stripped, javaType);
             case "Boolean" -> bool(stripped);
             case "Date" -> temporal(stripped, LocalDate.class, LocalDate::parse);
             case "Time" -> javaType.getName().equals("java.time.OffsetTime")
@@ -287,28 +297,84 @@ final class BindableDefaults {
      * @return the value as a decimal number, or as an integer if it is one for a Java type of integers:
      * the scalar can be {@code Long} under another name, which reads no other literal
      */
-    private static Value<?> number(String value, ClassElement javaType) {
-        BigDecimal decimal = decimal(value, javaType);
+    private static Value<?> number(String scalar, String value, ClassElement javaType) {
+        BigDecimal decimal = decimal(scalar, value, javaType);
         BigDecimal stripped = decimal.stripTrailingZeros();
-        if (isIntegral(javaType) && stripped.scale() <= 0 && (long) stripped.precision() - stripped.scale() <= MAX_DIGITS) {
-            return new IntValue(inRange(stripped.toBigIntegerExact(), javaType));
+        if (isIntegral(javaType) && stripped.scale() <= 0) {
+            return integer(scalar, stripped, javaType);
         }
-        return new FloatValue(decimal);
+        if (!scalar.equals("Float") && !isInLimits(decimal)) {
+            throw new IllegalArgumentException("a number of more than " + MAX_DIGITS + " digits, or with a larger exponent");
+        }
+        return decimal.toString().length() <= MAX_LITERAL ? new FloatValue(decimal) : longNumber(scalar, decimal, decimal.toString());
     }
 
-    private static BigDecimal decimal(String value, ClassElement javaType) {
+    private static Value<?> integer(String scalar, BigDecimal value, ClassElement javaType) {
+        // before an exponent such as 1e999999999 is expanded to a billion digits
+        if ((long) value.precision() - value.scale() > MAX_DIGITS) {
+            throw new IllegalArgumentException("an integer of more than " + MAX_DIGITS + " digits");
+        }
+        BigInteger integer = inRange(value.toBigIntegerExact(), javaType);
+        if (scalar.equals("Int") && integer.bitLength() >= Integer.SIZE || scalar.equals("Long") && integer.bitLength() >= Long.SIZE) {
+            throw new IllegalArgumentException("out of the range of the type " + scalar);
+        }
+        return integer.toString().length() <= MAX_LITERAL ? new IntValue(integer) : longNumber(scalar, value, integer.toString());
+    }
+
+    /**
+     * @return a number that is too long for a literal as a string, which every number scalar of Micronaut
+     * GraphQL reads, whatever its name; GraphQL Java reads a {@code Float} from a literal only, as a double
+     */
+    private static Value<?> longNumber(String scalar, BigDecimal value, String text) {
+        return scalar.equals("Float") ? new FloatValue(BigDecimal.valueOf(value.doubleValue())) : new StringValue(text);
+    }
+
+    private static BigDecimal decimal(String scalar, String value, ClassElement javaType) {
         BigDecimal decimal;
         try {
             decimal = new BigDecimal(value);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("not a number");
         }
-        boolean isFloat = javaType.getName().equals("float") || javaType.getName().equals("java.lang.Float");
-        boolean infinite = isFloat ? Float.isInfinite(decimal.floatValue()) : Double.isInfinite(decimal.doubleValue());
-        if (infinite && !javaType.getName().equals("java.math.BigDecimal")) {
+        boolean infinite = switch (javaType.getName()) {
+            case "float", "java.lang.Float" -> Float.isInfinite(decimal.floatValue());
+            case "double", "java.lang.Double" -> Double.isInfinite(decimal.doubleValue());
+            default -> false;
+        };
+        if (infinite) {
             throw new IllegalArgumentException("out of the range of a " + javaType.getName());
         }
+        // GraphQL Java reads it as a double, whatever the Java type
+        if (scalar.equals("Float") && Double.isInfinite(decimal.doubleValue())) {
+            throw new IllegalArgumentException("out of the range of the type Float");
+        }
         return decimal;
+    }
+
+    private static boolean isInLimits(BigDecimal decimal) {
+        return decimal.precision() <= MAX_DIGITS && Math.abs((long) decimal.scale()) <= MAX_DIGITS;
+    }
+
+    /**
+     * Whether the scalar of an input field reads a number as a schema file writes it. A scalar of
+     * integers reads no literal with a fraction or an exponent, even if it is an integer, and the
+     * scalar of a Java type of integers can be one, whatever its name.
+     *
+     * @param literal  a number, or a string with one
+     * @param scalar   the name of the scalar
+     * @param declared the declared type of the input field
+     * @return whether the scalar reads it
+     */
+    static boolean isRead(Value<?> literal, String scalar, ClassElement declared) {
+        if (literal instanceof StringValue text) {
+            return text.getValue().length() <= MAX_LENGTH && isInLimits(new BigDecimal(text.getValue()));
+        }
+        return !(literal instanceof FloatValue decimal) || switch (scalar) {
+            case "Float" -> true;
+            case "Int", "Long", "BigInteger" -> false;
+            default -> isInLimits(decimal.getValue()) && (decimal.getValue().stripTrailingZeros().scale() > 0
+                    || !isIntegral(JavaTypes.resolved(JavaTypes.unwrapInput(declared))));
+        };
     }
 
     private static Value<?> bool(String value) {

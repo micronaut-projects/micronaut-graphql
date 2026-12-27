@@ -32,6 +32,7 @@ import graphql.language.ObjectTypeDefinition;
 import graphql.language.ObjectValue;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
+import graphql.language.StringValue;
 import graphql.language.Type;
 import graphql.language.TypeDefinition;
 import graphql.language.TypeName;
@@ -1217,7 +1218,7 @@ final class SchemaValidator {
         if (actual == null) {
             problems.fail(usage, " has no default value in the schema, but the " + annotation + " of " + element.getName() + " gives it "
                     + AstPrinter.printAst(expected) + ". Give the field this default value in the schema file");
-        } else if (!sameValue(expected, actual)) {
+        } else if (!isSameDefault(expected, actual, TypeInfo.typeInfo(field.getType()).getName(), target.type())) {
             problems.fail(usage, " has the default value " + AstPrinter.printAst(actual) + " in the schema, but the " + annotation + " of "
                     + element.getName() + " gives it " + AstPrinter.printAst(expected));
         }
@@ -1240,6 +1241,33 @@ final class SchemaValidator {
             return leftNumber.compareTo(rightNumber) == 0;
         }
         return AstPrinter.printAst(left).equals(AstPrinter.printAst(right));
+    }
+
+    /**
+     * @return whether the default value of a schema file is the one that an annotation gives, and one that the scalar reads
+     */
+    private static boolean isSameDefault(Value<?> expected, Value<?> actual, String scalar, ClassElement type) {
+        if (sameLongNumber(expected, actual, scalar)) {
+            return BindableDefaults.isRead(actual, scalar, type);
+        }
+        return sameValue(expected, actual) && (number(actual) == null || BindableDefaults.isRead(actual, scalar, type));
+    }
+
+    /**
+     * @return whether a default value of {@code @Bindable} is a number that is a string because it is too
+     * long for a literal, and the schema file has the same number, such as {@code 1E+400}
+     */
+    private static boolean sameLongNumber(Value<?> expected, Value<?> actual, String scalar) {
+        if (!(expected instanceof StringValue text) || text.getValue().length() <= BindableDefaults.MAX_LITERAL
+                || scalar.equals(ScalarTypes.STRING) || scalar.equals(ScalarTypes.ID)) {
+            return false;
+        }
+        try {
+            BigDecimal number = actual instanceof StringValue other ? new BigDecimal(other.getValue()) : number(actual);
+            return number != null && number.compareTo(new BigDecimal(text.getValue())) == 0;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static boolean sameFields(List<ObjectField> left, List<ObjectField> right) {
