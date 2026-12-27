@@ -23,10 +23,15 @@ import io.micronaut.dev.manifest.DevManifest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -70,6 +75,7 @@ public final class ChangedFilesCompiler {
      * @param runtime The development runtime
      * @param description What the files are, for the log
      * @param compiled Given the context that runs once the sources compiled, and every file changed since the last time
+     *                 once each is as it was compiled
      */
     public ChangedFilesCompiler(DevRuntime runtime, String description, BiConsumer<BeanContext, List<Path>> compiled) {
         this.runtime = runtime;
@@ -127,11 +133,15 @@ public final class ChangedFilesCompiler {
 
     private void compileChanged() {
         int compilation;
+        List<Path> compiling;
         synchronized (changed) {
             // a file changed from now on asks for another compilation
             requested = false;
             compilation = ++compilations;
+            compiling = List.copyOf(changed);
         }
+        Map<Path, String> contents = new HashMap<>();
+        compiling.forEach(file -> contents.put(file, content(file)));
         runtime.reload();
         if (!awaitCompiled(compilation)) {
             return;
@@ -143,9 +153,25 @@ public final class ChangedFilesCompiler {
                 return;
             }
             files = List.copyOf(changed);
+            if (files.stream().anyMatch(file -> !content(file).equals(contents.get(file)))) {
+                // one saved again was not compiled as it is now: the runtime has yet to tell of that change, which asks for
+                // another compilation, after which they are handed on
+                return;
+            }
             changed.clear();
         }
         runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, files));
+    }
+
+    /**
+     * @return The content of a file, to compare: byte for byte, whatever its encoding. Empty if there is no such file
+     */
+    private static String content(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.ISO_8859_1);
+        } catch (IOException _) {
+            return "";
+        }
     }
 
     /**

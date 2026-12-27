@@ -250,6 +250,44 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void aDocumentSavedAgainWhileTheApplicationRestartsIsNotStale() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource(SCHEMA_FILE, SCHEMA);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            // the start of the generation with the changed document saves the first one again
+            harness.source("example.Editor", """
+                package example;
+
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+
+                @io.micronaut.context.annotation.Context
+                public class Editor {
+                    public Editor() throws java.io.IOException {
+                        Path document = Path.of("%s");
+                        if (Files.readString(document).equals("%s")) {
+                            Files.writeString(document, "%s");
+                        }
+                    }
+                }
+                """.formatted(project.resolve("src/main/resources").resolve(DOCUMENT_FILE).toString().replace('\\', '/'), CHANGED_DOCUMENT, DOCUMENT));
+            startSources(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
+            assertEquals("first", title(harness));
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
     void theDirectoryOfTheCompilerOptionAndASchemaOutsideItAreFollowed() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=src/main/resources/clients/books");

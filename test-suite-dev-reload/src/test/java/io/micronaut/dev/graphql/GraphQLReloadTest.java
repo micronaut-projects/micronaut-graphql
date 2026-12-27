@@ -211,7 +211,7 @@ class GraphQLReloadTest {
                     RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
                         .type("Query", type -> type.defaultDataFetcher(environment -> environment.getField().getName()))
                         .type("Subscription", type -> type.dataFetcher("ticks", environment ->
-                            Flux.interval(Duration.ofMillis(50)).map(tick -> java.util.Map.of("ticks", tick))))
+                            Flux.interval(Duration.ofMillis(50)).onBackpressureDrop().map(tick -> java.util.Map.of("ticks", tick))))
                         .build();
                     return new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(schema), wiring);
                 }
@@ -743,6 +743,43 @@ class GraphQLReloadTest {
             harness.reload();
             assertEquals(generation, harness.generation());
             assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+        }
+    }
+
+    @Test
+    void aSchemaFileSavedAgainWhileTheApplicationRestartsIsNotStale() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            // the start of the generation with the changed schema saves the first one again
+            harness.source("example.Editor", """
+                package example;
+
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+
+                @io.micronaut.context.annotation.Context
+                public class Editor {
+                    public Editor() throws java.io.IOException {
+                        Path schema = Path.of("%s");
+                        String added = "\\n# saved";
+                        String content = Files.readString(schema);
+                        if (content.endsWith(added)) {
+                            Files.writeString(schema, content.substring(0, content.length() - added.length()));
+                        }
+                    }
+                }
+                """.formatted(project.resolve("src/main/resources").resolve(SCHEMA_FILE).toString().replace('\\', '/')));
+            startBooks(harness);
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES + "\n# saved");
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
+        } finally {
+            detachAppender(appender);
         }
     }
 
