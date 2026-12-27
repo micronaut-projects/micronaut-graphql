@@ -17,7 +17,6 @@ package io.micronaut.graphql.tracing;
 
 import graphql.ExecutionResult;
 import graphql.GraphQLContext;
-import graphql.incremental.IncrementalExecutionResult;
 import graphql.execution.DataFetcherResult;
 import graphql.execution.ResultPath;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
@@ -29,6 +28,8 @@ import graphql.execution.instrumentation.parameters.InstrumentationCreateStatePa
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
+import graphql.incremental.IncrementalExecutionResult;
+import graphql.incremental.IncrementalExecutionResultImpl;
 import graphql.language.OperationDefinition;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -51,6 +52,7 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
+import reactor.core.publisher.Flux;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -121,7 +123,11 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         requestState.span = operation != null ? operation.span : null;
         requestState.context = operationContext;
         graphQLContext.put(TRACE_CONTEXT_KEY, operationContext);
-        return SimpleInstrumentationContext.whenCompleted((result, error) -> finish(requestState));
+        return SimpleInstrumentationContext.whenCompleted((result, error) -> {
+            if (!hasPayloads(result)) {
+                finish(requestState);
+            }
+        });
     }
 
     @Override
@@ -145,12 +151,25 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     public CompletableFuture<ExecutionResult> instrumentExecutionResult(ExecutionResult executionResult,
                                                                       InstrumentationExecutionParameters parameters,
                                                                       @Nullable InstrumentationState state) {
-        if (state instanceof State requestState && !(executionResult instanceof IncrementalExecutionResult)) {
+        if (state instanceof State requestState) {
+            if (hasPayloads(executionResult)) {
+                // the fields of the deferred fragments are still fetched: their spans end by the last payload
+                IncrementalExecutionResult incremental = (IncrementalExecutionResult) executionResult;
+                return CompletableFuture.completedFuture(IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
+                        .incrementalItemPublisher(Flux.from(incremental.getIncrementalItemPublisher()).doFinally(signal -> finish(requestState)))
+                        .build());
+            }
             // Aborted executions reach instrumentExecutionResult without completing beginExecution's context.
-            // Keep active spans open across IncrementalExecutionResult while deferred fragments are still running.
             finish(requestState);
         }
         return super.instrumentExecutionResult(executionResult, parameters, state);
+    }
+
+    /**
+     * @return whether the payloads of deferred fragments follow a result
+     */
+    private static boolean hasPayloads(@Nullable ExecutionResult result) {
+        return result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null;
     }
 
     @Override
@@ -228,7 +247,8 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     }
 
     /**
-     * Ends the spans of the fields whose data fetchers were not called, once the execution ends.
+     * Ends the spans of the fields whose data fetchers were not called, once the execution ends,
+     * with its last payload if it defers fragments.
      */
     private static void finish(State requestState) {
         if (!requestState.completed.compareAndSet(false, true)) {

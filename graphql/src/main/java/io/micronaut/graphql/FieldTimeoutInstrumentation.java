@@ -188,14 +188,9 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
 
     private CompletionStage<?> timed(CompletionStage<?> stage, FieldFetch fetch, String coordinate, Duration timeout,
                                      DataFetchingEnvironment environment) {
-        CompletableFuture<?> source;
-        try {
-            source = stage.toCompletableFuture();
-        } catch (UnsupportedOperationException e) {
-            return stage;
-        }
+        CompletableFuture<?> source = future(stage);
         if (source.isDone()) {
-            return stage;
+            return source;
         }
         CompletableFuture<Object> result = new CompletableFuture<>();
         TimeoutSweeper.Entry entry = sweeper.watch(result, timeout, reason -> {
@@ -219,6 +214,26 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
             }
         });
         return result;
+    }
+
+    /**
+     * @return the future of a stage, which completes as the stage does if the stage gives none, as
+     * a stage need not
+     */
+    private static CompletableFuture<?> future(CompletionStage<?> stage) {
+        try {
+            return stage.toCompletableFuture();
+        } catch (UnsupportedOperationException _) {
+            CompletableFuture<Object> future = new CompletableFuture<>();
+            stage.whenComplete((value, error) -> {
+                if (error == null) {
+                    future.complete(value);
+                } else {
+                    future.completeExceptionally(error);
+                }
+            });
+            return future;
+        }
     }
 
     /**

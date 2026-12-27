@@ -4,6 +4,8 @@ import io.micronaut.graphql.generator.Fixtures;
 import io.micronaut.graphql.generator.GraphQLSourceException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -1186,6 +1188,29 @@ class ClientGeneratorTest {
         assertTrue(source.contains("UUID id"), source);
         assertTrue(source.contains("@Nullable OffsetDateTime created"), source);
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"long", "Integer", "java.util.UUID", "byte[]", "java.util.List<java.lang.String[]>[][]",
+        "java.util.Map<java.lang.String, ?>", "java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>",
+        " java.util.Map < String , Object > "})
+    void aScalarMapsToAnyJavaType(String type) {
+        assertEquals(type.strip(), config(false, Map.of("JSON", type)).javaTypeOfScalar("JSON"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a b", "java.util.", "class", "List<", "List<>", "List<String", "List<String>>", "Map<String,>", "String[",
+        "String) { } static { } record A(int", "String; int b", "List<?String>", "String/**/", "@Deprecated String"})
+    void aScalarMapsToNothingThatIsNotAJavaType(String type) throws Exception {
+        Map<String, String> scalars = Map.of("JSON", type);
+        assertThrows(IllegalArgumentException.class, () -> config(false, scalars));
+
+        Path resources = dir.resolve("cp");
+        Fixtures.write(resources, "META-INF/micronaut/graphql/scalars.properties", "# scalars\n" + type + "=JSON\n");
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, null)) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ClientGeneratorConfig.loadClasspathScalars(loader));
+            assertTrue(e.getMessage().startsWith("Invalid Java type in ") && e.getMessage().contains(" at line 2: "), e.getMessage());
+        }
     }
 
     @Test

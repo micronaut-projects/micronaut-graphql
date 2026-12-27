@@ -46,6 +46,7 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLId;
+import io.micronaut.graphql.annotation.GraphQLInputFormat;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -67,6 +68,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -1456,7 +1458,9 @@ final class SchemaGenerator {
             if (ref == null) {
                 return;
             }
-            InputValueDefinition field = inputField(fieldName, ref, description, element, javaType);
+            // an input field with a format of its own is described by that one
+            String described = element.stringValue(GraphQLInputFormat.class, "description").filter(value -> !value.isEmpty()).orElse(description);
+            InputValueDefinition field = inputField(fieldName, ref, described, element, javaType);
             if (field != null) {
                 byName.put(fieldName, field);
             }

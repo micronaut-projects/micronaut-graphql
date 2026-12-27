@@ -63,6 +63,8 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -153,6 +155,26 @@ class FieldTimeoutSpec extends Specification {
         result.data == [async: null, ok: "ok"]
         errors(result) == [["async", "TIMEOUT", timedOut("Query.async")]]
         !pending.done
+    }
+
+    void "a stage that gives no future is timed too, and gives its value or its error in time: #description"() {
+        given:
+        run("graphql.execution.field-timeouts.Query.staged": "200ms")
+
+        when:
+        def answer = start('{ staged ok }')
+        end.call()
+        def result = answer.toCompletableFuture().get(20, TimeUnit.SECONDS)
+
+        then:
+        result.data == [staged: value, ok: "ok"]
+        errors(result)*.get(1) == types
+
+        where:
+        description | end                                                           | value   | types
+        "late"      | { }                                                           | null    | ["TIMEOUT"]
+        "a value"   | { pending.complete("value") }                                 | "value" | []
+        "an error"  | { pending.completeExceptionally(new IllegalStateException()) } | null    | ["INTERNAL_ERROR"]
     }
 
     void "a batched resolver times out each field, and the batch is not cancelled"() {
@@ -859,7 +881,7 @@ class FieldTimeoutSpec extends Specification {
                              loaded: String, alsoLoaded: String, items: [Item],
                              offloadedMono: String, raw: String, stuck: String, gated: Item, opensGate: String,
                              cached: String, cachedLate: String, alsoCached: String,
-                             rawFlow: String, rawBoth: String, contextual: String }
+                             rawFlow: String, rawBoth: String, contextual: String, staged: String }
                 interface Named { batched: String }
                 interface Other { batched: String }
                 interface Chargeable { charge: String }
@@ -913,8 +935,22 @@ class FieldTimeoutSpec extends Specification {
                         .dataFetcher("rawFlow", { environment -> FlowAdapters.toFlowPublisher(untilCancelled()) } as DataFetcher)
                         .dataFetcher("rawBoth", { environment -> new Both(untilCancelled()) } as DataFetcher))
             }
+            builder.type(TypeRuntimeWiring.newTypeWiring("Query")
+                    .dataFetcher("staged", { environment -> withoutFuture(FieldTimeoutSpec.pending) } as DataFetcher))
             builder.type(TypeRuntimeWiring.newTypeWiring("Subscription").dataFetcher("ticks", { environment -> FieldTimeoutSpec.source } as DataFetcher))
         }
+    }
+
+    /**
+     * A stage whose optional operation to give a future is not supported.
+     */
+    private static CompletionStage<String> withoutFuture(CompletionStage<String> stage) {
+        (CompletionStage<String>) Proxy.newProxyInstance(FieldTimeoutSpec.classLoader, [CompletionStage] as Class[], { proxy, method, arguments ->
+            if (method.name == "toCompletableFuture") {
+                throw new UnsupportedOperationException()
+            }
+            method.invoke(stage, arguments)
+        } as InvocationHandler)
     }
 
     // a field is cancelled after it is answered, which may be during the next test: its own latch is counted down

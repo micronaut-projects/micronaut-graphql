@@ -22,6 +22,7 @@ import graphql.execution.ResultPath
 import graphql.incremental.DeferPayload
 import graphql.incremental.DelayedIncrementalPartialResult
 import graphql.incremental.DelayedIncrementalPartialResultImpl
+import graphql.execution.incremental.IncrementalExecutionContextKeys
 import graphql.incremental.IncrementalExecutionResult
 import graphql.incremental.StreamPayload
 import graphql.language.SourceLocation
@@ -697,6 +698,47 @@ class IncrementalDeliverySpec extends Specification {
         slow.parentSpanId == operation.spanId
         slow.traceId == operation.traceId
         operation.endEpochNanos >= slow.endEpochNanos
+    }
+
+    void "the span of a deferred field that starts before the initial result lasts longer than that: until it is #end"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+
+        GraphQLRequest request = GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build()
+        request.configureExecutionInput { it.graphQLContext([(IncrementalExecutionContextKeys.ENABLE_EAGER_DEFER_START): true]) }
+
+        when: "the initial result is given while the deferred field is fetched"
+        IncrementalExecutionResult result = executor.execute(request).toCompletableFuture().join() as IncrementalExecutionResult
+
+        then:
+        state.slowCalls.get() == 1
+        !spans.finishedSpanItems.any { it.name == "Book.slow" }
+
+        when:
+        def subscriber = new BaseSubscriber<DelayedIncrementalPartialResult>() { }
+        result.incrementalItemPublisher.subscribe(subscriber)
+
+        then:
+        !spans.finishedSpanItems.any { it.name == "Book.slow" }
+
+        when:
+        if (end == "cancelled") {
+            subscriber.dispose()
+        } else {
+            state.release.countDown()
+        }
+
+        then:
+        eventually { spans.finishedSpanItems.count { it.name == "Book.slow" } == 1 }
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        end << ["fetched", "cancelled"]
     }
 
     void "deferred stream enforces graphql.execution.timeout and emits a masked timeout error"() {
