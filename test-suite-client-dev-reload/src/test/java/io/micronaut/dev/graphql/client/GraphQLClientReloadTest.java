@@ -530,9 +530,10 @@ class GraphQLClientReloadTest {
             harness.runtime().changed(Set.of(), Set.of(document));
             await("The client has no document", () -> harness.runtime().lastFailure().isPresent());
 
+            int generation = harness.generation();
             Files.writeString(document, CHANGED_DOCUMENT);
             harness.runtime().changed(Set.of(document), Set.of());
-            await("The client has its document again", () -> harness.runtime().lastFailure().isEmpty());
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
             assertEquals("changed", title(harness));
         }
     }
