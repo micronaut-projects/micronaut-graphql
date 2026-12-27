@@ -1772,6 +1772,37 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         ]
     }
 
+    void "a class that is renamed to a possible type of an interface that is not sealed is checked: #description"() {
+        given:
+        schema(RENAMED_SCHEMA)
+        if (inLibrary) {
+            classpath << compiledLibrary('test.Node', 'package test;\n' + RENAMED_TYPES)
+        }
+
+        when:
+        buildBeanDefinition('test.Api', 'package test;\n' + (inLibrary ? '' : RENAMED_TYPES) + RENAMED_API)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("No resolver method or property resolves the field Book.title: test.BookImpl has no property title")
+
+        where:
+        description              | inLibrary
+        "of the compilation"     | false
+        "of a library"           | true
+    }
+
+    void "a class that is renamed to a possible type of an interface that is not sealed is bound to it"() {
+        given:
+        schema(RENAMED_SCHEMA.replace("title: String!", ""))
+
+        when:
+        GeneratedGraphQLModule module = GeneratedModules.load(newJavaParser().generate('test.Api', 'package test;\n' + RENAMED_TYPES + RENAMED_API))
+
+        then:
+        module.typeNames().contains("test.BookImpl=Book")
+    }
+
     void "an object type that a field reaches through an interface, which its Java types resolve, is valid"() {
         given:
         schema('''
@@ -3527,6 +3558,28 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             }
             """
     }
+
+    private static final String RENAMED_SCHEMA = '''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            '''
+
+    private static final String RENAMED_TYPES = '''
+            interface Node { String id(); }
+
+            @io.micronaut.core.annotation.Introspected
+            @io.micronaut.graphql.annotation.GraphQLName("Book")
+            record BookImpl(String id) implements Node {}
+            '''
+
+    private static final String RENAMED_API = '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                java.util.List<Node> search() { return java.util.List.of(); }
+            }
+            '''
 
     private void schema(String sdl) {
         Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)
