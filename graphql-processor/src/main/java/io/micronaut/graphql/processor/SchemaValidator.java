@@ -44,7 +44,6 @@ import graphql.schema.idl.TypeInfo;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.ContextValue;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
