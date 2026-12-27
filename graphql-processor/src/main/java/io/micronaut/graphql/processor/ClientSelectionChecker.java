@@ -60,7 +60,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Checks the return type of a {@code @GraphQLClient} method against the fields selected by its
@@ -71,6 +73,7 @@ import java.util.Set;
 final class ClientSelectionChecker {
 
     private static final int MAX_VARIABLES = 10;
+    private static final Set<String> KNOWN_DIRECTIVES = Set.of("skip", "include", "defer", "stream");
 
     private final ClientOperationChecker parent;
     private final @Nullable GraphQLSchema schema;
@@ -309,7 +312,7 @@ final class ClientSelectionChecker {
      */
     GraphQLCompositeType typeOf(Spot spot) {
         if (spot.outer() == null) {
-            return rootType();
+            return Objects.requireNonNull(rootType(), "The operation was checked to have a type");
         }
         GraphQLCompositeType outer = typeOf(spot.outer());
         if (spot.node() instanceof Field field) {
@@ -519,13 +522,42 @@ final class ClientSelectionChecker {
         Map<String, Selection> fields = new LinkedHashMap<>();
         for (Map.Entry<String, Gathered> entry : gathered.entrySet()) {
             Gathered field = entry.getValue();
-            boolean guaranteed = parents.occurrences().stream()
-                .allMatch(parentOccurrence -> guaranteed(parentOccurrence.conditions(), field.occurrences()));
+            boolean guaranteed = guaranteed(parents, field.occurrences());
+            List<Occurrence> plain = field.occurrences().stream().filter(occurrence -> !hasCustomDirective(occurrence.spot())).toList();
+            boolean certain = guaranteed && (plain.size() == field.occurrences().size() || guaranteed(parents, plain));
             List<Occurrence> withSelections = field.occurrences().stream().filter(o -> o.spot().selectionSet() != null).toList();
             fields.put(entry.getKey(), new Selection(field.name(), field.type(), new Selections(withSelections, parents.depth() + 1),
-                !guaranteed));
+                !guaranteed, certain));
         }
         return fields;
+    }
+
+    /**
+     * @return whether the field, or a fragment around it in its selection set, has a directive that only the schema defines
+     */
+    private boolean hasCustomDirective(Spot field) {
+        return Stream.concat(Stream.of(field), Stream.iterate(field.outer(), Spot::isFragment, Spot::outer))
+            .flatMap(spot -> Stream.concat(Stream.of(spot.node()),
+                spot.node() instanceof FragmentSpread spread ? Stream.of(fragment(spread)) : Stream.empty()))
+            .anyMatch(node -> ((DirectivesContainer<?>) node).getDirectives().stream().anyMatch(ClientSelectionChecker::isCustom));
+    }
+
+    /**
+     * @return whether a directive is one that only the schema defines, whose meaning is not known here
+     */
+    static boolean isCustom(Directive directive) {
+        return !KNOWN_DIRECTIVES.contains(directive.getName());
+    }
+
+    /**
+     * @return the fragment of a spread that was followed
+     */
+    FragmentDefinition fragment(FragmentSpread spread) {
+        return fragments.get(spread.getName());
+    }
+
+    private static boolean guaranteed(Selections parents, List<Occurrence> occurrences) {
+        return parents.occurrences().stream().allMatch(parentOccurrence -> guaranteed(parentOccurrence.conditions(), occurrences));
     }
 
     private static boolean guaranteed(Set<Condition> parentConditions, List<Occurrence> occurrences) {
@@ -714,12 +746,13 @@ final class ClientSelectionChecker {
      * @return the object types that a value of a type may be
      */
     static List<GraphQLObjectType> possibleTypes(GraphQLSchema schema, GraphQLCompositeType type) {
-        return switch (type) {
-            case GraphQLObjectType object -> List.of(object);
-            case GraphQLInterfaceType anInterface -> schema.getImplementations(anInterface);
-            case GraphQLUnionType union -> union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
-            default -> List.of();
-        };
+        if (type instanceof GraphQLInterfaceType anInterface) {
+            return List.copyOf(schema.getImplementations(anInterface));
+        }
+        if (type instanceof GraphQLUnionType union) {
+            return union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+        }
+        return type instanceof GraphQLObjectType object ? List.of(object) : List.of();
     }
 
     private Set<String> syntacticKeys(SelectionSet selectionSet) {
@@ -818,7 +851,16 @@ final class ClientSelectionChecker {
                             String what) {
     }
 
-    record Selection(String name, GraphQLOutputType type, Selections selections, boolean conditional) {
+    /**
+     * What a response has for a key.
+     *
+     * @param name        the name of the field
+     * @param type        its type
+     * @param selections  what is selected of it
+     * @param conditional whether a directive of GraphQL or a type condition may leave it out
+     * @param certain     whether neither these nor a directive that only the schema defines may leave it out
+     */
+    record Selection(String name, GraphQLOutputType type, Selections selections, boolean conditional, boolean certain) {
     }
 
     record Selections(List<Occurrence> occurrences, int depth) {

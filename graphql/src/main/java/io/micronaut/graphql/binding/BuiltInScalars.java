@@ -32,6 +32,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -89,6 +90,8 @@ final class BuiltInScalars {
     static final int MAX_LENGTH = MAX_DIGITS + 16;
 
     private static final int MAX_DESCRIBED = 64;
+
+    private static final String BUT_WAS = " but was ";
 
     private BuiltInScalars() {
     }
@@ -180,18 +183,34 @@ final class BuiltInScalars {
                 case String string -> new BigDecimal(string.trim());
                 default -> null;
             };
-        } catch (NumberFormatException e) {
+        } catch (RuntimeException e) {
+            // not the text of a number, or a Number whose toString fails
             return null;
         }
     }
 
     private static String expected(String what, Object actual) {
-        return "Expected a " + what + " but was " + describe(actual);
+        return "Expected a " + what + BUT_WAS + describe(actual);
     }
 
     private static String describe(Object value) {
         String text = String.valueOf(value);
         return value.getClass().getSimpleName() + " " + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+    }
+
+    /**
+     * @param expected what the scalar writes
+     * @param value    the value of the server that it cannot write
+     * @return the error, which the client receives: it has the type of the value, but not the value
+     */
+    private static CoercingSerializeException unwritable(String expected, Object value) {
+        String type = value.getClass().getSimpleName();
+        if (type.isEmpty()) {
+            // an anonymous class
+            type = value.getClass().getName();
+        }
+        return new CoercingSerializeException("Expected " + expected + BUT_WAS
+                + (value instanceof String ? "a String that is not one" : type));
     }
 
     /**
@@ -213,7 +232,7 @@ final class BuiltInScalars {
         public Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             Object value = convert.apply(dataFetcherResult);
             if (value == null) {
-                throw new CoercingSerializeException(expected(name, dataFetcherResult));
+                throw unwritable("a " + name, dataFetcherResult);
             }
             return value;
         }
@@ -267,13 +286,13 @@ final class BuiltInScalars {
         @Override
         public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             if (isTemporal(dataFetcherResult)) {
-                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
+                Object value = dataFetcherResult instanceof Instant instant ? atUtc(instant) : dataFetcherResult;
                 return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
-                return write(parse(string, CoercingSerializeException::new));
+                return write(parse(string, message -> unwritable(string)));
             }
-            throw new CoercingSerializeException(expected(name, dataFetcherResult));
+            throw unwritable(dataFetcherResult);
         }
 
         @Override
@@ -298,6 +317,19 @@ final class BuiltInScalars {
         @Override
         public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
             return new StringValue(serialize(input, context, locale));
+        }
+
+        private OffsetDateTime atUtc(Instant instant) {
+            try {
+                return instant.atOffset(ZoneOffset.UTC);
+            } catch (DateTimeException e) {
+                // beyond the years that a date and time has
+                throw unwritable(instant);
+            }
+        }
+
+        private CoercingSerializeException unwritable(Object value) {
+            return BuiltInScalars.unwritable("an ISO-8601 " + name, value);
         }
 
         /**
@@ -328,7 +360,7 @@ final class BuiltInScalars {
                 return parser.apply(value);
             } catch (DateTimeParseException e) {
                 String snippet = value.length() > MAX_DESCRIBED ? value.substring(0, MAX_DESCRIBED) + "..." : value;
-                throw error.apply("Expected an ISO-8601 " + name + " but was " + snippet);
+                throw error.apply("Expected an ISO-8601 " + name + BUT_WAS + snippet);
             }
         }
     }

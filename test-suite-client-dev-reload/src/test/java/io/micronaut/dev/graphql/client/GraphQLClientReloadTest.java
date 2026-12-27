@@ -26,6 +26,8 @@ import io.micronaut.dev.tck.ReloadHarness;
 import io.micronaut.dev.tck.ReloadTck;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.interceptor.PreparedOperation;
+import io.micronaut.http.client.annotation.Client;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.AfterEach;
@@ -298,6 +300,8 @@ class GraphQLClientReloadTest {
             Files.writeString(sources.resolve("Caller.groovy"), CALLER);
             harness.start();
             assertEquals("first", title(harness));
+            // Groovy reads the defaults of @Client as if they were given: they would replace the configuration of the service
+            assertEquals(Set.of("id", "value"), Set.copyOf(clientDefinition(harness).getAnnotation(Client.class).getValues().keySet()));
 
             int generation = harness.generation();
             harness.resource("books/book.graphql", CHANGED_DOCUMENT);
@@ -540,9 +544,12 @@ class GraphQLClientReloadTest {
      * loader of the application as their context class loader, with which the subtypes of an interface are looked for.
      */
     private static String sentDocument(ReloadHarness harness) {
-        return harness.context().getBeanDefinitions(Qualifiers.byStereotype(GraphQLClient.class)).iterator().next()
-            .getExecutableMethods().iterator().next()
+        return clientDefinition(harness).getExecutableMethods().iterator().next()
             .stringValue(PreparedOperation.class, "document").orElseThrow();
+    }
+
+    private static BeanDefinition<Object> clientDefinition(ReloadHarness harness) {
+        return harness.context().getBeanDefinitions(Qualifiers.<Object>byStereotype(GraphQLClient.class)).iterator().next();
     }
 
     private static ListAppender<ILoggingEvent> attachAppender() {

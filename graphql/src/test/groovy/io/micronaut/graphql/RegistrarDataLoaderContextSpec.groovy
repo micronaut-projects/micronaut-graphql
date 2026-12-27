@@ -119,6 +119,43 @@ class RegistrarDataLoaderContextSpec extends Specification {
         result.<Map<String, Map<String, String>>> getData().item == [preloaded: "alice", held: "alice"]
     }
 
+    void "a level is dispatched in the context of the operation, and a loader of another operation in that of its own"() {
+        given:
+        Map<String, PropagatedContext> contexts = [:]
+        Closure<DataLoader<String, String>> loader = { String name ->
+            DataLoaderFactory.newDataLoader(name, { List<String> keys ->
+                contexts[name] = PropagatedContext.getOrEmpty()
+                CompletableFuture.completedFuture(keys)
+            } as BatchLoader<String, String>)
+        }
+        PropagatedContext otherContext = OperationPropagatedContext.start(null)
+        RegistrarDataLoaders other = new RegistrarDataLoaders(null)
+        other.register("other", loader("other"))
+        other.adopt()
+        other.start(otherContext)
+
+        and:
+        PropagatedContext ownContext = OperationPropagatedContext.start(null)
+        RegistrarDataLoaders own = new RegistrarDataLoaders(null)
+        own.register("own", loader("own"))
+        own.register("other", other.getDataLoader("other"))
+        own.adopt()
+        own.start(ownContext)
+
+        and: "a loader that a data fetcher adds, which no registrar did"
+        own.register("added", loader("added"))
+
+        when:
+        ["own", "other", "added"].each { own.getDataLoader(it).load("key") }
+        own.dispatchAll()
+
+        then:
+        contexts.keySet() == ["own", "other", "added"] as Set
+        contexts.own.is(ownContext)
+        contexts.other.is(otherContext)
+        !contexts.added.is(ownContext)
+    }
+
     void "a delegating data loader of a registrar keeps what it overrides"() {
         when:
         CompletableFuture<ExecutionResult> pending = execute("{ item { delegating } }")

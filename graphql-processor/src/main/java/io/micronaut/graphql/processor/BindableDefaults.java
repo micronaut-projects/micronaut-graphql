@@ -67,6 +67,15 @@ final class BindableDefaults {
      */
     private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
 
+    /**
+     * The most digits that a number scalar of Micronaut GraphQL reads.
+     */
+    private static final int MAX_DIGITS = 1000;
+    /**
+     * The length of the longest number that the parser of GraphQL Java reads.
+     */
+    private static final int MAX_LITERAL = 100;
+
     private BindableDefaults() {
     }
 
@@ -169,7 +178,7 @@ final class BindableDefaults {
             case "String" -> string(raw, javaType);
             case "ID" -> id(raw, stripped, javaType);
             case "Int", "Long", "BigInteger" -> new IntValue(integer(stripped, javaType));
-            case "Float", "BigDecimal" -> new FloatValue(decimal(stripped, javaType));
+            case "Float", "BigDecimal" -> number(scalar, stripped, javaType);
             case "Boolean" -> bool(stripped);
             case "Date" -> temporal(stripped, LocalDate.class, LocalDate::parse);
             case "Time" -> javaType.getName().equals("java.time.OffsetTime")
@@ -245,6 +254,10 @@ final class BindableDefaults {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("not an integer");
         }
+        return inRange(integer, javaType);
+    }
+
+    private static BigInteger inRange(BigInteger integer, ClassElement javaType) {
         long min;
         long max;
         switch (javaType.getName()) {
@@ -274,17 +287,41 @@ final class BindableDefaults {
         return integer;
     }
 
-    private static BigDecimal decimal(String value, ClassElement javaType) {
+    /**
+     * @return the value as a decimal number, or as an integer if it is one for a Java type of integers:
+     * the scalar can be {@code Long} under another name, which reads no other literal
+     */
+    private static Value<?> number(String scalar, String value, ClassElement javaType) {
+        BigDecimal decimal = decimal(scalar, value, javaType);
+        BigDecimal stripped = decimal.stripTrailingZeros();
+        if (isIntegral(javaType) && stripped.scale() <= 0) {
+            if ((long) stripped.precision() - stripped.scale() > MAX_DIGITS) {
+                throw new IllegalArgumentException("an integer of more than " + MAX_DIGITS + " digits");
+            }
+            BigInteger integer = inRange(stripped.toBigIntegerExact(), javaType);
+            return integer.toString().length() <= MAX_LITERAL ? new IntValue(integer) : new FloatValue(stripped);
+        }
+        return new FloatValue(decimal);
+    }
+
+    private static BigDecimal decimal(String scalar, String value, ClassElement javaType) {
         BigDecimal decimal;
         try {
             decimal = new BigDecimal(value);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("not a number");
         }
-        boolean isFloat = javaType.getName().equals("float") || javaType.getName().equals("java.lang.Float");
-        boolean infinite = isFloat ? Float.isInfinite(decimal.floatValue()) : Double.isInfinite(decimal.doubleValue());
-        if (infinite && !javaType.getName().equals("java.math.BigDecimal")) {
+        boolean infinite = switch (javaType.getName()) {
+            case "float", "java.lang.Float" -> Float.isInfinite(decimal.floatValue());
+            case "double", "java.lang.Double" -> Double.isInfinite(decimal.doubleValue());
+            default -> false;
+        };
+        if (infinite) {
             throw new IllegalArgumentException("out of the range of a " + javaType.getName());
+        }
+        // GraphQL Java reads it as a double, whatever the Java type
+        if (scalar.equals("Float") && Double.isInfinite(decimal.doubleValue())) {
+            throw new IllegalArgumentException("out of the range of the type Float");
         }
         return decimal;
     }
@@ -303,7 +340,8 @@ final class BindableDefaults {
     private static Value<?> dateTime(String value, ClassElement javaType) {
         return switch (javaType.getName()) {
             case "java.time.LocalDateTime" -> temporal(value, LocalDateTime.class, LocalDateTime::parse);
-            case "java.time.Instant" -> temporal(value, Instant.class, Instant::parse);
+            // read as the scalar reads it, unlike by Instant.parse, which needs the seconds
+            case "java.time.Instant" -> temporal(value, Instant.class, OffsetDateTime::parse);
             // also a ZonedDateTime: the scalar does not read a region, such as [Europe/Paris]
             default -> temporal(value, OffsetDateTime.class, OffsetDateTime::parse);
         };
