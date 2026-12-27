@@ -30,7 +30,8 @@ import java.lang.annotation.Target;
  * properties from the introspection alone, without looking for access annotations by reflection.
  * On a resolver method, the processor checked that no access annotation of a supertype of its bean
  * restricts it without applying to it, so the startup of the application does not look for one. The
- * processor adds it; not for use in application code.
+ * processor adds it, and the types of this library, which has none of these annotations, declare it;
+ * not for use in application code.
  *
  * @since 6.0.0
  */

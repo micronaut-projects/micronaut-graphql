@@ -2464,6 +2464,48 @@ enum Genre {
             }""".stripIndent())
     }
 
+    void "the elements that a wildcard bounds are the scalar that the field's type tells"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import org.jspecify.annotations.NonNull;
+
+            final class BookKey {
+                private final String value;
+                BookKey(String value) { this.value = value; }
+                @Override public String toString() { return value; }
+            }
+
+            @Introspected
+            class Shelf {
+                private List<@GraphQLId @NonNull BookKey> books;
+
+                public List<? extends BookKey> getBooks() { return books; }
+                public void setBooks(List<? extends BookKey> books) { this.books = (List<BookKey>) books; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf save(Shelf shelf) { return shelf; }
+            }
+            ''')
+
+        then:
+        sdl.contains("""\
+            type Shelf {
+              books: [ID!]
+            }""".stripIndent())
+        sdl.contains("""\
+            input ShelfInput {
+              books: [ID!]
+            }""".stripIndent())
+    }
+
     void "a property has the type of its accessor, also where the field, which has a nullability, has another"() {
         when:
         String sdl = generate('''
