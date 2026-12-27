@@ -10,7 +10,7 @@ pluginManagement {
 }
 
 plugins {
-    id("io.micronaut.build.shared.settings") version "8.2.10"
+    id("io.micronaut.build.shared.settings") version "8.4.0"
 }
 
 enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
@@ -36,10 +36,12 @@ rootProject.name = 'graphql-parent'
 include "graphql"
 include "graphql-annotations"
 include "graphql-processor"
+include "graphql-scalars"
 include "graphql-bom"
 include "graphql-test"
 include "graphql-microprofile"
 include "graphql-client"
+include "graphql-client-test"
 include "graphql-generator"
 include "graphql-gradle-plugin"
 include "graphql-maven-plugin"
@@ -68,6 +70,12 @@ include 'docs-examples:client-java'
 include 'docs-examples:client-kotlin'
 include 'docs-examples:client-groovy'
 include 'docs-examples:client-python'
+include 'docs-examples:hello-world-scala'
+include 'docs-examples:code-first-scala'
+include 'docs-examples:guide-scala'
+include 'docs-examples:security-scala'
+include 'docs-examples:microprofile-scala'
+include 'docs-examples:client-scala'
 
 [
         "chat",

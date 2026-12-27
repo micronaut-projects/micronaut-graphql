@@ -55,6 +55,10 @@ import java.util.concurrent.CompletableFuture;
  * take part in a field through its data fetcher alone, which the chain calls them for, so that they
  * add no other call to a field.
  *
+ * <p>As the outermost instrumentation it also gives the former, and the data fetchers, the
+ * environment of a field with the data loaders of the event of a subscription that the field is
+ * part of, so that all of them see the same registry.</p>
+ *
  * @author Graeme Rocher
  * @since 6.0.0
  */
@@ -190,12 +194,12 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
 
     @Override
     public @Nullable InstrumentationContext<Object> beginFieldFetch(InstrumentationFieldFetchParameters parameters, @Nullable InstrumentationState state) {
-        return fields.beginFieldFetch(parameters, field(state));
+        return fields.beginFieldFetch(RegistrarDataLoaders.inEvent(parameters), field(state));
     }
 
     @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters, @Nullable InstrumentationState state) {
-        return fields.beginFieldFetching(parameters, field(state));
+        return fields.beginFieldFetching(RegistrarDataLoaders.inEvent(parameters), field(state));
     }
 
     @Override
@@ -230,8 +234,12 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
 
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters, @Nullable InstrumentationState state) {
-        DataFetcher<?> instrumented = fields.instrumentDataFetcher(dataFetcher, parameters, field(state));
-        return timeouts == null ? instrumented : timeouts.instrumentDataFetcher(instrumented, parameters, null);
+        InstrumentationFieldFetchParameters inEvent = RegistrarDataLoaders.inEvent(parameters);
+        DataFetcher<?> fetcher = fields.instrumentDataFetcher(dataFetcher, inEvent, field(state));
+        if (inEvent != parameters) {
+            fetcher = RegistrarDataLoaders.inEvent(fetcher, parameters.getExecutionContext());
+        }
+        return timeouts == null ? fetcher : timeouts.instrumentDataFetcher(fetcher, parameters, null);
     }
 
     @Override

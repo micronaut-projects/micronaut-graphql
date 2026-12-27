@@ -4,6 +4,21 @@ Add the annotation processor:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add it to the compile classpath instead, as described in <<scala-setup, Setup>>. Pass the options of the processor to the compiler plugin, with `-P:micronaut-scala:` in place of the `-A` of `javac`:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileScala") {
+    scalaCompileOptions.additionalParameters.add("-P:micronaut-scala:micronaut.graphql.schema.mode=schema-first")
+    inputs.dir("src/main/resources/graphql") // <1>
+}
+----
+<1> Recompiles the classes when an SDL file changes, as <<recompiling-sdl, below>>.
+--
+
 In Kotlin, add it to the `ksp` configuration with KSP, or to the `kapt` configuration with kapt. With KSP, pass the processor options with `ksp { arg(...) }`, and declare the schema directory as an input of `kspKotlin`, as <<recompiling-sdl, below>>.
 
 The processor supports incremental compilation: with Gradle, pass `-Amicronaut.processing.incremental=true` to `javac`, or `kapt { arguments { arg("micronaut.processing.incremental", "true") } }` to kapt, as the Micronaut Gradle plugin does; KSP compiles incrementally with `ksp.incremental=true`, its default. An incremental compilation reads the resolvers of all the `@GraphQLApi` classes, the unchanged ones included, and compiles a module again when the GraphQL module of a dependency changes. When a dependency that had no `@GraphQLApi` classes gets some, compile the modules that depend on it again from clean: Gradle does not tell the processor about a class that is new on the classpath.
@@ -289,6 +304,33 @@ The value of an `InputValue` is validated by the annotations of its type argumen
 
 Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. The publisher that a `@Subscription` method returns is subscribed to, asked for events and cancelled in that context too. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
 
+[[resolver-contracts]]
+== Resolver contracts
+
+An interface can carry the annotations of the resolver methods, as one can for a controller:
+
+snippet::io.micronaut.graphql.docs.ShelfContract[project-base="docs-examples/guide", tags="clazz"]
+
+The `@GraphQLApi` class that implements it does not repeat them:
+
+snippet::io.micronaut.graphql.docs.ShelfApi[project-base="docs-examples/guide", tags="clazz"]
+<1> A query named `shelf`, with an argument named `first`, as the interface declares it.
+
+The build copies the annotations onto the method of the class, as if they were written there:
+
+* Only from an interface, which must not have `@GraphQLApi` itself, and only for a method that the interface declares with `@Query`, `@Mutation`, `@Subscription` or `@Field`. A class takes nothing from its superclass.
+* All or nothing for each method. The method takes every annotation of `io.micronaut.graphql.annotation` that the method of the interface and its parameters have. If the method of the class, or one of its parameters, has one of these annotations itself, it takes none: to change one, repeat all of them. The build warns if none of those that it has declares a resolver method. So an interface that overrides a method with only a description is not the contract of it, and the build warns of that too.
+* An argument that the interface does not name with `@Argument` or `@GraphQLName` has the name of the parameter of the class.
+* The annotations of other libraries follow their own rules. `@Secured` is inherited. `@RolesAllowed` and `@ExecuteOn` are not, so put them on the class, see <<security, Security and Introspection>>. Annotations of MicroProfile GraphQL that declare a resolver method are not copied. Nor are nullability annotations and Javadoc, so repeat `@Nullable` and the like on the class.
+* A `@GraphQLApi` class that extends another one takes nothing for the methods that the other one has.
+* With kapt, a method of a Kotlin class takes nothing from an interface: repeat the annotations on it, the access annotations included, or use KSP. The build fails otherwise, and names what helps. If it fails only because of an overload that is no resolver method, put `@GraphQLIgnore` on that one.
+* kapt hides a method with a value class in its signature, also one for a type variable of the interface. Use KSP for it, and name the field, as in `@Query("price")`. There is no message if the interface itself has the value class.
+* With KSP, override the methods that the class implements by delegation (`by`).
+* In Groovy, a property does not take the annotations: write the getter of the interface instead. The build fails otherwise.
+* In Python, an abstract base class (`ABC`) is an interface if all of its methods are abstract. A method with annotations of its own still takes those of a parameter that it declares without any. A Python class can also implement a Java interface.
+
+The build fails if two interfaces declare the same resolver method, unless one of them extends the other. It also fails if the arguments are swapped, as when `transfer(@Argument("from") String from, @Argument("to") String to)` of the interface became `transfer(@Argument("to") String to, @Argument("from") String from)` and the class was not changed: the annotations are copied by position, so each parameter would get the value of the other. This needs the names in `@Argument` or `@GraphQLName`. Without them the parameters of the class name the arguments, and a swap is not reported. Nor is it for an interface of a library that was compiled without the names of its parameters.
+
 == Configuration
 
 .src/main/resources/application.yml
@@ -321,6 +363,8 @@ See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry
 
 Returned objects for GraphQL interfaces and unions are resolved first using the module-recorded object type table (`GeneratedGraphQLModule.typeNames()`), then using the class's `@GraphQLName` or simple class name (walking superclasses and the interfaces they implement if needed), or via a `__typename` entry when returning a `Map`. A class that two modules bind to different types is resolved from its own names. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. Register a custom `TypeResolver` via `RuntimeWiringConfigurer` if you need custom resolution.
 
+At build time, for an interface or abstract class that is not sealed, the annotation processor checks the classes of its package that are renamed to a possible type with `@GraphQLName` or, unless they are nested, named after one. It does not find the classes of other packages. It finds a renamed nested class in Java and with kapt, but not with KSP or in Groovy. In Groovy it does not find a renamed class of the same compilation either.
+
 == Schema extension hooks
 
 Customize the generated schema and wiring without replacing the whole `GraphQL` bean using four extension interfaces:
@@ -336,7 +380,7 @@ For example, register a custom scalar from `graphql-java-extended-scalars`:
 
 snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
 
-Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`, `Upload`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
+Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`, `Upload`) are wired automatically unless overridden by a api:graphql.binding.GraphQLScalarProvider[] or api:graphql.binding.RuntimeWiringConfigurer[] bean.
 
 == Printing the schema
 
