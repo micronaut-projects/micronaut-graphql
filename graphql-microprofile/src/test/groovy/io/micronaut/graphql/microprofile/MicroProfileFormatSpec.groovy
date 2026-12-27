@@ -196,6 +196,7 @@ class MicroProfileFormatSpec extends CompilingSpec {
                 private LocalDate start;
                 private LocalDate end;
                 private Integer price;
+                private LocalDate booked;
 
                 @Description("The first day")
                 @DateFormat(value = "dd MMM yyyy", locale = "en-GB")
@@ -215,6 +216,12 @@ class MicroProfileFormatSpec extends CompilingSpec {
 
                 @NumberFormat(value = "0 pounds", locale = "en-GB")
                 public void setPrice(@NonNull Integer price) { this.price = price; }
+
+                @DateFormat("yyyy/MM/dd")
+                public LocalDate getBooked() { return booked; }
+
+                @jakarta.json.bind.annotation.JsonbDateFormat("dd-MM-yyyy")
+                public void setBooked(LocalDate booked) { this.booked = booked; }
             }
 
             @GraphQLApi
@@ -223,7 +230,7 @@ class MicroProfileFormatSpec extends CompilingSpec {
                 public Trip plan(Trip trip) { return trip; }
 
                 @Query
-                public Trip planned(@DefaultValue("{\\"start\\": \\"2021/01/02\\", \\"end\\": \\"3. Januar 2021\\", \\"price\\": \\"5 pounds\\"}") Trip trip) { return trip; }
+                public Trip planned(@DefaultValue("{\\"start\\": \\"2021/01/02\\", \\"end\\": \\"3. Januar 2021\\", \\"price\\": \\"5 pounds\\", \\"booked\\": \\"31-12-2020\\"}") Trip trip) { return trip; }
             }
             ''')
         TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
@@ -241,7 +248,8 @@ class MicroProfileFormatSpec extends CompilingSpec {
         query('{ plan(trip: {start: "2020/08/16", end: "17. August 2020", price: "3 pounds"}) { start end price } }', api) ==
             [plan: [start: "16 Aug 2020", end: "17 Aug 2020", price: "3 GBP"]]
         query('{ plan(trip: {start: "2020/08/16", price: "3 pounds"}) { end } }', api) == [plan: [end: "31 Dec 2020"]]
-        query('{ planned { start end price } }', api) == [planned: [start: "02 Jan 2021", end: "03 Jan 2021", price: "5 GBP"]]
+        query('{ planned { start end price booked } }', api) ==
+            [planned: [start: "02 Jan 2021", end: "03 Jan 2021", price: "5 GBP", booked: "2020/12/31"]]
     }
 
     void "the values of a source resolver that loads a batch are formatted one by one"() {
