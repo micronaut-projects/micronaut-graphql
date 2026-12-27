@@ -138,6 +138,44 @@ class ArgumentOfBoundTypeSpec extends AbstractTypeElementSpec {
             ''').contains("The field Query.hello has the argument other, which no parameter of")
     }
 
+    void "#parameter is not the environment that could read the arguments that no parameter takes"() {
+        expect:
+        failure('''
+            scalar Anything
+            type Query { hello(value: Anything, other: String): String }
+            type Book { hello: String }
+            ''', """
+            @GraphQLApi class Api {
+                ${annotations}
+                String hello(${parameter}) { return ""; }
+            }
+            """).contains("The field Query.hello has the argument other, which no parameter of")
+
+        where:
+        annotations                        | parameter
+        '@Query @Field(type = "Book")'     | '@Source graphql.schema.DataFetchingEnvironment value'
+        '@Query'                           | '@ContextValue graphql.schema.DataFetchingEnvironment value'
+    }
+
+    void "the @Source list of a @Batched method can have @Argument, which names the argument of the root field"() {
+        expect:
+        run('''
+            type Query { titles(parents: [BookInput!]!): [String!]! books: [Book!]! }
+            type Book { title: String! titles: String! }
+            input BookInput { title: String! }
+            ''', '''
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi class Api {
+                @Query List<Book> books() { return List.of(new Book("Emma")); }
+
+                @Query @Field @Batched List<String> titles(@Source @Argument("parents") List<Book> books) {
+                    return books.stream().map(Book::title).toList();
+                }
+            }
+            ''', '{ titles(parents: [{ title: "Persuasion" }]) books { titles } }') == [titles: ['Persuasion'], books: [[titles: 'Emma']]]
+    }
+
     void "a @Batched method cannot take an @Argument of the type #type"() {
         expect:
         failure('type Query { books: [Book!]! }\ntype Book { title: String! }', """

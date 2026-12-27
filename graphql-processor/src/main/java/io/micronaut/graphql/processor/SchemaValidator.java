@@ -43,6 +43,8 @@ import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeInfo;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.ContextValue;
+import io.micronaut.graphql.annotation.Source;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -380,8 +382,7 @@ final class SchemaValidator {
     private void checkUnbound(ResolverBinding binding, String coordinate, Map<String, InputValueDefinition> arguments) {
         MethodElement method = binding.method();
         for (ParameterElement parameter : method.getParameters()) {
-            // with @Argument it is an argument, not the environment that the method could read the others from
-            if (!parameter.hasAnnotation(Argument.class) && JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)) {
+            if (receivesEnvironment(parameter)) {
                 return;
             }
         }
@@ -391,6 +392,17 @@ final class SchemaValidator {
                     : ", which no parameter of " + describe(method) + " takes. Add a parameter for it, or a DataFetchingEnvironment to read it from"),
                     method, argument);
         }
+    }
+
+    /**
+     * @return whether the runtime gives the parameter the execution environment, which the method can read
+     * any argument from. With one of these annotations, a parameter of that type gets another value
+     */
+    private static boolean receivesEnvironment(ParameterElement parameter) {
+        return JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)
+                && !parameter.hasAnnotation(Argument.class)
+                && !parameter.hasAnnotation(Source.class)
+                && !parameter.hasAnnotation(ContextValue.class);
     }
 
     private void checkResult(ResolverBinding binding, FieldDefinition field, String coordinate) {
