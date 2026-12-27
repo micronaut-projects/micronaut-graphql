@@ -1,29 +1,42 @@
 introduction: Introduction
-releaseHistory: Release History
-platform: Platform Requirements
-breaks: Breaking Changes
-migration: Upgrading from 5.x
-migration-graphql-java-tools: Moving from graphql-java-tools
-migration-graphql-spqr: Moving from GraphQL SPQR
-migration-tools-reference: Moving from Micronaut GraphQL Tools
 quickStart: Quick Start
 setup: Setup
-annotated-resolvers: Annotated Resolvers
-code-first: Code-first Schemas
-graphql-bean: Configuring the GraphQL Bean
-http-requests: HTTP Requests
-execution: Interceptors, Errors and Limits
-security: Security and Introspection
-persisted-documents: Persisted Documents
-observability: Metrics and Tracing
-microprofile: MicroProfile GraphQL
-multipart: GraphQL Multipart Requests
-data-loaders: Using DataLoaders
-graphql-ws: Configuring GraphQL over websockets
-client: Declarative GraphQL Client
-graphiql: Configuring GraphiQL
-jackson: Notes on using Jackson serialization
-testing: Testing
-build-plugins: Build Plugins
-graphqlGuides: Guides
-repository: Repository
+schemaAndResolvers:
+  title: Schema and Resolvers
+  annotated-resolvers: Annotated Resolvers
+  code-first: Code-first Schemas
+  scalars: Scalars
+  data-loaders: Using DataLoaders
+  graphql-bean: Configuring the GraphQL Bean
+transports:
+  title: Transports
+  http-requests: HTTP Requests
+  multipart: GraphQL Multipart Requests
+  graphql-ws: GraphQL over WebSockets
+production:
+  title: Production
+  execution: Interceptors, Errors and Limits
+  security: Security and Introspection
+  persisted-documents: Persisted Documents
+  observability: Metrics and Tracing
+  native-image: GraalVM Native Image
+integrations:
+  title: Integrations
+  microprofile: MicroProfile GraphQL
+tooling:
+  title: Client and Tooling
+  client: Declarative GraphQL Client
+  build-plugins: Build Plugins
+  graphiql: GraphiQL
+  testing: Testing
+appendix:
+  title: Appendix
+  platform: Platform Requirements
+  breaks: Breaking Changes
+  migration: Upgrading from 5.x
+  migration-graphql-java-tools: Moving from graphql-java-tools
+  migration-graphql-spqr: Moving from GraphQL SPQR
+  migration-tools-reference: Moving from Micronaut GraphQL Tools
+  releaseHistory: Release History
+  graphqlGuides: Guides
+  repository: Repository

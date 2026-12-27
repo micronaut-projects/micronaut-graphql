@@ -20,7 +20,7 @@ import graphql.schema.DataFetcherFactory;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
-import graphql.schema.PropertyDataFetcher;
+import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
@@ -80,7 +80,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     private static final ClassValue<IntrospectedFields> FIELDS = new ClassValue<>() {
         @Override
         protected IntrospectedFields computeValue(Class<?> type) {
-            return BeanIntrospector.SHARED.findIntrospection(type)
+            return BeanIntrospector.SHARED.findIntrospection(unwrapProxy(type))
                     .map(MicronautBeanPropertyDataFetcher::fields)
                     .orElseGet(() -> new IntrospectedFields(Map.of(), Set.of(), Set.of(), false, new ConcurrentHashMap<>()));
         }
@@ -172,7 +172,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         if (propertyValue != UNRESOLVED) {
             return (T) unwrap(propertyValue);
         }
-        return (T) unwrap(PropertyDataFetcher.fetching(propertyName).get(fieldDefinition, source, environmentSupplier));
+        return (T) unwrap(SingletonPropertyDataFetcher.singleton().get(fieldDefinition, source, environmentSupplier));
     }
 
     @Override
@@ -232,6 +232,15 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         // a date, a time or a number in the format of its @Format
         FormattedValues.Formatting formatting = field.formatting();
         return formatting != null ? FormattedValues.format(value, formatting, ConversionService.SHARED) : value;
+    }
+
+    private static Class<?> unwrapProxy(Class<?> type) {
+        Class<?> current = type;
+        while (current.getName().contains("$Intercepted") && current.getSuperclass() != null
+                && current.getSuperclass() != Object.class) {
+            current = current.getSuperclass();
+        }
+        return current;
     }
 
     /**
@@ -449,8 +458,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         Map<String, AnnotationMetadata> arguments = new HashMap<>();
         for (Argument<?> argument : introspection.getConstructorArguments()) {
             AnnotationMetadata metadata = argument.getAnnotationMetadata();
-            if (metadata.hasAnnotation(GraphQLName.class) || FormattedValues.isFormatted(metadata)
-                    || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
+            if (metadata.hasAnnotation(GraphQLIgnore.class) || metadata.hasAnnotation(GraphQLName.class)
+                    || FormattedValues.isFormatted(metadata) || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
                 arguments.put(argument.getName(), metadata);
             }
         }

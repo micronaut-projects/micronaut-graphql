@@ -1,0 +1,11 @@
+This appendix contains platform requirements, breaking changes, upgrade and migration guides, release history, guides, and repository links.
+
+* <<platform, Platform Requirements>> — supported JDK, Micronaut, and GraphQL Java versions.
+* <<breaks, Breaking Changes>> — notable breaking changes in Micronaut GraphQL 6.0.
+* <<migration, Upgrading from 5.x>> — step-by-step upgrade guide from Micronaut GraphQL 5.x.
+* <<migration-graphql-java-tools, Moving from graphql-java-tools>> — migrating from `graphql-java-tools`.
+* <<migration-graphql-spqr, Moving from GraphQL SPQR>> — migrating from GraphQL SPQR.
+* <<migration-tools-reference, Moving from Micronaut GraphQL Tools>> — migrating from Micronaut GraphQL Tools.
+* <<releaseHistory, Release History>> — links to published release notes.
+* <<graphqlGuides, Guides>> — step-by-step Micronaut Guides.
+* <<repository, Repository>> — source code on GitHub.

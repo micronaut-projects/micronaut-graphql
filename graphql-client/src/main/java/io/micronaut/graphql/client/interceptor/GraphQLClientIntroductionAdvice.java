@@ -321,8 +321,21 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * Puts a header in place of one of the same name, whatever its case, with the name it is put with.
      */
     private static void putHeader(Map<String, String> headers, String name, String value) {
+        if (hasControlChars(name) || hasControlChars(value)) {
+            throw new IllegalArgumentException("Header name and value must not contain CR, LF, or NUL characters");
+        }
         headers.remove(name);
         headers.put(name, value);
+    }
+
+    private static boolean hasControlChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\0') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void assertNotEventLoop(String operationName) {

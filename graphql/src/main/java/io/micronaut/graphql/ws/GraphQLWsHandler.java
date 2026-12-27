@@ -325,12 +325,16 @@ public class GraphQLWsHandler {
 
     private void startKeepAlive(WebSocketSession session, SessionState state) {
         Duration keepAlive = configuration.getKeepAlive();
-        if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
+        if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative() || state.keepAlive.get() != null) {
             return;
         }
         state.setKeepAlive(scheduler.scheduleAtFixedRate(keepAlive, keepAlive, () -> {
             if (session.isOpen()) {
-                session.sendAsync(new PingMessage());
+                try {
+                    session.sendAsync(new PingMessage());
+                } catch (RuntimeException e) {
+                    LOG.debug("Failed to send graphql-ws keep-alive ping for session id {}: {}", session.getId(), e.getMessage());
+                }
             }
         }));
     }
@@ -536,6 +540,9 @@ public class GraphQLWsHandler {
      * Sends a message, which is encoded in the context, and fails with whatever encoding it throws.
      */
     private static Mono<Message> send(WebSocketSession session, Message message, PropagatedContext context) {
+        if (!session.isOpen()) {
+            return Mono.empty();
+        }
         return Mono.fromFuture(() -> StreamErrors.signalled(context, () -> session.sendAsync(message)));
     }
 
@@ -627,7 +634,7 @@ public class GraphQLWsHandler {
         if (LOG.isDebugEnabled()) {
             LOG.debug("Error websocket connection with id {} with error {}", session.getId(), t.getMessage());
         }
-        if (t instanceof CodecException || t instanceof InstantiationError) {
+        if (t instanceof CodecException || t instanceof InstantiationError || t instanceof InstantiationException) {
             session.close(new CloseReason(4400, "Invalid message."));
         }
     }

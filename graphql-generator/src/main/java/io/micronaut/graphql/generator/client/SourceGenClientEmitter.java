@@ -133,12 +133,12 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         for (ComponentModel component : record.components()) {
             PropertyDef.PropertyDefBuilder propBuilder = PropertyDef.builder(component.javaName())
                 .ofType(toTypeDef(component.type(), model.nullability()));
-            if (model.serdeable() && !component.javaName().equals(component.graphQLName())) {
+            if (!component.javaName().equals(component.graphQLName())) {
                 propBuilder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JSON_PROPERTY_ANNOTATION))
                     .addMember("value", component.graphQLName())
                     .build());
             }
-            if (model.serdeable() && component.omitNull()) {
+            if (component.omitNull()) {
                 propBuilder.addAnnotation(INCLUDE_NON_NULL_DEF);
             }
             builder.addProperty(propBuilder.build());
@@ -285,15 +285,12 @@ public final class SourceGenClientEmitter implements ClientEmitter {
 
     /**
      * Inserts {@code @com.fasterxml.jackson.annotation.JsonProperty("...")} directly before escaped enum
-     * constants when {@code @Serdeable} is enabled.
+     * constants whenever their Java name differs from their GraphQL name.
      *
      * <p>TODO: replace with {@code EnumDef.EnumConstantDefBuilder#addAnnotation} once Micronaut SourceGen
      * supports annotations on {@code EnumConstantDef} (not present in 2.2.4).</p>
      */
     private static String injectEnumConstantJsonProperties(String rendered, EnumModel enumModel, boolean serdeable) {
-        if (!serdeable) {
-            return rendered;
-        }
         List<EnumValueModel> escaped = enumModel.values().stream()
             .filter(value -> !value.javaName().equals(value.graphQLName()))
             .toList();

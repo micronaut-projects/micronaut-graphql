@@ -34,6 +34,7 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.util.Collection;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
@@ -100,7 +101,11 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
             // cancelling the stage, when the operation is cancelled, cancels the one the fetcher returned
             checked.whenComplete((value, error) -> {
                 if (checked.isCancelled()) {
-                    stage.toCompletableFuture().cancel(true);
+                    try {
+                        stage.toCompletableFuture().cancel(true);
+                    } catch (UnsupportedOperationException _) {
+                        // stage does not support conversion to CompletableFuture
+                    }
                 }
             });
             return checked;
@@ -220,16 +225,21 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
      */
     private static final class RolesCache {
 
-        private @Nullable Object scope;
-        private @Nullable Object roles;
+        private @Nullable Object operationRoles;
+        private final WeakHashMap<Object, Object> scopedRoles = new WeakHashMap<>();
 
         synchronized @Nullable Collection<String> roles(@Nullable Object currentScope, Supplier<@Nullable Collection<String>> lookup) {
-            if (roles == null || scope != currentScope) {
+            Object cached = currentScope == null ? operationRoles : scopedRoles.get(currentScope);
+            if (cached == null) {
                 Collection<String> found = lookup.get();
-                scope = currentScope;
-                roles = found == null ? UNAUTHENTICATED : found;
+                cached = found == null ? UNAUTHENTICATED : found;
+                if (currentScope == null) {
+                    operationRoles = cached;
+                } else {
+                    scopedRoles.put(currentScope, cached);
+                }
             }
-            return roles == UNAUTHENTICATED ? null : castRoles(roles);
+            return cached == UNAUTHENTICATED ? null : castRoles(cached);
         }
 
         @SuppressWarnings("unchecked")

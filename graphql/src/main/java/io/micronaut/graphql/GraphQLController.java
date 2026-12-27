@@ -395,7 +395,7 @@ public class GraphQLController {
      */
     private boolean isSubscription(Map<?, ?> map) {
         // the keyword cannot be escaped, so most documents need no second parse
-        if (!(map.get(QUERY) instanceof String document) || !document.contains("subscription")
+        if (!(map.get(QUERY) instanceof String document) || !containsTopLevelSubscription(document)
                 || maxDocumentLength != null && document.length() > maxDocumentLength) {
             return false;
         }
@@ -407,6 +407,87 @@ public class GraphQLController {
             // answered as a request for a JSON response
             return false;
         }
+    }
+
+    /**
+     * Scans for the {@code subscription} operation keyword at brace depth 0 outside strings and
+     * comments, avoiding a full GraphQL parse on the event loop when {@code subscription} appears
+     * only as a field name, argument, or comment.
+     */
+    private static boolean containsTopLevelSubscription(String document) {
+        if (!document.contains("subscription")) {
+            return false;
+        }
+        int len = document.length();
+        int depth = 0;
+        for (int i = 0; i < len; ) {
+            char c = document.charAt(i);
+            if (c == '#') {
+                int nl = document.indexOf('\n', i + 1);
+                i = nl < 0 ? len : nl + 1;
+            } else if (c == '"') {
+                if (i + 2 < len && document.charAt(i + 1) == '"' && document.charAt(i + 2) == '"') {
+                    i = skipBlockString(document, i + 3);
+                } else {
+                    i = skipString(document, i + 1);
+                }
+            } else if (c == '{') {
+                depth++;
+                i++;
+            } else if (c == '}') {
+                if (depth > 0) {
+                    depth--;
+                }
+                i++;
+            } else if (depth == 0 && c == 's' && matchesKeyword(document, i, "subscription")) {
+                return true;
+            } else {
+                i++;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesKeyword(String document, int start, String keyword) {
+        int end = start + keyword.length();
+        if (end > document.length() || !document.regionMatches(start, keyword, 0, keyword.length())) {
+            return false;
+        }
+        boolean startOk = start == 0 || !isNameContinue(document.charAt(start - 1));
+        boolean endOk = end == document.length() || !isNameContinue(document.charAt(end));
+        return startOk && endOk;
+    }
+
+    private static boolean isNameContinue(char c) {
+        return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9';
+    }
+
+    private static int skipString(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i++);
+            if (c == '\\') {
+                i++;
+            } else if (c == '"' || c == '\n' || c == '\r') {
+                return i;
+            }
+        }
+        return len;
+    }
+
+    private static int skipBlockString(String s, int i) {
+        int len = s.length();
+        while (i + 2 < len) {
+            if (s.charAt(i) == '\\' && i + 3 < len && s.charAt(i + 1) == '"'
+                    && s.charAt(i + 2) == '"' && s.charAt(i + 3) == '"') {
+                i += 4;
+            } else if (s.charAt(i) == '"' && s.charAt(i + 1) == '"' && s.charAt(i + 2) == '"') {
+                return i + 3;
+            } else {
+                i++;
+            }
+        }
+        return len;
     }
 
     /**
@@ -462,7 +543,10 @@ public class GraphQLController {
                     return executeJson(decodeBody(body), httpRequest, responseType, executed);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-                String document = query != null ? query : new String(body, StandardCharsets.UTF_8);
+                String document = query != null ? query : new String(body, httpRequest.getCharacterEncoding());
+                if (query == null && document.isBlank()) {
+                    throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The GraphQL request body is required");
+                }
                 GraphQLRequest request = graphQLRequest(document, emptyToNull(operationName),
                         decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
                         POST_OPERATIONS, httpRequest, httpResponse);
@@ -602,6 +686,11 @@ public class GraphQLController {
                     try {
                         data = body.toByteArray();
                     } catch (Throwable ex) {
+                        try {
+                            body.close();
+                        } catch (Throwable closeEx) {
+                            ex.addSuppressed(closeEx);
+                        }
                         bytes.completeExceptionally(ex);
                         return;
                     }
@@ -685,7 +774,7 @@ public class GraphQLController {
         // cancelling the response cancels the collection of the parts, an operation that has not
         // started on the blocking executor yet, or the execution once it has started
         CompletableFuture<MutableHttpResponse<?>> execution = GraphQLController.<Map<String, CompletedPart>, MutableHttpResponse<?>>composeCancellable(
-                GraphQLMultipartParser.collectParts(body), parts -> {
+                GraphQLMultipartParser.collectParts(body, httpConfiguration.getMultipart().getMaxParts()), parts -> {
             try {
                 return executeMultipartRequest(parts, httpRequest, responseType, executed);
             } catch (GraphQLRequestException e) {
