@@ -21,6 +21,7 @@ import graphql.language.TypeDefinition;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.idl.TypeDefinitionRegistry;
+import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * Finds the object types of the schema that the values of its interfaces and unions can have, and
@@ -58,6 +60,11 @@ final class ObjectTypes {
      */
     private final Map<String, Set<String>> possibleTypes;
     /**
+     * The classes of each package that {@link GraphQLName} renames, found once, as for
+     * {@link #possibleTypes}.
+     */
+    private final Map<String, List<ClassElement>> renamed;
+    /**
      * The object types that each class is bound to, by binary class name.
      */
     private final Map<String, ObjectBinding> objectBindings;
@@ -67,14 +74,15 @@ final class ObjectTypes {
      * @param registry the types of the schema
      */
     ObjectTypes(VisitorContext context, TypeDefinitionRegistry registry) {
-        this(context, registry, new HashMap<>(), new TreeMap<>());
+        this(context, registry, new HashMap<>(), new HashMap<>(), new TreeMap<>());
     }
 
     private ObjectTypes(VisitorContext context, TypeDefinitionRegistry registry, Map<String, Set<String>> possibleTypes,
-                        Map<String, ObjectBinding> objectBindings) {
+                        Map<String, List<ClassElement>> renamed, Map<String, ObjectBinding> objectBindings) {
         this.context = context;
         this.registry = registry;
         this.possibleTypes = possibleTypes;
+        this.renamed = renamed;
         this.objectBindings = objectBindings;
     }
 
@@ -82,7 +90,7 @@ final class ObjectTypes {
      * @return a copy with what has been recorded so far, for checks that may be undone
      */
     ObjectTypes copy() {
-        return new ObjectTypes(context, registry, possibleTypes, new TreeMap<>(objectBindings));
+        return new ObjectTypes(context, registry, possibleTypes, renamed, new TreeMap<>(objectBindings));
     }
 
     /**
@@ -131,7 +139,7 @@ final class ObjectTypes {
      * @param possibleTypes the object types that a value of the field can have
      * @return the Java types that the values of the field can have: the type itself if it is
      * concrete, the permitted subtypes of a sealed type, and the classes of the type's package
-     * named after its possible types
+     * named after its possible types, or renamed to one with {@link GraphQLName}
      */
     Collection<ClassElement> implementations(ClassElement type, Set<String> possibleTypes) {
         Map<String, ClassElement> implementations = new LinkedHashMap<>();
@@ -142,8 +150,21 @@ final class ObjectTypes {
                         .filter(candidate -> candidate.isAssignable(type))
                         .ifPresent(candidate -> addClasses(candidate, implementations));
             }
+            for (ClassElement candidate : renamedClasses(type.getPackageName())) {
+                if (possibleTypes.contains(JavaTypes.graphQLName(candidate)) && candidate.isAssignable(type)) {
+                    addClasses(candidate, implementations);
+                }
+            }
         }
         return implementations.values();
+    }
+
+    private List<ClassElement> renamedClasses(String packageName) {
+        // Groovy finds the classes of the subpackages, too
+        return renamed.computeIfAbsent(packageName,
+                name -> Stream.of(context.getClassElements(name, GraphQLName.class.getName()))
+                        .filter(candidate -> candidate.getPackageName().equals(name))
+                        .toList());
     }
 
     private static void addClasses(ClassElement type, Map<String, ClassElement> implementations) {
