@@ -32,4 +32,11 @@ class ShelfApiTest extends Specification {
             .execute()
             .path("shelf[0].label").entity(String).isEqualTo("PROVENANCE")
     }
+
+    void "the argument has the name that the contract gives it"() {
+        expect:
+        tester.document("{ shelf(first: 0) { title } }")
+            .execute()
+            .path("shelf").entityList(String).hasSize(0)
+    }
 }
