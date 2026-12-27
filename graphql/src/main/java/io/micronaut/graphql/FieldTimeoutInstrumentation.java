@@ -35,6 +35,7 @@ import io.micronaut.context.exceptions.ConfigurationException;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -89,8 +90,8 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
      * Resolves the configured coordinates to fields of object types. A coordinate of an interface
      * stands for the field of each type that implements it, unless the type has its own, but not
      * for that of the mutation type, whose fields only have a timeout if they are named, see
-     * {@link #isMutation}, nor for that of the subscription type, whose fields have none. One that the schema does not have is of another schema, as
-     * {@link FieldTimeoutCheck} makes sure.
+     * {@link #isMutation}, nor for that of the subscription type, whose fields have none. One that
+     * the schema does not have is of another schema, as {@link FieldTimeoutCheck} makes sure.
      */
     private static Map<String, Map<String, Duration>> timeouts(GraphQLSchema schema, Map<String, Duration> configured) {
         Map<String, Map<String, Duration>> own = new HashMap<>();
@@ -106,16 +107,7 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
                 throw new ConfigurationException(KEY + " names " + coordinate + ": the root field of a subscription has no timeout");
             }
             if (type instanceof GraphQLInterfaceType interfaceType) {
-                for (GraphQLObjectType implementation : schema.getImplementations(interfaceType)) {
-                    if (implementation == schema.getMutationType() || implementation == schema.getSubscriptionType()) {
-                        continue;
-                    }
-                    Duration other = inherited.computeIfAbsent(implementation.getName(), name -> new HashMap<>())
-                            .put(field, timeout);
-                    if (other != null && !other.equals(timeout)) {
-                        ambiguous.add(FieldCoordinates.coordinates(implementation, field));
-                    }
-                }
+                ambiguous.addAll(inherit(schema, interfaceType, field, timeout, inherited));
             } else {
                 own.computeIfAbsent(type.getName(), name -> new HashMap<>()).put(field, timeout);
             }
@@ -129,6 +121,26 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
         }
         own.forEach((type, fields) -> inherited.computeIfAbsent(type, name -> new HashMap<>()).putAll(fields));
         return inherited;
+    }
+
+    /**
+     * Gives the timeout of a field of an interface to that of each type that the interface stands for.
+     *
+     * @return the fields that another interface gave a different timeout before
+     */
+    private static List<FieldCoordinates> inherit(GraphQLSchema schema, GraphQLInterfaceType interfaceType, String field,
+                                                  Duration timeout, Map<String, Map<String, Duration>> inherited) {
+        List<FieldCoordinates> ambiguous = new ArrayList<>();
+        for (GraphQLObjectType implementation : schema.getImplementations(interfaceType)) {
+            if (implementation == schema.getMutationType() || implementation == schema.getSubscriptionType()) {
+                continue;
+            }
+            Duration other = inherited.computeIfAbsent(implementation.getName(), name -> new HashMap<>()).put(field, timeout);
+            if (other != null && !other.equals(timeout)) {
+                ambiguous.add(FieldCoordinates.coordinates(implementation, field));
+            }
+        }
+        return ambiguous;
     }
 
     @Override
