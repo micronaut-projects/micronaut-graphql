@@ -133,8 +133,9 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
     }
 
     /**
-     * @return the name of the input field that a property of an input object is bound from: by
-     * the {@code @GraphQLName} of the constructor's parameter that sets it, or else of the property
+     * @return the name of the input field that a property of an input object is bound from, as the
+     * input converter names it: by the {@code @GraphQLName} of the constructor's parameter that
+     * sets it, or else of the property
      */
     @SuppressWarnings("unchecked")
     private static String inputFieldName(Object owner, String javaName) {
@@ -142,14 +143,16 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
         if (introspection.isEmpty()) {
             return javaName;
         }
+        String propertyName = introspection.get().getProperty(javaName)
+                .map(property -> inputName(property.getAnnotationMetadata(), javaName))
+                .orElse(javaName);
         for (Argument<?> parameter : introspection.get().getConstructorArguments()) {
             if (parameter.getName().equals(javaName)) {
-                return graphQLName(parameter.getAnnotationMetadata(), javaName);
+                // the property has the name if the parameter has none
+                return inputName(parameter.getAnnotationMetadata(), propertyName);
             }
         }
-        return introspection.get().getProperty(javaName)
-                .map(property -> graphQLName(property.getAnnotationMetadata(), javaName))
-                .orElse(javaName);
+        return propertyName;
     }
 
     @SuppressWarnings("unchecked")
@@ -195,6 +198,11 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
                 return present;
             }
         }
+    }
+
+    private static String inputName(AnnotationMetadata metadata, String javaName) {
+        return metadata.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+                .orElseGet(() -> graphQLName(metadata, javaName));
     }
 
     private static String graphQLName(AnnotationMetadata metadata, String javaName) {

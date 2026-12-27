@@ -335,14 +335,14 @@ final class DefaultValueConverter {
             for (ParameterElement param : ctor.getParameters()) {
                 constructed.add(param.getName());
                 List<Element> sources = new ArrayList<>(List.of(param));
-                property(type, param.getName()).map(FormatMapping::sources).ifPresent(sources::addAll);
+                property(type, param.getName()).map(FormatMapping::inputSources).ifPresent(sources::addAll);
                 fields.put(constructorInputName(type, param), new InputField(param.getGenericType(), sources));
             }
         });
         for (PropertyElement property : type.getBeanProperties()) {
             if (!constructed.contains(property.getName())) {
                 fields.putIfAbsent(inputName(property, property.getName()),
-                    new InputField(property.getGenericType(), FormatMapping.sources(property)));
+                    new InputField(property.getGenericType(), FormatMapping.inputSources(property)));
             }
         }
         return fields;
