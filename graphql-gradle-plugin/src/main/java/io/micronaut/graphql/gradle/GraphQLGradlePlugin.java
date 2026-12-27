@@ -34,6 +34,7 @@ import org.gradle.api.tasks.TaskProvider;
 import org.gradle.api.tasks.compile.GroovyCompile;
 import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.language.base.plugins.LifecycleBasePlugin;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -227,7 +228,7 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             || GENERATOR_GROUP.equals(dependency.getGroup()) && GENERATOR_MODULE.equals(dependency.getName());
     }
 
-    private static String moduleOption(List<String> compilerArgs) {
+    private static @Nullable String moduleOption(List<String> compilerArgs) {
         for (String arg : compilerArgs) {
             if (arg.startsWith(MODULE_OPTION) && arg.length() > MODULE_OPTION.length()) {
                 return arg.substring(MODULE_OPTION.length());

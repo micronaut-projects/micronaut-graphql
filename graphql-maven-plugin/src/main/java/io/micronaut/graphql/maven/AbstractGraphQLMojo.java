@@ -19,6 +19,7 @@ import io.micronaut.graphql.generator.SourceFiles;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.project.MavenProject;
+import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -137,7 +138,7 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
      * @param files the files and directories of a parameter, or {@code null}
      * @return their paths
      */
-    static List<Path> paths(List<File> files) {
+    static List<Path> paths(@Nullable List<File> files) {
         return files == null ? List.of() : files.stream().map(File::toPath).toList();
     }
 

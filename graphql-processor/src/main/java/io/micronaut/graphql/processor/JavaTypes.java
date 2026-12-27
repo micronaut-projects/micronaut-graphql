@@ -1223,6 +1223,6 @@ final class JavaTypes {
     private static boolean hasName(Element element) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
                 || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent()
-                || element.stringValue("org.eclipse.microprofile.graphql.Name").filter(s -> !s.isEmpty()).isPresent();
+                || element.stringValue(MICROPROFILE_NAME).filter(s -> !s.isEmpty()).isPresent();
     }
 }
