@@ -49,6 +49,8 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -151,8 +153,20 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         if (state instanceof State requestState) {
             // Aborted executions reach instrumentExecutionResult without completing beginExecution's context.
             finish(requestState);
+            if (isStream(executionResult)) {
+                // the events, whose fields are fetched after the result: their spans end by the end of the stream
+                Flux<?> events = Flux.from((Publisher<?>) executionResult.getData()).doFinally(signal -> requestState.end());
+                return CompletableFuture.completedFuture(executionResult.transform(builder -> builder.data(events)));
+            }
         }
         return super.instrumentExecutionResult(executionResult, parameters, state);
+    }
+
+    /**
+     * @return whether the events of a subscription follow a result
+     */
+    private static boolean isStream(@Nullable ExecutionResult result) {
+        return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?>;
     }
 
     @Override
@@ -178,7 +192,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             requestState.activeSpans.put(parameters, active);
             if (requestState.over) {
                 // the request ended while the span was started: nothing else ends it before its value is fetched
-                endFields(requestState);
+                requestState.endFields();
             }
             // Completed once the value is fetched, a CompletionStage or a Publisher included.
             return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
@@ -243,15 +257,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
      */
     private static void finish(State requestState) {
         if (requestState.completed.compareAndSet(false, true)) {
-            endFields(requestState);
-        }
-    }
-
-    private static void endFields(State requestState) {
-        requestState.pendingContext.clear();
-        synchronized (requestState.activeSpans) {
-            requestState.activeSpans.values().forEach(ActiveSpan::end);
-            requestState.activeSpans.clear();
+            requestState.endFields();
         }
     }
 
@@ -288,10 +294,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         @Override
         public void complete(GraphQLRequestOutcome outcome, @Nullable ExecutionResult result, @Nullable Throwable error) {
             State execution = fields.get();
-            if (execution != null) {
+            if (execution != null && !isStream(result)) {
                 // a request that times out or is cancelled does not wait for a data fetcher that blocks its thread
-                execution.over = true;
-                endFields(execution);
+                execution.end();
             }
             span.setAttribute(OUTCOME, outcome.name());
             if (error != null && outcome != GraphQLRequestOutcome.CANCELLED) {
@@ -324,7 +329,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     private static final class State implements InstrumentationState {
         private final AtomicBoolean completed = new AtomicBoolean();
         /**
-         * Whether the request is over: for a subscription, once its last event is.
+         * Whether the request is over: for a subscription, once the stream of its events ends.
          */
         private volatile boolean over;
         private volatile @Nullable Span span;
@@ -332,5 +337,21 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         // By the identity of the parameters of each fetch.
         private final Map<InstrumentationFieldFetchParameters, Span> pendingContext = Collections.synchronizedMap(new IdentityHashMap<>());
         private final Map<InstrumentationFieldFetchParameters, ActiveSpan> activeSpans = Collections.synchronizedMap(new IdentityHashMap<>());
+
+        /**
+         * Ends the spans of the fields that have no value yet, and of any that begins after this.
+         */
+        private void end() {
+            over = true;
+            endFields();
+        }
+
+        private void endFields() {
+            pendingContext.clear();
+            synchronized (activeSpans) {
+                activeSpans.values().forEach(ActiveSpan::end);
+                activeSpans.clear();
+            }
+        }
     }
 }
