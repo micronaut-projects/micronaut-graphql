@@ -18,6 +18,9 @@ package io.micronaut.graphql.processor
 import graphql.GraphQL
 import graphql.GraphQLContext
 import graphql.execution.CoercedVariables
+import graphql.language.AstPrinter
+import graphql.language.Value
+import graphql.parser.InvalidSyntaxException
 import graphql.parser.Parser
 import graphql.schema.CoercingParseLiteralException
 import graphql.schema.GraphQLScalarType
@@ -27,6 +30,7 @@ import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.binding.GraphQLApiFactory
 import io.micronaut.graphql.binding.GraphQLSchemaConfiguration.ScalarsConfiguration
+import io.micronaut.inject.ast.ClassElement
 import spock.lang.TempDir
 
 import javax.tools.ToolProvider
@@ -198,15 +202,78 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "float"                | "Float"      | "1e39"   | "out of the range of a float"
         "long"                 | "BigDecimal" | "1e19"   | "out of the range of a long"
         "long"                 | "Int"        | "3000000000" | "out of the range of the type Int"
+        "java.math.BigInteger" | "Long"       | "9223372036854775808" | "out of the range of the type Long"
         "java.math.BigInteger" | "BigDecimal" | "1e1000" | "an integer of more than 1000 digits"
+        "java.math.BigInteger" | "BigInteger" | "1" * 1001 | "an integer of more than 1000 digits"
+        "java.math.BigDecimal" | "BigDecimal" | "0." + "3" * 1001 | "a number of more than 1000 digits, or with a larger exponent"
+        "java.math.BigDecimal" | "BigDecimal" | "1e1001" | "a number of more than 1000 digits, or with a larger exponent"
+        "java.math.BigDecimal" | "BigDecimal" | "1e-1001" | "a number of more than 1000 digits, or with a larger exponent"
     }
 
-    void "a schema file may write a number that is too long for a literal with an exponent or as a string: #literal"() {
-        expect:
-        refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false) == [null]
+    void "the scalar reads every number that the build accepts, as the build writes it and in a schema file: #type on #scalar"() {
+        given: "numbers at and beyond every limit, and the ways to write each of them"
+        List<String> numbers = ["0", "-0.0", "1.50", "1e2", "100.0", "0e5000", "1e99", "1e100", "1e-99", "1e-1000", "1e-1001", "1e308", "1e309", "1e999",
+                                "1e1000", "1e1001", "1e2000", "-1e-400", "3.4e38", "3.5e38"]
+        numbers += [7, 15, 31, 32, 63, 64].collectMany { [2G**it - 1, 2G**it, -(2G**it), -(2G**it) - 1]*.toString() }
+        numbers += [99, 100, 101, 1000, 1001].collectMany { ["7" * it, "-" + "7" * it, "0." + "7" * it, "7." + "7" * (it - 1), "7" * it + "e-5", "7" * it + ".0"] }
+        ClassElement javaType = ClassElement.of(type)
+        List<Map<String, List<String>>> wirings = [NOT_RENAMED]
+        if (scalar == "BigDecimal" && type in ["long", "java.math.BigInteger"]) {
+            // the scalar of the type under this name reads no fraction
+            wirings << [(type == "long" ? "Long" : "BigInteger"): ["BigDecimal"], BigDecimal: []]
+        }
+
+        and: "a fraction for a type of integers is left to the scalar that the schema names"
+        Closure<Boolean> isUnread = { String number, String literal ->
+            boolean integer = new BigDecimal(number).stripTrailingZeros().scale() <= 0
+            wirings.any { (!it || integer) && !wiredReads(scalar, literal, it) }
+        }
+
+        when:
+        Map<String, Value> accepted = numbers.collectEntries { [it, literal(scalar, it, javaType)] }.findAll { it.value != null }
+        List<String> unread = accepted.findAll { number, value -> isUnread(number, AstPrinter.printAst(value)) }*.key
+        List<String> unreadInFile = accepted.collectMany { number, value ->
+            BigDecimal decimal = new BigDecimal(number)
+            [number, decimal.toString(), decimal.toPlainString(), decimal.stripTrailingZeros().toString(), decimal.toEngineeringString()]
+                    .collectMany { [it, '"' + it + '"'] }.unique()
+                    .findAll { written -> parsed(written).with { it != null && SchemaValidator.isSameDefault(value, it, scalar, javaType) } }
+                    .findAll { written -> isUnread(number, written) }
+        }
+
+        then:
+        accepted.size() >= 3
+        unread == []
+        unreadInFile == []
 
         where:
-        literal << ["1E+400", '"1E+400"', "10e399", '"1' + '0' * 400 + '"']
+        [type, scalar] << [["byte", "short", "int", "long", "float", "double", "java.math.BigInteger", "java.math.BigDecimal"],
+                           ["Int", "Long", "BigInteger", "BigDecimal", "Float"]].combinations()
+    }
+
+    void "a schema file with a number that the scalar does not read fails the build: #type on #scalar, #literal"() {
+        expect:
+        !wiredReads(scalar, literal, renamed)
+        refusals(type, scalar, value, literal, false, false)[0].contains("has the default value " + literal + " in the schema, but the @Bindable of value gives it " + expected)
+
+        where:
+        type                   | scalar       | value   | renamed                                    | literal  | expected
+        "java.math.BigInteger" | "BigInteger" | "1" + "0" * 100 | NOT_RENAMED                        | "1E+100" | '"1' + "0" * 100 + '"'
+        "java.math.BigInteger" | "BigInteger" | "100"   | NOT_RENAMED                                | "1E+2"   | "100"
+        "long"                 | "Long"       | "10"    | NOT_RENAMED                                | "10.0"   | "10"
+        "long"                 | "BigDecimal" | "100"   | [Long: ["BigDecimal"], BigDecimal: []]     | "1E+2"   | "100"
+        "java.math.BigInteger" | "BigDecimal" | "1e100" | [BigInteger: ["BigDecimal"], BigDecimal: []] | "1E+100" | '"1' + "0" * 100 + '"'
+    }
+
+    void "a schema file may write a number that is too long for a literal with an exponent or as a string: #type, #literal"() {
+        expect:
+        refusals(type, "BigDecimal", "1e400", literal, false, false) == [null]
+
+        where:
+        type                   | literal
+        "java.math.BigDecimal" | "1E+400"
+        "java.math.BigDecimal" | "10e399"
+        "java.math.BigInteger" | '"1E+400"'
+        "java.math.BigInteger" | '"1' + '0' * 400 + '"'
     }
 
     void "a schema file with another number than one that is too long for a literal fails the build: #literal"() {
@@ -214,7 +281,7 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         refusals("java.math.BigInteger", "BigDecimal", "1e400", literal, false, false)[0].contains("has the default value " + literal + " in the schema")
 
         where:
-        literal << ["1E+401", '"ten"', "true"]
+        literal << ["1E+401", '"1E+401"', '"ten"', "true"]
     }
 
     void "a default value of a type that has no scalar to rename fails the build under a scalar of the application: #type on #scalar"() {
@@ -228,6 +295,25 @@ class BindableDefaultSpec extends AbstractTypeElementSpec {
         "java.lang.Integer"     | "Cents" | "10"         | true      | '10'
         "java.lang.String"      | "Email" | "a"          | true      | '"a"'
         "java.time.LocalDate[]" | "Days"  | "2020-01-31" | false     | '"2020-01-31"'
+    }
+
+    /**
+     * @return the default value that the build gives a field, or null if it refuses it
+     */
+    private static Value literal(String scalar, String value, ClassElement javaType) {
+        try {
+            return BindableDefaults.read(scalar, value, javaType)
+        } catch (IllegalArgumentException e) {
+            return null
+        }
+    }
+
+    private static Value parsed(String literal) {
+        try {
+            return new Parser().parseValue(literal)
+        } catch (InvalidSyntaxException e) {
+            return null
+        }
     }
 
     /**

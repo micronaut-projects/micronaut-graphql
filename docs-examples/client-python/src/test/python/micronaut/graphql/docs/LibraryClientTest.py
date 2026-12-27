@@ -36,6 +36,7 @@ class LibraryClientTest:
     def test_filter_of_one_client(self) -> None:
         before = self.branch_filter.requests.get()
         self.client.books()
+        assert self.branch_filter.requests.get() == before
         self.branch_client.books()
         assert self.branch_filter.requests.get() == before + 1
 
