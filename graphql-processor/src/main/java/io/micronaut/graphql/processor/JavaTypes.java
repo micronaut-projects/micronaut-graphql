@@ -100,6 +100,10 @@ final class JavaTypes {
             SECURED,
             PERMIT_ALL);
 
+    /**
+     * How deep the arguments of a type are looked at: a type variable may be bound by itself.
+     */
+    private static final int MAX_DEPTH = 8;
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
     /**
@@ -859,25 +863,27 @@ final class JavaTypes {
 
     /**
      * @param type     a type
-     * @param declared the same type in another declaration
+     * @param declared the type in another declaration, such as that of the field of an accessor
      * @return the type, with the nullability of the other declaration wherever this one has none: for
-     * the type itself, and for each of its type arguments. An array has either its own or the other's
+     * the type itself, and for each of its type arguments. An array has either its own or the other's.
+     * A type or a type argument that is another one in the other declaration, such as that of an
+     * accessor that converts the value of its field, stays as it is
      */
     static ClassElement withNullabilityOf(ClassElement type, ClassElement declared) {
         return withNullabilityOf(type, declared, 0);
     }
 
     private static ClassElement withNullabilityOf(ClassElement type, ClassElement declared, int depth) {
-        if (!hasTypeNullability(declared, depth)) {
+        if (!hasTypeNullability(declared, depth) || !isSameClass(type, declared)) {
             return type;
         }
-        if (!hasTypeNullability(type, depth)) {
+        if (!hasTypeNullability(type, depth) && isSameType(type, declared, depth)) {
             return declared;
         }
-        Map<String, ClassElement> declaredArguments = declared.getTypeArguments();
-        if (type.isArray() || declared.isArray() || !type.getName().equals(declared.getName())) {
+        if (type.isArray()) {
             return type;
         }
+        Map<String, ClassElement> declaredArguments = declared.getTypeArguments();
         Map<String, ClassElement> arguments = new LinkedHashMap<>();
         type.getTypeArguments().forEach((name, argument) -> {
             ClassElement other = declaredArguments.get(name);
@@ -886,6 +892,21 @@ final class JavaTypes {
         AnnotationMetadata own = typeAnnotationMetadata(type);
         ClassElement outer = hasNonNullAnnotation(own) || isNullable(own) ? type : declared;
         return arguments.isEmpty() ? outer : outer.withTypeArguments(arguments);
+    }
+
+    private static boolean isSameClass(ClassElement type, ClassElement other) {
+        return type.getName().equals(other.getName()) && type.getArrayDimensions() == other.getArrayDimensions();
+    }
+
+    private static boolean isSameType(ClassElement type, ClassElement other, int depth) {
+        if (!isSameClass(type, other)) {
+            return false;
+        }
+        Map<String, ClassElement> otherArguments = other.getTypeArguments();
+        return depth > MAX_DEPTH || type.getTypeArguments().entrySet().stream().allMatch(argument -> {
+            ClassElement otherArgument = otherArguments.get(argument.getKey());
+            return otherArgument != null && isSameType(argument.getValue(), otherArgument, depth + 1);
+        });
     }
 
     /**
@@ -897,7 +918,7 @@ final class JavaTypes {
     }
 
     private static boolean hasTypeNullability(ClassElement type, int depth) {
-        if (depth > 8) {
+        if (depth > MAX_DEPTH) {
             return false;
         }
         AnnotationMetadata meta = typeAnnotationMetadata(type);

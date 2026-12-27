@@ -2390,6 +2390,54 @@ enum Genre {
         sdl.contains('input ShelfInput {\n  tags: [String!]!\n  rows: [[String!]!]\n  labels: [String!]\n}')
     }
 
+    void "a property has the type of its accessor, also where the field, which has a nullability, has another"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+
+            sealed interface Animal permits Dog { String getName(); }
+
+            @Introspected
+            record Dog(String name) implements Animal { public String getName() { return name; } }
+
+            @Introspected
+            class Owner {
+                private List<@NonNull Dog> pets;
+                private List<@NonNull Dog> dogs;
+                private @NonNull String tags;
+                private @NonNull String names;
+
+                public @Nullable List<Animal> getPets() { return new ArrayList<>(pets); }
+                public void setPets(List<Dog> pets) { this.pets = pets; }
+
+                public List<Animal> getDogs() { return new ArrayList<>(dogs); }
+                public void setDogs(List<Dog> dogs) { this.dogs = dogs; }
+
+                public List<String> getTags() { return List.of(tags.split(",")); }
+                public void setTags(List<String> tags) { this.tags = String.join(",", tags); }
+
+                public String[] getNames() { return names.split(","); }
+                public void setNames(String[] names) { this.names = String.join(",", names); }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Owner owner() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Owner {\n  pets: [Animal]\n  dogs: [Animal]\n  tags: [String]\n  names: [String]\n}')
+    }
+
     void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
         given:
         options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Path=Route"
