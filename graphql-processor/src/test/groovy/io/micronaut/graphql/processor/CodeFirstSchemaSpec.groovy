@@ -475,6 +475,17 @@ enum Genre {
         AstPrinter.printAst(filter.fieldDefinitions.find { it.name == "limit" }.type) == 'Int!'
     }
 
+    void "@Bindable(defaultValue) works on a temporal input field whose built-in scalar the build renames"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.time.LocalDate=LocalDate"
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(generate(BINDABLE_DEFAULTS))
+
+        then:
+        inputField(registry, "SearchInput", "since") == 'since: LocalDate = "2020-01-31"'
+    }
+
     void "a default value of @Bindable that is not valid for the type of the input field fails the build: #description"() {
         when:
         generate('''
@@ -512,9 +523,9 @@ enum Genre {
         "not a number"        | "Double"       | "1,5"        | "Float: not a number"
         "not a boolean"       | "boolean"      | "yes"        | "Boolean!: not true or false"
         "not a constant"      | "Genre"        | "SCIFI"      | "Genre: not a constant of test.Genre, whose constants are FICTION, HISTORY"
-        "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a Date"
-        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a Time"
-        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a Time"
+        "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a java.time.LocalDate"
+        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a java.time.OffsetTime"
+        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a java.time.LocalTime"
         "not one character"   | "char"         | "ab"         | "String!: not one character for a char"
         "a list"              | "List<String>" | "a"          | "[String]: a list has no default value from @Bindable"
         "an input object"     | "Tag"          | "a"          | "TagInput: the type TagInput has no default value from @Bindable"

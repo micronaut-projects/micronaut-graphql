@@ -1,0 +1,246 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import graphql.GraphQLContext
+import graphql.execution.CoercedVariables
+import graphql.parser.Parser
+import graphql.schema.CoercingParseLiteralException
+import graphql.schema.GraphQLScalarType
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.graphql.binding.GraphQLApiFactory
+import io.micronaut.graphql.binding.GraphQLSchemaConfiguration.ScalarsConfiguration
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * The scalar that reads the {@code @Bindable(defaultValue = ...)} of an input field, in a generated
+ * and in a hand-written schema, against the scalar that the application wires under that name.
+ */
+class BindableDefaultSpec extends AbstractTypeElementSpec {
+
+    private static final Map<String, List<String>> NOT_RENAMED = [:]
+
+    Map<String, String> options = [:]
+
+    @TempDir
+    Path tempDir
+
+    void "the scalar of the schema reads the default value: #type on #scalar, #value"() {
+        expect: "a schema file gives the type the scalar, and so does a generated schema if it is the scalar of the type"
+        accepts(type, scalar, value, literal, generated, false)
+
+        and: "the scalar that is wired reads it when the application starts"
+        wiredReads(scalar, literal, NOT_RENAMED)
+
+        where: "a converter of the application can make a value of another scalar one of the type"
+        type                       | scalar          | value                      | generated | literal
+        "java.time.LocalDate"      | "Date"          | "2020-01-31"               | true      | '"2020-01-31"'
+        "java.time.LocalTime"      | "Time"          | "10:15"                    | true      | '"10:15"'
+        "java.time.OffsetTime"     | "Time"          | "10:15Z"                   | true      | '"10:15Z"'
+        "java.time.LocalDateTime"  | "LocalDateTime" | "2020-01-31T10:15"         | true      | '"2020-01-31T10:15"'
+        "java.time.OffsetDateTime" | "DateTime"      | "2020-01-31T10:15Z"        | true      | '"2020-01-31T10:15Z"'
+        "java.time.ZonedDateTime"  | "DateTime"      | "2020-01-31T10:15Z"        | true      | '"2020-01-31T10:15Z"'
+        "java.time.Instant"        | "DateTime"      | "2020-01-31T10:15:00Z"     | true      | '"2020-01-31T10:15:00Z"'
+        "long"                     | "Long"          | "10"                       | true      | '10'
+        "java.math.BigInteger"     | "BigInteger"    | "10"                       | true      | '10'
+        "java.math.BigDecimal"     | "BigDecimal"    | "1.5"                      | true      | '1.5'
+        "java.time.LocalDateTime"  | "Date"          | "2020-01-31"               | false     | '"2020-01-31"'
+        "java.time.Instant"        | "Date"          | "2020-01-31"               | false     | '"2020-01-31"'
+        "java.time.LocalDate"      | "DateTime"      | "2020-01-31T00:00Z"        | false     | '"2020-01-31T00:00Z"'
+        "java.time.LocalDate"      | "LocalDateTime" | "2020-01-31T00:00"         | false     | '"2020-01-31T00:00"'
+        "java.math.BigDecimal"     | "Long"          | "10"                       | false     | '10'
+        "long"                     | "BigInteger"    | "10"                       | false     | '10'
+        "long"                     | "BigDecimal"    | "1e2"                      | false     | '1E+2'
+        "java.util.Optional<java.time.LocalDate>" | "Date" | "2020-01-31"         | true      | '"2020-01-31"'
+    }
+
+    void "the scalar that the build maps the type to reads the default value, renamed or not: #type on #scalar, #value"() {
+        expect:
+        accepts(type, scalar, value, literal, true, true)
+
+        and:
+        wiredReads(scalar, literal, renamed)
+
+        where: "the application renames the scalar of the type, to a new name or that of another scalar, or leaves the scalars as they are"
+        type                       | scalar          | value                  | renamed                            | literal
+        "java.time.LocalDate"      | "LocalDate"     | "2020-01-31"           | [Date: ["LocalDate"]]              | '"2020-01-31"'
+        "java.time.OffsetTime"     | "Clock"         | "10:15Z"               | [Time: ["Clock"]]                  | '"10:15Z"'
+        "java.time.LocalDateTime"  | "Local"         | "2020-01-31T10:15"     | [LocalDateTime: ["Local"]]         | '"2020-01-31T10:15"'
+        "java.time.Instant"        | "Timestamp"     | "2020-01-31T10:15:00Z" | [DateTime: ["Timestamp"]]          | '"2020-01-31T10:15:00Z"'
+        "java.lang.Long"           | "BigInt"        | "10"                   | [Long: ["BigInt"]]                 | '10'
+        "java.math.BigInteger"     | "BigInt"        | "10"                   | [BigInteger: ["BigInt"]]           | '10'
+        "java.math.BigDecimal"     | "Decimal"       | "1.5"                  | [BigDecimal: ["Decimal"]]          | '1.5'
+        "java.time.LocalDate"      | "Time"          | "2020-01-31"           | [Date: ["Time"], Time: []]         | '"2020-01-31"'
+        "java.time.LocalDate"      | "Time"          | "2020-01-31"           | [Date: ["Time"], Time: ["Clock"]]  | '"2020-01-31"'
+        "java.time.LocalTime"      | "Date"          | "10:15"                | [Time: ["Date"], Date: ["Time"]]   | '"10:15"'
+        "java.time.OffsetTime"     | "Date"          | "10:15Z"               | [Time: ["Date"], Date: []]         | '"10:15Z"'
+        "java.time.LocalDateTime"  | "Date"          | "2020-01-31T10:15"     | [LocalDateTime: ["Date"], Date: []] | '"2020-01-31T10:15"'
+        "java.time.OffsetDateTime" | "LocalDateTime" | "2020-01-31T10:15Z"    | [DateTime: ["LocalDateTime"], LocalDateTime: []] | '"2020-01-31T10:15Z"'
+        "java.time.Instant"        | "Time"          | "2020-01-31T10:15:00Z" | [DateTime: ["Time"], Time: []]     | '"2020-01-31T10:15:00Z"'
+        "java.time.LocalDate"      | "Long"          | "2020-01-31"           | [Date: ["Long"], Long: []]         | '"2020-01-31"'
+        "java.lang.Long"           | "Date"          | "10"                   | [Long: ["Date"], Date: []]         | '10'
+        "java.time.LocalDateTime"  | "Date"          | "2020-01-31"           | NOT_RENAMED                        | '"2020-01-31"'
+        "java.time.LocalDate"      | "DateTime"      | "2020-01-31T00:00Z"    | NOT_RENAMED                        | '"2020-01-31T00:00Z"'
+        "java.math.BigDecimal"     | "Long"          | "10"                   | NOT_RENAMED                        | '10'
+        "long"                     | "BigInteger"    | "10"                   | NOT_RENAMED                        | '10'
+        "long"                     | "BigDecimal"    | "10"                   | NOT_RENAMED                        | '10'
+        "java.util.Optional<java.time.LocalDate>" | "Time" | "2020-01-31"     | [Date: ["Time"], Time: []]         | '"2020-01-31"'
+        "InputValue<java.util.Optional<java.time.LocalDate>>" | "LocalDate" | "2020-01-31" | [Date: ["LocalDate"]] | '"2020-01-31"'
+        "java.util.OptionalLong"   | "BigInt"        | "10"                   | [Long: ["BigInt"]]                 | '10'
+    }
+
+    void "a default value of a scalar of the application is written as the type has it: #type on #scalar"() {
+        expect:
+        accepts(type, scalar, value, literal, true, true)
+
+        where:
+        type                   | scalar  | value                                  | literal
+        "java.util.UUID"       | "UUID"  | "00000000-0000-0000-0000-000000000001" | '"00000000-0000-0000-0000-000000000001"'
+        "java.util.UUID"       | "Date"  | "00000000-0000-0000-0000-000000000001" | '"00000000-0000-0000-0000-000000000001"'
+        "java.math.BigDecimal" | "Money" | "1.5"                                  | '1.5'
+        "test.Genre"           | "Kind"  | "HISTORY"                              | 'HISTORY'
+    }
+
+    void "a default value that the scalar does not read fails the build: #type on #scalar, #value"() {
+        expect: "the same for a generated and a hand-written schema"
+        !wiredReads(scalar, literal, NOT_RENAMED)
+        String expected = 'The default value "' + value + '" of @Bindable on value is not valid for the input field SearchInput.value of type ' + scalar + ": " + message
+        refusals(type, scalar, value, literal, mapped || generated, mapped).every { it != null && it.contains(expected) }
+
+        where:
+        type                       | scalar          | value              | mapped | generated | literal              | message
+        "java.time.ZonedDateTime"  | "DateTime"      | "2020-01-31T10:15+01:00[Europe/Paris]" | false | true | '"2020-01-31T10:15+01:00[Europe/Paris]"' | "not a java.time.OffsetDateTime: Text '2020-01-31T10:15+01:00[Europe/Paris]'"
+        "java.time.LocalDate"      | "Date"          | "tomorrow"         | false  | true      | '"tomorrow"'         | "not a java.time.LocalDate: Text 'tomorrow'"
+        "java.time.LocalDate"      | "Time"          | "2020-01-31"       | false  | false     | '"2020-01-31"'       | "not a java.time.LocalTime: Text '2020-01-31'"
+        "java.time.LocalDateTime"  | "Date"          | "2020-01-31T00:00" | false  | false     | '"2020-01-31T00:00"' | "not a java.time.LocalDate: Text '2020-01-31T00:00'"
+        "java.time.LocalDate"      | "Time"          | "tomorrow"         | true   | true      | '"tomorrow"'         | "not a java.time.LocalDate: Text 'tomorrow'"
+        "java.time.LocalDateTime"  | "DateTime"      | "tomorrow"         | true   | true      | '"tomorrow"'         | "not a java.time.LocalDateTime: Text 'tomorrow'"
+        "java.math.BigDecimal"     | "Long"          | "1.5"              | false  | false     | '1.5'                | "not an integer"
+        "java.math.BigDecimal"     | "Long"          | "1.5"              | true   | true      | '1.5'                | "not an integer"
+        "java.math.BigDecimal"     | "BigInteger"    | "1.5"              | true   | true      | '1.5'                | "not an integer"
+        "java.lang.Long"           | "Date"          | "ten"              | true   | true      | '"ten"'              | "not an integer"
+        "java.time.LocalDate"      | "Long"          | "ten"              | true   | true      | '"ten"'              | "not a java.time.LocalDate: Text 'ten'"
+    }
+
+    void "a default value of a type that has no scalar to rename fails the build under a scalar of the application: #type on #scalar"() {
+        expect:
+        refusals(type, scalar, value, literal, generated, true).every {
+            it != null && it.contains("of type " + scalar + ": the type " + scalar + " has no default value from @Bindable")
+        }
+
+        where:
+        type                    | scalar  | value        | generated | literal
+        "java.lang.Integer"     | "Cents" | "10"         | true      | '10'
+        "java.lang.String"      | "Email" | "a"          | true      | '"a"'
+        "java.time.LocalDate[]" | "Days"  | "2020-01-31" | false     | '"2020-01-31"'
+    }
+
+    /**
+     * @return whether the scalar that the application wires under the name reads the literal of the schema
+     */
+    private static boolean wiredReads(String scalar, String literal, Map<String, List<String>> renamed) {
+        // a built-in scalar without a new name is disabled
+        ScalarsConfiguration configuration = new ScalarsConfiguration()
+        configuration.disabled = renamed.findAll { it.value.isEmpty() }.keySet()
+        configuration.aliases = renamed.findAll { !it.value.isEmpty() }.collectEntries { [it.key, it.value[0]] }
+        GraphQLScalarType wired = GraphQLApiFactory.effectiveScalars(configuration, []).types()[scalar]
+        try {
+            wired.coercing.parseLiteral(new Parser().parseValue(literal), CoercedVariables.emptyVariables(), GraphQLContext.getDefault(), Locale.ROOT)
+            return true
+        } catch (CoercingParseLiteralException e) {
+            return false
+        }
+    }
+
+    private boolean accepts(String type, String scalar, String value, String literal, boolean generated, boolean mapped) {
+        refusals(type, scalar, value, literal, generated, mapped).each { assert it == null }
+        return true
+    }
+
+    /**
+     * @param mapped whether the processor option maps the type to the scalar
+     * @return why each kind of schema fails the build, or null
+     */
+    private List<String> refusals(String type, String scalar, String value, String literal, boolean generated, boolean mapped) {
+        if (mapped) {
+            String javaType = type.replaceAll(/.*<|>/, "").replace("java.util.OptionalLong", "long")
+            options[GraphQLApiVisitor.SCALARS_OPTION] = javaType + "=" + scalar
+        }
+        List<String> failures = []
+        if (generated) {
+            options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
+            failures << failure {
+                String sdl = compile(type, value).find { it.toUri().toString().endsWith("/schema.graphqls") }.getCharContent(true)
+                assert sdl.contains("value: " + scalar + " = " + literal + "\n")
+            }
+            options.remove(SchemaFiles.MODE_OPTION)
+        }
+        Path directory = Files.createDirectories(tempDir.resolve("schema"))
+        Files.writeString(directory.resolve("schema.graphqls"), "scalar " + scalar
+                + " type Query { search(search: SearchInput): String } input SearchInput { value: " + scalar + " = " + literal + " }")
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = directory.toString()
+        failures << failure { compile(type, value) }
+        return failures
+    }
+
+    private static String failure(Closure<?> compilation) {
+        try {
+            compilation.call()
+            return null
+        } catch (RuntimeException e) {
+            return e.message
+        }
+    }
+
+    private Iterable<?> compile(String type, String value) {
+        return newJavaParser().generate("test.Api", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.InputValue;
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre { FICTION, HISTORY }
+
+            @Introspected
+            record Search(@Bindable(defaultValue = "''' + value + '''") ''' + type + ''' value) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+        ''')
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        Map<String, String> processorOptions = new LinkedHashMap<>(options)
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                processorOptions.each { name, value -> compilerOptions << ("-A" + name + "=" + value).toString() }
+                return compilerOptions
+            }
+        }
+    }
+}
