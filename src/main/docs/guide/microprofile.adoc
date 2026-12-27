@@ -10,6 +10,11 @@ dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="
 
 dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",scope="implementation"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add the two `annotationProcessor` modules to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 Annotate domain and input classes with `@Serdeable` or `@Introspected` so the processor and runtime can read and instantiate them without reflection. A model class compiled by another module of the application is named, and its fields left out, as its annotations say, but compile that module with `micronaut-graphql-microprofile` on its annotation processor path too, so its bean introspection reads the same names:
 
 snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprofile", tags="clazz"]

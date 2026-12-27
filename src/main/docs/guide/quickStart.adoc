@@ -11,6 +11,11 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+[.multi-language-text.lang-scala]
+--
+For Scala, add the processor to the compile classpath instead, as described in <<scala-setup, Setup>>.
+--
+
 The example below pages its books with Micronaut Data's `Pageable`, which needs the Micronaut Data model:
 
 dependency:micronaut-data-model[groupId="io.micronaut.data"]
