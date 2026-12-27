@@ -64,6 +64,7 @@ import java.util.function.Predicate;
 final class DefaultGraphQLTester implements GraphQLTester {
 
     static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+    private static final String VALUE = "value";
 
     /**
      * The operation types of a request that has a single response.
@@ -140,7 +141,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
     @Override
     public GraphQLTester withHeader(String name, String value) {
-        return withHeaders(Map.of(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value")));
+        return withHeaders(Map.of(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, VALUE)));
     }
 
     @Override
@@ -148,7 +149,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         Map<String, String> updated = headersByName();
         updated.putAll(defaultHeaders);
         Objects.requireNonNull(headers, "headers").forEach((k, v) ->
-                updated.put(Objects.requireNonNull(k, "name"), Objects.requireNonNull(v, "value")));
+                updated.put(Objects.requireNonNull(k, "name"), Objects.requireNonNull(v, VALUE)));
         return new DefaultGraphQLTester(transport, jsonMapper, timeout, user, Collections.unmodifiableMap(updated));
     }
 
@@ -232,7 +233,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
         @Override
         public Request header(String name, String value) {
-            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
+            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, VALUE));
             return this;
         }
 
