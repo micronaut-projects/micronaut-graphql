@@ -92,6 +92,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     static final String HTTP_HEADERS = "io.micronaut.http.annotation.Headers";
     static final String SERDE_IMPORT = "io.micronaut.serde.annotation.SerdeImport";
     static final String SERDE_IMPORT_REPEATED = "io.micronaut.serde.annotation.SerdeImport$Repeated";
+    private static final String VALUE = "value";
     private static final String CONFIGURATION = "configuration";
 
     private final SerdeImports serdeImports = new SerdeImports();
@@ -170,7 +171,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         Map<CharSequence, Object> copied = new LinkedHashMap<>();
         if (httpIdMember == null) {
             Object id = graphQLClient.getValues().get(idMember);
-            copied.put("value", id);
+            copied.put(VALUE, id);
             copied.put("id", id);
         } else {
             String id = graphQLClient.stringValue(idMember).orElseThrow();
@@ -202,7 +203,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
      * @return the member that gives the id of a client, or null if none does
      */
     private static @Nullable String idMember(AnnotationValue<Annotation> client) {
-        for (String member : List.of("value", "id")) {
+        for (String member : List.of(VALUE, "id")) {
             if (client.stringValue(member).filter(id -> !id.isBlank()).isPresent()) {
                 return member;
             }
@@ -212,7 +213,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
 
     private void collectSerdeImports(ClassElement element) {
         for (AnnotationValue<Annotation> av : element.getAnnotationMetadata().getAnnotationValuesByName(SERDE_IMPORT)) {
-            av.get("value", AnnotationClassValue.class).ifPresent(cls -> serdeImports.add(cls.getName()));
+            av.get(VALUE, AnnotationClassValue.class).ifPresent(cls -> serdeImports.add(cls.getName()));
         }
     }
 
@@ -226,7 +227,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         List<String> headers = new ArrayList<>();
         for (AnnotationValue<Annotation> av : element.getAnnotationMetadata().getAnnotationValuesByName(HTTP_HEADER)) {
             String name = av.stringValue("name").filter(s -> !s.isBlank()).orElse(null);
-            String value = av.stringValue("value").filter(s -> !s.isEmpty()).orElse(null);
+            String value = av.stringValue(VALUE).filter(s -> !s.isEmpty()).orElse(null);
             if (name != null && value != null) {
                 headers.add(name + '\0' + value);
             }
