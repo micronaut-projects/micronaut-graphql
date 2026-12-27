@@ -696,15 +696,19 @@ class ClientGeneratorTest {
         assertFalse(Files.exists(dir.resolve("out/example/client")));
     }
 
-    @Test
-    void fieldMappingsOfTheObjectsOfASelectionAgreeHoweverTheirTypeIsWritten() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "java.util.Map<java.lang.String, ? extends java.util.List<String>>|java.util.Map< String,? extends  java.util.List< java.lang.String > >|@Nullable Map<String, ? extends List<String>>",
+        "Comparable<String>|java.lang.Comparable<java.lang.String>|@Nullable Comparable<String>",
+        "java.util.List<Number>|java.util.List<java.lang.Number>|@Nullable List<Number>",
+        "Thread.State|java.lang.Thread.State|Thread. @Nullable State"})
+    void fieldMappingsOfTheObjectsOfASelectionAgreeHoweverTheirTypeIsWritten(String type, String same, String component) {
         writePublications("query Publication { publication { published } }");
 
-        ClientGenerator.generate(config(false, Map.of("Book.published", "java.util.Map<java.lang.String, ? extends java.util.List<String>>",
-            "Magazine.published", "java.util.Map< String,? extends  java.util.List< java.lang.String > >")));
+        ClientGenerator.generate(config(false, Map.of("Book.published", type, "Magazine.published", same)));
 
         String source = Fixtures.read(dir.resolve("out/example/client/PublicationQuery.java"));
-        assertTrue(source.contains("@Nullable Map<String, ? extends List<String>> published"), source);
+        assertTrue(source.contains(component + " published"), source);
     }
 
     @Test
@@ -1216,6 +1220,8 @@ class ClientGeneratorTest {
         "java.util.Map<java.lang.String, ?>|java.util.Map<java.lang.String, ?>",
         "java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>|java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>",
         "Comparable<String>|java.lang.Comparable<java.lang.String>",
+        "Number|java.lang.Number",
+        "Thread.State|java.lang.Thread$State",
         "java.util.Map.Entry<String, int[]>|java.util.Map$Entry<java.lang.String, int[]>",
         "java.util.List<java.lang.String[]>[][]|java.util.List<java.lang.String[]>[][]",
         "byte[]|byte[]",
