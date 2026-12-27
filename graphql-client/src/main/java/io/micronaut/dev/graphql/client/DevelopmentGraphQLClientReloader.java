@@ -187,7 +187,7 @@ final class DevelopmentGraphQLClientReloader {
         Path root = directory.toAbsolutePath().normalize();
         Path boundary = root.startsWith(projectDir) ? projectDir : root;
         Path schema = root.resolve(name).normalize();
-        return schema.startsWith(boundary) && (isSchema(file, schema) || isSchema(realPath(file.toAbsolutePath().normalize()), realPath(schema)));
+        return schema.startsWith(boundary) && (isSchema(file, schema) || isSchema(realPath(file), realPath(schema)));
     }
 
     /**
@@ -198,18 +198,25 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     /**
-     * @param path An absolute path
      * @return The path with its symbolic links followed. That of a file that was deleted is found by the closest directory
      * that is still there
      */
     private static Path realPath(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
         try {
-            return path.toRealPath();
+            return absolute.toRealPath();
         } catch (IOException _) {
             // deleted: its directory may still be there
-            Path directory = path.getParent();
-            return directory == null ? path : realPath(directory).resolve(directory.relativize(path));
+            Path directory = absolute.getParent();
+            return directory == null ? absolute : realPath(directory).resolve(directory.relativize(absolute));
         }
+    }
+
+    /**
+     * @return Whether a changed file is the one that a client names, which may be a symbolic link to it
+     */
+    private static boolean isSameFile(Path file, Path named) {
+        return file.equals(named) || realPath(file).equals(realPath(named));
     }
 
     private static boolean hasExtension(Path file, List<String> extensions) {
@@ -261,11 +268,11 @@ final class DevelopmentGraphQLClientReloader {
     }
 
     private static boolean isDocument(Path file, Path directory, String name) {
-        return !name.isEmpty() && documents(directory, name).anyMatch(file::equals);
+        return !name.isEmpty() && documents(directory, name).anyMatch(document -> isSameFile(file, document));
     }
 
     private static boolean isHidden(Path file, Path directory, String name) {
-        return documents(directory, name).takeWhile(document -> !document.equals(file)).anyMatch(Files::isRegularFile);
+        return documents(directory, name).takeWhile(document -> !isSameFile(file, document)).anyMatch(Files::isRegularFile);
     }
 
     /**

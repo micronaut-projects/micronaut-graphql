@@ -469,6 +469,50 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void theFileThatADocumentIsALinkToIsFollowed() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource("shared/query.graphql", DOCUMENT);
+            // the runtime watches the file, but not the directory that the processor reads
+            Path directory = Files.createDirectories(project.resolve("clients"));
+            Files.writeString(directory.resolve("schema.graphqls"), SCHEMA);
+            Files.createSymbolicLink(directory.resolve("book.graphql"), project.resolve("src/main/resources/shared/query.graphql"));
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=clients");
+            startSources(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource("shared/query.graphql", CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("changed", title(harness));
+        }
+    }
+
+    @Test
+    void theDeveloperIsToldOfTheFileThatADocumentIsALinkToWhenItWasNotCompiled() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource("shared/query.graphql", DOCUMENT);
+            Path watched = Files.createDirectories(project.resolve("src/main/resources/graphql-client"));
+            Files.createSymbolicLink(watched.resolve("book.graphql"), project.resolve("src/main/resources/shared/query.graphql"));
+            // the processor reads another directory, as when the build tool compiles the module
+            Path compiled = Files.createDirectories(project.resolve("compiled/graphql-client"));
+            Files.writeString(compiled.resolve("schema.graphqls"), SCHEMA);
+            Files.writeString(compiled.resolve("book.graphql"), DOCUMENT);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=" + compiled);
+            startSources(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            harness.resource("shared/query.graphql", CHANGED_DOCUMENT);
+            harness.reload();
+            await("The reloader warns that the module must be compiled", () -> warned(appender, "shared/query.graphql"));
+            assertEquals("first", title(harness));
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
     void aDocumentOutsideTheDirectoryThatAnOperationNamesIsFollowed() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.resource(SCHEMA_FILE, SCHEMA);

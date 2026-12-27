@@ -13,8 +13,8 @@ In development mode (`./gradlew mnDev` or `mvn mn:dev`), a change to the schema,
 |Triggers recompilation so generated module classes stay in sync.
 
 |Declarative `@GraphQLClient` document or schema
-|Recompile + restart
-|Validates and recompiles client documents when `@GraphQLClient` beans exist.
+|Recompile, and restart when a class changed
+|Validates and recompiles client documents when `@GraphQLClient` beans exist. A schema change that no document uses, such as another field, may change no class.
 
 |Class of the application, such as a resolver, a scalar, an instrumentation or a security SPI
 |Restart
