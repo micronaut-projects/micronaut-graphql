@@ -46,7 +46,6 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLId;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLInputFormat;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
@@ -69,7 +68,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -1398,7 +1396,7 @@ final class SchemaGenerator {
             for (ParameterElement parameter : constructor.getParameters()) {
                 constructedJavaNames.add(parameter.getName());
                 PropertyElement property = propertiesByJavaName.get(parameter.getName());
-                if (parameter.hasAnnotation(GraphQLIgnore.class)
+                if (JavaTypes.isIgnoredInput(parameter)
                         || property != null && JavaTypes.isIgnoredInput(property)) {
                     // the schema validator reports one the input cannot be built without
                     continue;
