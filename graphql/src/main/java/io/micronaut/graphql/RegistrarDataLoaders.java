@@ -54,9 +54,11 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
     private List<DataLoader<?, ?>> registrarLoaders = List.of();
     private volatile @Nullable PropagatedContext context;
     /**
-     * The registries of the events of a subscription that are being executed.
+     * The registries of the events of a subscription that are being executed, or {@code null} as long as
+     * there was no event, so that another operation does not pay for them.
      */
-    private final Map<ExecutionContext, EventDataLoaders> events = new ConcurrentHashMap<>();
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
+    private volatile @Nullable Map<ExecutionContext, EventDataLoaders> events;
 
     RegistrarDataLoaders(@Nullable DataLoaderInstrumentation instrumentation) {
         super(instrumentation);
@@ -68,6 +70,9 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
      * a registrar is left as it is, since it may be looked up as its own type.
      */
     void adopt() {
+        if (dataLoaders.isEmpty()) {
+            return;
+        }
         dataLoaders.replaceAll((name, loader) -> loader instanceof DelegatingDataLoader
                 ? loader
                 : new ContextDataLoader<>(loader));
@@ -92,8 +97,17 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
         clearCaches();
         // a registry that the application put in the place of this one does not dispatch those of the events
         if (event.getDataLoaderRegistry() == this) {
-            events.put(event, new EventDataLoaders());
+            events().put(event, new EventDataLoaders());
         }
+    }
+
+    private synchronized Map<ExecutionContext, EventDataLoaders> events() {
+        Map<ExecutionContext, EventDataLoaders> registries = events;
+        if (registries == null) {
+            registries = new ConcurrentHashMap<>();
+            events = registries;
+        }
+        return registries;
     }
 
     /**
@@ -102,7 +116,8 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
      * @param event the execution context of an event that is complete
      */
     void endEvent(ExecutionContext event) {
-        EventDataLoaders loaders = events.remove(event);
+        Map<ExecutionContext, EventDataLoaders> registries = events;
+        EventDataLoaders loaders = registries == null ? null : registries.remove(event);
         if (loaders != null) {
             loaders.dispatchAll();
         }
@@ -142,7 +157,8 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
 
     private static @Nullable DataLoaderRegistry registryOf(ExecutionContext event) {
         RegistrarDataLoaders loaders = event.isSubscriptionOperation() ? event.getGraphQLContext().get(KEY) : null;
-        return loaders == null ? null : loaders.events.get(event);
+        Map<ExecutionContext, EventDataLoaders> registries = loaders == null ? null : loaders.events;
+        return registries == null ? null : registries.get(event);
     }
 
     /**
@@ -160,9 +176,39 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
      */
     @Override
     public List<DataLoader<?, ?>> getDataLoaders() {
+        Map<ExecutionContext, EventDataLoaders> registries = events;
+        if (registries == null) {
+            return super.getDataLoaders();
+        }
         Set<DataLoader<?, ?>> loaders = new LinkedHashSet<>(super.getDataLoaders());
-        events.values().forEach(event -> loaders.addAll(event.getDataLoaders()));
+        registries.values().forEach(event -> loaders.addAll(event.getDataLoaders()));
         return new ArrayList<>(loaders);
+    }
+
+    /**
+     * Dispatches each loader once, as GraphQL Java does for each level of an operation. The context of
+     * the operation is entered once for all the loaders of the registrars, most of which have nothing to load.
+     */
+    @Override
+    public void dispatchAll() {
+        if (registrarLoaders.isEmpty()) {
+            super.dispatchAll();
+            return;
+        }
+        List<DataLoader<?, ?>> loaders = getDataLoaders();
+        OperationPropagatedContext.<@Nullable Void>call(context, () -> {
+            for (DataLoader<?, ?> loader : loaders) {
+                if (loader instanceof ContextDataLoader<?, ?> registrarLoader && registrarLoader.isOf(this)) {
+                    registrarLoader.getDelegate().dispatch();
+                }
+            }
+            return null;
+        });
+        for (DataLoader<?, ?> loader : loaders) {
+            if (!(loader instanceof ContextDataLoader<?, ?> registrarLoader && registrarLoader.isOf(this))) {
+                loader.dispatch();
+            }
+        }
     }
 
     /**
@@ -218,6 +264,14 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
 
         ContextDataLoader(DataLoader<K, V> delegate) {
             super(delegate);
+        }
+
+        /**
+         * @param operation the registry of an operation
+         * @return whether this is a loader of that operation: a registrar can add one of another operation
+         */
+        boolean isOf(RegistrarDataLoaders operation) {
+            return RegistrarDataLoaders.this == operation;
         }
 
         /**
