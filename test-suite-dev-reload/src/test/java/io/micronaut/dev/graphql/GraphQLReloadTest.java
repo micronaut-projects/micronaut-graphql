@@ -769,10 +769,13 @@ class GraphQLReloadTest {
                     }
                 }
                 """.formatted(project.resolve("src/main/resources").resolve(SCHEMA_FILE).toString().replace('\\', '/')));
+            harness.resource("graphql/other.graphqls", "type Other { id: ID }");
             startBooks(harness);
 
             int generation = harness.generation();
             harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES + "\n# saved");
+            // changed too, and not saved again
+            harness.resource("graphql/other.graphqls", "type Other { id: ID name: String }");
             harness.reload();
             harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
             assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));

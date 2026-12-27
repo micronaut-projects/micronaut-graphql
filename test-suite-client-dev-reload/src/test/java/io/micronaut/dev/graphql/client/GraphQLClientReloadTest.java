@@ -255,23 +255,7 @@ class GraphQLClientReloadTest {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.resource(SCHEMA_FILE, SCHEMA);
             harness.resource(DOCUMENT_FILE, DOCUMENT);
-            // the start of the generation with the changed document saves the first one again
-            harness.source("example.Editor", """
-                package example;
-
-                import java.nio.file.Files;
-                import java.nio.file.Path;
-
-                @io.micronaut.context.annotation.Context
-                public class Editor {
-                    public Editor() throws java.io.IOException {
-                        Path document = Path.of("%s");
-                        if (Files.readString(document).equals("%s")) {
-                            Files.writeString(document, "%s");
-                        }
-                    }
-                }
-                """.formatted(project.resolve("src/main/resources").resolve(DOCUMENT_FILE).toString().replace('\\', '/'), CHANGED_DOCUMENT, DOCUMENT));
+            saveAgainOnRestart(harness);
             startSources(harness, "schema.graphqls");
             assertEquals("first", title(harness));
 
@@ -285,6 +269,64 @@ class GraphQLClientReloadTest {
         } finally {
             detachAppender(appender);
         }
+    }
+
+    @Test
+    void aDocumentThatWasNotCompiledIsToldOfWhenAnotherIsSavedAgainWhileTheApplicationRestarts() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource(SCHEMA_FILE, SCHEMA);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            harness.resource("graphql-client/second.graphql", DOCUMENT);
+            // the processor reads the first document where the runtime watches it, and the second one from another
+            // directory, as when the build tool compiles it
+            Path resources = project.resolve("src/main/resources/graphql-client");
+            Path compiled = Files.createDirectories(project.resolve("compiled/graphql-client"));
+            Files.writeString(compiled.resolve("schema.graphqls"), SCHEMA);
+            Files.writeString(compiled.resolve("second.graphql"), DOCUMENT);
+            Files.createSymbolicLink(compiled.resolve("book.graphql"), resources.resolve("book.graphql"));
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=" + compiled);
+            saveAgainOnRestart(harness);
+            startSources(harness, "schema.graphqls", CLIENT.replace("Book book();", """
+                Book book();
+
+                    @GraphQLOperation(documentName = "second")
+                    Book second();"""));
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
+            harness.resource("graphql-client/second.graphql", CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
+            assertEquals("first", title(harness));
+            await("The reloader warns of the document that was not compiled", () -> warned(appender, "second.graphql"));
+            assertFalse(warned(appender, "book.graphql"), "The development runtime compiled the document saved again");
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    /**
+     * Has the start of the generation with the changed document save the first one again.
+     */
+    private void saveAgainOnRestart(ReloadHarness harness) {
+        harness.source("example.Editor", """
+            package example;
+
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+
+            @io.micronaut.context.annotation.Context
+            public class Editor {
+                public Editor() throws java.io.IOException {
+                    Path document = Path.of("%s");
+                    if (Files.readString(document).equals("%s")) {
+                        Files.writeString(document, "%s");
+                    }
+                }
+            }
+            """.formatted(project.resolve("src/main/resources").resolve(DOCUMENT_FILE).toString().replace('\\', '/'), CHANGED_DOCUMENT, DOCUMENT));
     }
 
     @Test

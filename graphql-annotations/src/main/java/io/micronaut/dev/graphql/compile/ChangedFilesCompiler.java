@@ -147,18 +147,23 @@ public final class ChangedFilesCompiler {
             return;
         }
         List<Path> files;
+        boolean savedAgain;
         synchronized (changed) {
             if (requested || compilation != compilations) {
                 // handed on once the later compilation has run
                 return;
             }
             files = List.copyOf(changed);
-            if (files.stream().anyMatch(file -> !content(file).equals(contents.get(file)))) {
-                // one saved again was not compiled as it is now: the runtime has yet to tell of that change, which asks for
-                // another compilation, after which they are handed on
-                return;
+            savedAgain = files.stream().anyMatch(file -> !content(file).equals(contents.get(file)));
+            if (!savedAgain) {
+                changed.clear();
             }
-            changed.clear();
+        }
+        if (savedAgain) {
+            // one of them was not compiled as it is now. If the application restarted, the runtime tells the new context of
+            // that change, so nothing else has the files of this one handed on
+            compileChanged();
+            return;
         }
         runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, files));
     }
