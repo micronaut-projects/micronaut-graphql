@@ -81,6 +81,8 @@ final class SchemaGenerator {
 
     private static final String PAGE_INFO_TYPE = "PageInfo";
     private static final String HAS_THE_TYPE = " has the type ";
+    private static final String THE_FIELD = "The field ";
+    private static final String AND = " and ";
     private static final String NO_INPUT_TYPE = ", which has no GraphQL input type. Use a class or record";
 
     /**
@@ -317,7 +319,7 @@ final class SchemaGenerator {
                     + " defines it again. Remove its @GraphQLDirectiveDefinition";
         }
         if (definer != null) {
-            return directive + " is defined by both " + definer.getName() + " and "
+            return directive + " is defined by both " + definer.getName() + AND
                     + api.getName() + ". Define it once";
         }
         return null;
@@ -370,7 +372,7 @@ final class SchemaGenerator {
     private @Nullable String bindingField(String typeName, ResolverBinding binding) {
         // the annotations of the @GraphQLApi class are not those of the fields of its methods
         MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
-        String what = "The field " + typeName + "." + binding.fieldName();
+        String what = THE_FIELD + typeName + "." + binding.fieldName();
         ResultType result = resultType(binding);
         ClassElement type = result.type();
         if (NO_VALUE.contains(type.getName())) {
@@ -600,7 +602,7 @@ final class SchemaGenerator {
             }
             String previous = byField.putIfAbsent(name, property.getName());
             if (previous != null) {
-                fail("The field " + typeName + "." + name + " is named by both properties " + previous + " and "
+                fail(THE_FIELD + typeName + "." + name + " is named by both properties " + previous + AND
                         + property.getName() + " of " + type.getName() + ". Give one of them another name with @GraphQLName",
                         property);
                 continue;
@@ -618,7 +620,7 @@ final class SchemaGenerator {
      * A field that a property or an accessor of the class of its type gives the value of.
      */
     private @Nullable String outputField(String typeName, String name, ClassElement type, @Nullable String description, Element at) {
-        String ref = outputRef(type, isNonNull(at, type), at, "The field " + typeName + "." + name);
+        String ref = outputRef(type, isNonNull(at, type), at, THE_FIELD + typeName + "." + name);
         return ref == null ? null : field(name, ref, description, at);
     }
 
@@ -1132,7 +1134,7 @@ final class SchemaGenerator {
                     add(fieldName, parameter.getGenericType(), descriptions.ofConstructorParameter(parameter, constructor, type), parameter);
                 } else {
                     // the binder would read the one input field for both parameters
-                    failNamedTwice(fieldName, "constructor parameters " + previous + " and " + parameter.getName(), parameter);
+                    failNamedTwice(fieldName, "constructor parameters " + previous + AND + parameter.getName(), parameter);
                 }
             }
         }
