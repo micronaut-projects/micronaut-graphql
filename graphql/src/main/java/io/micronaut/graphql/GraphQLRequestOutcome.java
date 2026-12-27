@@ -87,10 +87,11 @@ public enum GraphQLRequestOutcome {
         if (result.getErrors().isEmpty()) {
             return SUCCESS;
         }
-        if (hasError(result, GraphQLErrorType.TIMEOUT)) {
+        // without data, the error is about the operation; with data, it is that of a field
+        if (!result.isDataPresent() && hasError(result, GraphQLErrorType.TIMEOUT)) {
             return TIMEOUT;
         }
-        if (hasError(result, GraphQLErrorType.UNAVAILABLE)) {
+        if (!result.isDataPresent() && hasError(result, GraphQLErrorType.UNAVAILABLE)) {
             return CANCELLED;
         }
         if (hasError(result, GraphQLErrorType.INTERNAL_ERROR)) {

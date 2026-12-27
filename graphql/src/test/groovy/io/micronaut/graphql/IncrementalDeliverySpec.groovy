@@ -1398,6 +1398,7 @@ class IncrementalDeliverySpec extends Specification {
         then:
         state.registries[0].closed
         meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "CANCELLED").timer().count() == 1
         spans.finishedSpanItems.count { it.name == "query" } == 1
 
         cleanup:
@@ -1580,6 +1581,7 @@ class IncrementalDeliverySpec extends Specification {
         document                                             | properties                              | outcome
         '{ book(id: "1") { title ... @defer { failing } } }' | [:]                                     | "INTERNAL_ERROR"
         DEFERRED                                             | ["graphql.execution.timeout": "200ms"]  | "TIMEOUT"
+        DEFERRED                                             | ["graphql.execution.field-timeouts.Book.slow": "200ms"] | "REQUEST_ERROR"
     }
 
     void "cancelling the payloads of an operation that defers fragments ends its request as cancelled"() {

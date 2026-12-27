@@ -200,6 +200,12 @@ open class KotlinApi {
         }
     }
 
+    /**
+     * Gives a value that others share.
+     */
+    @Query
+    open fun sharedGreeting(): Deferred<String> = shared
+
     @Field
     open suspend fun blurb(@Source book: Book): String {
         delay(1)
@@ -235,6 +241,9 @@ open class KotlinApi {
     }
 
     companion object {
+        @Volatile
+        var shared = CompletableDeferred<String>()
+
         @Volatile
         var started = CountDownLatch(1)
 

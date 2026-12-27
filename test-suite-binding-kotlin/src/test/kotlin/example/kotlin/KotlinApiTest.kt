@@ -20,7 +20,9 @@ import graphql.GraphQL
 import graphql.GraphQLContext
 import graphql.schema.DataFetchingEnvironmentImpl
 import graphql.schema.FieldCoordinates
+import io.micronaut.context.ApplicationContext
 import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.http.HttpRequest
@@ -30,9 +32,11 @@ import io.micronaut.json.JsonMapper
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -70,6 +74,22 @@ class KotlinApiTest {
         stage.cancel(false)
 
         assertTrue(KotlinApi.cancelled.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test
+    @Timeout(30)
+    fun aFieldTimeoutCancelsASuspendResolverAndLeavesADeferredAlone() {
+        KotlinApi.cancelled = CountDownLatch(1)
+        KotlinApi.shared = CompletableDeferred()
+        ApplicationContext.run(mapOf<String, Any>("graphql.execution.field-timeout" to "200ms")).use { context ->
+            val timed = context.getBean(GraphQLExecutor::class.java)
+            for (field in listOf("sharedGreeting", "slowGreeting")) {
+                val result = timed.execute(GraphQLRequest.builder("{ $field }").build()).toCompletableFuture().get()
+                assertEquals(listOf(GraphQLErrorType.TIMEOUT), result.errors.map { it.errorType })
+            }
+            assertTrue(KotlinApi.cancelled.await(10, TimeUnit.SECONDS))
+            assertFalse(KotlinApi.shared.isCancelled)
+        }
     }
 
     @Test
