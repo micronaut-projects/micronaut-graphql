@@ -54,6 +54,7 @@ class LibraryClientTest {
     fun filterOfOneClient() {
         val before = branchFilter.requests.get()
         client.books()
+        assertEquals(before, branchFilter.requests.get())
         branchClient.books()
         assertEquals(before + 1, branchFilter.requests.get())
     }

@@ -33,6 +33,7 @@ class LibraryClientTest @Inject() (client: LibraryClient): // <1>
   def filterOfOneClient(): Unit =
     val before = branchFilter.requests.get()
     client.books()
+    assertEquals(before, branchFilter.requests.get())
     branchClient.books()
     assertEquals(before + 1, branchFilter.requests.get())
 
