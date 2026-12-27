@@ -190,6 +190,46 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         outcome << [GraphQLRequestOutcome.TIMEOUT, GraphQLRequestOutcome.CANCELLED]
     }
 
+    void "the span of a field that begins as its request ends is not left open"() {
+        given:
+        def state = instrumentation.createState(null)
+        def observation = instrumentation.observe(GraphQLRequest.builder("{ ticks }").build())
+        instrumentation.beginExecution(executionParameters(observation), state)
+        observation.complete(GraphQLRequestOutcome.TIMEOUT, null, new RuntimeException())
+
+        when:
+        instrumentation.beginFieldFetching(parameters(), state)
+
+        then:
+        spans.finishedSpanItems.size() == 2
+    }
+
+    void "the span of a field of an event ends once the field has a value, or else with the subscription"() {
+        given: "a subscription whose result, the stream of its events, is complete"
+        def state = instrumentation.createState(null)
+        def observation = instrumentation.observe(GraphQLRequest.builder("subscription { ticks }").build())
+        instrumentation.beginExecution(executionParameters(observation), state).onCompleted(ExecutionResult.newExecutionResult().build(), null)
+
+        when:
+        def first = instrumentation.beginFieldFetching(parameters(), state)
+
+        then:
+        spans.finishedSpanItems.empty
+
+        when:
+        first.onCompleted("value", null)
+
+        then:
+        spans.finishedSpanItems.size() == 1
+
+        when: "the client goes away while a field of the next event is fetched"
+        instrumentation.beginFieldFetching(parameters(), state)
+        observation.complete(GraphQLRequestOutcome.CANCELLED, null, null)
+
+        then:
+        spans.finishedSpanItems.size() == 3
+    }
+
     void "a failed batch records the type of its exception, without its message"() {
         given:
         def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry(spans), new GraphQLTracingConfiguration())
