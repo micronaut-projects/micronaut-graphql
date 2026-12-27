@@ -16,17 +16,20 @@
 package io.micronaut.graphql.processor;
 
 import graphql.introspection.Introspection;
+import graphql.introspection.Introspection.DirectiveLocation;
 import graphql.language.Argument;
 import graphql.language.AstPrinter;
 import graphql.language.BooleanValue;
 import graphql.language.Directive;
 import graphql.language.DirectivesContainer;
 import graphql.language.Field;
+import graphql.language.FragmentSpread;
 import graphql.language.Node;
 import graphql.language.SelectionSet;
 import graphql.language.SourceLocation;
 import graphql.parser.ParserOptions;
 import graphql.schema.GraphQLCompositeType;
+import graphql.schema.GraphQLDirective;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLObjectType;
 import graphql.schema.GraphQLOutputType;
@@ -47,12 +50,15 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -62,7 +68,8 @@ import java.util.stream.Stream;
  * inserts the field into the text, so that comments and layout stay. A fragment that the document
  * spreads more than once stays as it is too: the field is selected beside the spread, as GraphQL
  * merges the selections of a field. Where a class that shares a selection refuses unknown properties,
- * the field is selected beside it, on the types of object that need it.
+ * the field is selected beside it, on the types of object that need it. What is selected again comes
+ * after what the document selects, as the fields of a mutation run in the order of their first selection.
  *
  * @since 6.0.0
  */
@@ -73,6 +80,11 @@ final class ClientTypenames {
     private static final String SUB_TYPES = "com.fasterxml.jackson.annotation.JsonSubTypes";
     private static final String TYPE_NAME = "com.fasterxml.jackson.annotation.JsonTypeName";
     private static final String IGNORE_PROPERTIES = "com.fasterxml.jackson.annotation.JsonIgnoreProperties";
+    /**
+     * The braces of a document, and what may hold others: block strings, strings and comments.
+     */
+    private static final Pattern BRACES = Pattern.compile("""
+        \"""(?s:.*?)(?<!\\\\)\"""|"(?:[^"\\\\]++|\\\\.)*+"|#[^\\r\\n]*+|[{}]""");
     private static final Set<String> TEXTS = Set.of("java.lang.String", "java.lang.CharSequence", "io.micronaut.json.tree.JsonNode");
     /**
      * The members that name the class of a value whose {@code __typename} is not that of a subtype.
@@ -89,7 +101,10 @@ final class ClientTypenames {
     private final String text;
     private final Map<Read, Value> read = new HashMap<>();
     private final Map<Set<Value>, Needs> needs = new HashMap<>();
-    private final Map<SelectionSet, Set<String>> insertions = new LinkedHashMap<>();
+    /**
+     * By the index in the text, which is behind the brace that opens a selection set, or is that of the one that closes it.
+     */
+    private final Map<Integer, Set<String>> insertions = new TreeMap<>();
 
     ClientTypenames(ClientSelectionChecker checker, ClientOperationChecker parent, GraphQLSchema schema, String text) {
         this.checker = checker;
@@ -123,15 +138,16 @@ final class ClientTypenames {
         if (insertions.isEmpty()) {
             return null;
         }
-        Map<Integer, String> texts = new TreeMap<>();
-        insertions.forEach((selectionSet, added) -> texts.put(offset(selectionSet) + 1, String.join(" ", added)));
         StringBuilder result = new StringBuilder();
         int from = 0;
-        for (Map.Entry<Integer, String> insertion : texts.entrySet()) {
-            int start = insertion.getKey();
-            boolean spaced = Character.isWhitespace(text.charAt(start));
-            result.append(text, from, start).append(spaced ? " " : "").append(insertion.getValue()).append(spaced ? "" : " ");
-            from = start;
+        for (Map.Entry<Integer, Set<String>> insertion : insertions.entrySet()) {
+            int index = insertion.getKey();
+            boolean last = text.charAt(index) == '}';
+            // the other side has a space already, or gets none, as beside the other brace
+            boolean spaceBefore = Character.isWhitespace(text.charAt(last ? index - 1 : index)) != last;
+            result.append(text, from, index).append(spaceBefore ? " " : "").append(String.join(" ", insertion.getValue()))
+                .append(spaceBefore ? "" : " ");
+            from = index;
         }
         return result.append(text, from, text.length()).toString();
     }
@@ -139,24 +155,25 @@ final class ClientTypenames {
     private void insert(Need need) {
         if (need.spot().own() && need.object() == null) {
             if (need.typename()) {
-                insert(need.spot(), TYPENAME);
+                insert(offset(need.spot().selectionSet()) + 1, TYPENAME);
             }
             need.below().forEach(this::insert);
             return;
         }
         Spot own = own(need.spot().outer());
-        need.typenames().filter(spot -> isIncremental(spot, own)).findFirst().ifPresent(spot -> {
+        need.typenames().filter(spot -> notRepeated(spot, own).findAny().isPresent()).findFirst().ifPresent(spot -> {
             SourceLocation location = spot.selectionSet().getSourceLocation();
             parent.fail("The client tells the class of a value by __typename, which the operation of " + parent.describe()
                 + " does not select. It cannot be added to the selection at " + location.getLine() + ":" + location.getColumn()
-                + ", which is under @defer or @stream, and which another spread of its fragment or another type of object"
+                + ", which is under @" + notRepeated(spot, own).findFirst().orElseThrow().getName()
+                + ", and which another spread of its fragment or another type of object"
                 + " shares. Select __typename there, or in a fragment for this use alone");
         });
-        insert(own, beside(need, own));
+        insert(end(own.selectionSet()), beside(need, own));
     }
 
-    private void insert(Spot spot, String selection) {
-        insertions.computeIfAbsent(spot.selectionSet(), key -> new LinkedHashSet<>()).add(selection);
+    private void insert(int index, String selection) {
+        insertions.computeIfAbsent(index, key -> new LinkedHashSet<>()).add(selection);
     }
 
     static String tooLarge(String method) {
@@ -196,8 +213,9 @@ final class ClientTypenames {
             return text.substring(offset(field), offset(spot.selectionSet())) + "{ " + selections + " }";
         }
         String condition = (spot.typeCondition() == null ? "" : "on " + spot.typeCondition().getName() + " ")
-            + directives(spot).filter(directive -> directive.getName().equals("skip") || directive.getName().equals("include"))
-            .map(directive -> AstPrinter.printAst(directive) + " ").collect(Collectors.joining());
+            // the only @defer that is left is one that never defers
+            + directives(spot).filter(directive -> !directive.getName().equals("defer"))
+            .map(directive -> AstPrinter.printAst(directive) + " ").distinct().collect(Collectors.joining());
         return condition.isEmpty() ? selections : "... " + condition + "{ " + selections + " }";
     }
 
@@ -210,17 +228,41 @@ final class ClientTypenames {
 
     /**
      * GraphQL allows a label of {@code @defer} and {@code @stream} only once, and without one the two parts of a value
-     * arrive apart, so what has these directives is not selected again.
+     * arrive apart, so what has these directives is not selected again. Nor is a fragment with a directive that the schema
+     * does not allow on an inline one: a server may leave the fragment out by it.
+     *
+     * @return the directives between two selection sets that keep the inner one from being selected again in the outer one
      */
-    private static boolean isIncremental(Spot inner, Spot holder) {
-        return Stream.iterate(inner, spot -> !spot.equals(holder), Spot::outer).flatMap(ClientTypenames::directives)
-            .anyMatch(directive -> directive.getName().equals("stream") || directive.getName().equals("defer")
-                && !(directive.getArgument("if") instanceof Argument condition && condition.getValue() instanceof BooleanValue constant
-                && !constant.isValue()));
+    private Stream<Directive> notRepeated(Spot inner, Spot holder) {
+        return Stream.iterate(inner, spot -> !spot.equals(holder), Spot::outer).flatMap(spot -> directives(spot)
+            .filter(directive -> switch (directive.getName()) {
+                case "stream" -> true;
+                case "defer" -> !(directive.getArgument("if") instanceof Argument condition
+                    && condition.getValue() instanceof BooleanValue constant && !constant.isValue());
+                // a field is selected again with the text of its directives
+                default -> spot.isFragment() && !(schema.getDirective(directive.getName()) instanceof GraphQLDirective definition
+                    && definition.validLocations().contains(DirectiveLocation.INLINE_FRAGMENT));
+            }));
     }
 
-    private static Stream<Directive> directives(Spot spot) {
-        return ((DirectivesContainer<?>) spot.node()).getDirectives().stream();
+    /**
+     * @return the directives of the node of a selection set, and for the spread of a fragment those of the fragment
+     */
+    private Stream<Directive> directives(Spot spot) {
+        Stream<Directive> own = ((DirectivesContainer<?>) spot.node()).getDirectives().stream();
+        return spot.node() instanceof FragmentSpread spread
+            ? Stream.concat(own, checker.fragment(spread).getDirectives().stream()) : own;
+    }
+
+    /**
+     * @return the conditions of a selection set, among them the directives around it that only the schema defines, as a
+     * server may leave out what has one
+     */
+    private Set<Object> conditions(Occurrence occurrence) {
+        Set<Object> conditions = new HashSet<>(occurrence.conditions());
+        Stream.iterate(occurrence.spot(), spot -> spot.outer() != null, Spot::outer).flatMap(this::directives)
+            .filter(ClientSelectionChecker::isCustom).map(AstPrinter::printAstCompact).forEach(conditions::add);
+        return conditions;
     }
 
     /**
@@ -233,6 +275,22 @@ final class ClientTypenames {
             start = text.indexOf('\n', start) + 1;
         }
         return text.offsetByCodePoints(start, location.getColumn() - 1);
+    }
+
+    /**
+     * @return the index of the brace that closes a selection set
+     */
+    private int end(SelectionSet selectionSet) {
+        Matcher token = BRACES.matcher(text);
+        token.find(offset(selectionSet));
+        for (int depth = 1; depth > 0 && token.find();) {
+            depth += switch (token.group()) {
+                case "{" -> 1;
+                case "}" -> -1;
+                default -> 0;
+            };
+        }
+        return token.start();
     }
 
     /**
@@ -347,7 +405,7 @@ final class ClientTypenames {
         List<GraphQLObjectType> objects = ClientSelectionChecker.possibleTypes(schema, type);
         // nothing to add where a value of every possible type has the key without a condition
         boolean selected = objects.stream().map(object -> checker.collectOf(object, selections).get(TYPENAME))
-            .allMatch(field -> field != null && !field.conditional());
+            .allMatch(field -> field != null && field.certain());
         List<Spot> typenames = byTypename && !selected && !checker.isSubscriptionRoot(selections) ? typenameSpots(selections) : List.of();
         Map<String, Subtype> subtypes = new LinkedHashMap<>();
         collectSubtypes(sources, subtypes);
@@ -408,13 +466,15 @@ final class ClientTypenames {
      * @return where to add {@code __typename}: to each selection set of the value that nothing else reads, and beside
      * another one only if none before it is in each response that has it, those that cannot be selected again last
      */
-    private static List<Spot> typenameSpots(Selections selections) {
+    private List<Spot> typenameSpots(Selections selections) {
+        Map<Occurrence, Set<Object>> conditions = new IdentityHashMap<>();
+        selections.occurrences().forEach(occurrence -> conditions.put(occurrence, conditions(occurrence)));
         List<Occurrence> chosen = new ArrayList<>();
         selections.occurrences().stream().sorted(Comparator.<Occurrence, Boolean>comparing(occurrence -> !occurrence.spot().own())
-                .thenComparing(occurrence -> isIncremental(occurrence.spot(), own(occurrence.spot())))
-                .thenComparing(occurrence -> occurrence.conditions().size()))
+                .thenComparing(occurrence -> notRepeated(occurrence.spot(), own(occurrence.spot())).findAny().isPresent())
+                .thenComparing(occurrence -> conditions.get(occurrence).size()))
             .filter(occurrence -> occurrence.spot().own()
-                || chosen.stream().noneMatch(other -> occurrence.conditions().containsAll(other.conditions())))
+                || chosen.stream().noneMatch(other -> conditions.get(occurrence).containsAll(conditions.get(other))))
             .forEach(chosen::add);
         return chosen.stream().map(Occurrence::spot).filter(spot -> !selectsTypename(spot.selectionSet())).toList();
     }
