@@ -139,15 +139,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return DataFetchingEnvironment::getSource;
         }
         if (annotationMetadata.hasAnnotation(ContextValue.class)) {
-            String key = annotationMetadata.stringValue(ContextValue.class).filter(s -> !s.isEmpty()).orElse(argument.getName());
-            return environment -> {
-                Object value = environment.getGraphQlContext().get(key);
-                Object converted = converter.convert(value, argument);
-                if (converted == null && type.isPrimitive()) {
-                    throw new IllegalStateException("Missing required @ContextValue('" + key + "') for primitive parameter " + argument.getName());
-                }
-                return converted;
-            };
+            return contextValueBinder(argument, converter);
         }
         // an explicit @Argument, and the @Source of a root field, is an argument of the field, whatever its type.
         // The @Argument of a DataLoader names the loader instead
@@ -178,6 +170,18 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             }
             return converter.convertArgument(name, present, value, argument,
                     definition == null ? null : definition.getType(), environment);
+        };
+    }
+
+    private static ParameterBinder contextValueBinder(Argument<?> argument, InputConverter converter) {
+        String key = argument.getAnnotationMetadata().stringValue(ContextValue.class).filter(s -> !s.isEmpty()).orElse(argument.getName());
+        return environment -> {
+            Object value = environment.getGraphQlContext().get(key);
+            Object converted = converter.convert(value, argument);
+            if (converted == null && argument.getType().isPrimitive()) {
+                throw new IllegalStateException("Missing required @ContextValue('" + key + "') for primitive parameter " + argument.getName());
+            }
+            return converted;
         };
     }
 
