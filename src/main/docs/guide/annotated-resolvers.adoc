@@ -307,13 +307,16 @@ NOTE: The code of a resolver method written in TypeScript runs on an event loop,
 [[resolver-contracts]]
 == Resolver contracts
 
+[.lang-typescript]
+NOTE: This section does not apply to TypeScript, whose interfaces take no decorators. Annotate the methods of the `@GraphQLApi` class.
+
 An interface can carry the annotations of the resolver methods, as one can for a controller:
 
-snippet::io.micronaut.graphql.docs.ShelfContract[project-base="docs-examples/guide", tags="clazz"]
+snippet::io.micronaut.graphql.docs.ShelfContract[project-base="docs-examples/guide", tags="clazz", languages="java,kotlin,groovy,python"]
 
 The `@GraphQLApi` class that implements it does not repeat them:
 
-snippet::io.micronaut.graphql.docs.ShelfApi[project-base="docs-examples/guide", tags="clazz"]
+snippet::io.micronaut.graphql.docs.ShelfApi[project-base="docs-examples/guide", tags="clazz", languages="java,kotlin,groovy,python"]
 <1> A query named `shelf`, with an argument named `first`, as the interface declares it.
 
 The build copies the annotations onto the method of the class, as if they were written there:

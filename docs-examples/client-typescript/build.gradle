@@ -21,6 +21,7 @@ dependencies {
 
     testImplementation "io.micronaut:micronaut-context-typescript"
     testImplementation(projects.micronautGraphqlClient)
+    testImplementation(projects.micronautGraphqlClientTest)
     testImplementation(mn.micronaut.http.client)
     testImplementation(mn.micronaut.websocket)
 }

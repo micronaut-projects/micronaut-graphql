@@ -100,7 +100,7 @@ Java, kapt and KSP read the option only from the compiler's processor options, s
 
 A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `+__typename+`, the processor adds it to the operation:
 
-snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz", languages="java,kotlin,groovy"]
+snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz", languages="java,kotlin,groovy,typescript"]
 <1> The property that names the subtype
 <2> The name of the object type in the schema
 

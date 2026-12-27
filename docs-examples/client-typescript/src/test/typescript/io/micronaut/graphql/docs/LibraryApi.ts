@@ -4,6 +4,7 @@ import { IllegalStateException } from "java:java.lang";
 import type { int } from "micronaut";
 import { Book } from "./Book";
 import { BookInput } from "./BookInput";
+import { Film } from "./Film";
 
 /**
  * The service that the examples of the client call.
@@ -29,6 +30,11 @@ export class LibraryApi {
     @Query
     closed(): string | null {
         throw new IllegalStateException("The library is closed");
+    }
+
+    @Query
+    items(): object[] {
+        return [new Book("1", "Excession", 451), new Film("Alien", 117)];
     }
 
     @Mutation
