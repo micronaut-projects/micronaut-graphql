@@ -13,3 +13,9 @@ class ShelfApiTest @Inject() (tester: GraphQLTester):
     tester.document("{ shelf(first: 1) { label(upper: true) } }")
       .execute()
       .path("shelf[0].label").entity(classOf[String]).isEqualTo("PROVENANCE")
+
+  @Test
+  def theArgumentHasTheNameThatTheContractGivesIt(): Unit =
+    tester.document("{ shelf(first: 0) { title } }")
+      .execute()
+      .path("shelf").entityList(classOf[String]).hasSize(0)
