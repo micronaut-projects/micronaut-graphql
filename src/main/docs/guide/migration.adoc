@@ -11,7 +11,7 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 ** `micronaut-graphql-scalars` for <<extended-scalars, scalars beyond the built-in ones>>, such as `Duration`, `JSON` and `Url`;
 ** `micronaut-graphql-test` for the in-process/HTTP test helper covered in <<testing, Testing>>;
 ** `micronaut-graphql-microprofile` alongside `micronaut-graphql-processor` for <<microprofile, MicroProfile GraphQL annotations>>;
-** `micronaut-graphql-client` alongside `micronaut-graphql-processor` for <<client, declarative clients>> of other GraphQL services.
+** `micronaut-graphql-client` alongside `micronaut-graphql-processor` for <<client, declarative clients>> of other GraphQL services, and `micronaut-graphql-client-test` for a stub of such a service in tests (<<testing, Testing>>).
 . Optionally apply the `io.micronaut.graphql` Gradle plugin or the `micronaut-graphql-maven-plugin` Maven plugin, which validate schemas and operations, find breaking schema changes and generate client records (<<build-plugins, Build Plugins>>).
 
 The legacy `todo-java-tools` and `todo-spqr` examples and the `graphql-java-tools` / `spqr` managed BOM entries have been removed. You can still wire any custom `graphql.GraphQL` bean manually (<<graphql-bean, Configuring the GraphQL Bean>>), or migrate directly to Micronaut's compile-time <<annotated-resolvers, annotated resolvers>> and <<code-first, code-first schemas>>. See <<migration-graphql-java-tools, Moving from graphql-java-tools>>, <<migration-graphql-spqr, Moving from GraphQL SPQR>> and, for the third-party Micronaut GraphQL Tools, <<migration-tools-reference, its keys and error codes>>.

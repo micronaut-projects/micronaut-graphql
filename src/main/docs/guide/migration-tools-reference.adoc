@@ -191,9 +191,9 @@ Both libraries use `graphql.graphql-ws.enabled` (`false`), `path` (`/graphql-ws`
 |The closest setting.
 |===
 
-The built-in scalars of 6.0 are `Long`, `BigInteger`, `BigDecimal`, `Date`, `Time`, `LocalDateTime`, `DateTime` and `Upload`, see <<code-first, Code-first Schemas>>. To keep a Tools name for one of them, set an alias: `Date: LocalDate` under `graphql.schema.scalars.aliases` wires `Date` as `LocalDate`. For another scalar, such as `Short`, `Instant`, `UUID` or `JSON`, supply a api:graphql.binding.GraphQLScalarProvider[] bean, or take it from `graphql-java-extended-scalars` where that library has it.
+The built-in scalars of 6.0 are `Long`, `BigInteger`, `BigDecimal`, `Date`, `Time`, `LocalDateTime`, `DateTime` and `Upload`, see <<code-first, Code-first Schemas>>. To keep a Tools name for one of them, set an alias: `Date: LocalDate` under `graphql.schema.scalars.aliases` wires `Date` as `LocalDate`. The `micronaut-graphql-scalars` module has more, such as `UUID` and `JSON` (<<extended-scalars, Extended scalars>>). For another scalar, such as `Short` or `Instant`, supply a api:graphql.binding.GraphQLScalarProvider[] bean, or take it from `graphql-java-extended-scalars` where that library has it.
 
-`Date` changes its meaning. It is a timestamp (`java.util.Date`) in GraphQL Tools and a calendar date in 6.0. A built-in date-time or time scalar of 6.0 leaves out seconds that are zero, as in `2026-12-11T10:15Z`, and `DateTime` neither writes nor accepts a region such as `[Europe/Paris]`. If released clients depend on the old format, supply the scalar.
+`Date` changes its meaning. It is a timestamp (`java.util.Date`) in GraphQL Tools and a calendar date in 6.0. A built-in date-time or time scalar of 6.0 always writes the seconds, also when they are zero, as in `2026-12-11T10:15:00Z`, and `DateTime` neither writes nor accepts a region such as `[Europe/Paris]`. If released clients depend on the old format, supply the scalar.
 
 [[tools-error-codes]]
 == Error codes

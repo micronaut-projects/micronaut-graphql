@@ -10,6 +10,7 @@ on:
       - 'graphql/**'
       - 'graphql-annotations/**'
       - 'graphql-client/**'
+      - 'graphql-client-test/**'
       - 'graphql-generator/**'
       - 'graphql-microprofile/**'
       - 'graphql-processor/**'
@@ -91,6 +92,7 @@ jobs:
           :micronaut-graphql:test
           :micronaut-graphql:scopedValueTest
           :micronaut-graphql-client:test
+          :micronaut-graphql-client-test:test
           :micronaut-graphql-generator:test
           :micronaut-graphql-microprofile:test
           :micronaut-graphql-processor:test

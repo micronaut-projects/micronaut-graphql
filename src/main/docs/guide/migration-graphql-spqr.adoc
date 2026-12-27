@@ -81,15 +81,16 @@ Apply the <<build-plugins, Gradle plugin>>, set `graphql { codeFirst() }` and ru
 |`Instant`, `OffsetDateTime`, `ZonedDateTime` |Named as the type |`DateTime`
 |`byte[]` |`Base64String` |`[Int!]`: return a `String` instead
 |`java.util.Date` |`Date`, an instant |Fails the build: use `Instant`
-|`URI`, `URL`, `Duration` |A scalar each |Fails the build, unless annotated `@GraphQLScalar("String")`
-|`Locale` |A scalar |As `URI`, but a `Locale` parameter of a resolver is the locale of the request, not an argument: take a `String`
-|`Map` |A scalar |Fails the build: use a class, or a JSON scalar that you register and name with `@GraphQLScalar`
-|`Object` |A scalar |Fails the build: use a concrete type
+|`URI` |A scalar |Fails the build, unless annotated `@GraphQLScalar("String")`
+|`URL`, `Duration` |A scalar each |`Url` and `Duration` with the `micronaut-graphql-scalars` module (<<extended-scalars, Extended scalars>>). Without it, as `URI`
+|`Locale` |A scalar |`Locale` with the same module. Without it, as `URI`. A `Locale` parameter of a resolver is the locale of the request, not an argument: take a `String`
+|`Map` |A scalar |Fails the build: use a class, or annotate it `@GraphQLScalar("JSON")` with the same module
+|`Object` |A scalar |Fails the build: use a concrete type, or `JSON` as for a `Map`
 |===
 
 `Long`, `BigInteger` and `BigDecimal` keep their names. `Date` now means a date without a time. To keep the name `LocalDate`, pass `-Amicronaut.graphql.schema.scalars=java.time.LocalDate=LocalDate` to the processor, and set `graphql.schema.scalars.aliases.Date` to `LocalDate`.
 
-Values differ too. SPQR writes a `char` as its number, such as `120`, and Micronaut GraphQL as `"x"`. An `Instant` with zero seconds is written `1970-01-01T00:00Z`, not `1970-01-01T00:00:00Z`. A `ZonedDateTime` loses its zone ID, such as `[Europe/Paris]`. SPQR accepts epoch milliseconds for a date or time that is written in the document, such as `instant(v: 0)`, not in a variable. Micronaut GraphQL does not accept them.
+Values differ too. SPQR writes a `char` as its number, such as `120`, and Micronaut GraphQL as `"x"`. A time is always written with its seconds, as in `1970-01-01T00:00:00Z`. A `ZonedDateTime` loses its zone ID, such as `[Europe/Paris]`. SPQR accepts epoch milliseconds for a date or time that is written in the document, such as `instant(v: 0)`, not in a variable. Micronaut GraphQL does not accept them.
 
 == Replace the generator settings
 
