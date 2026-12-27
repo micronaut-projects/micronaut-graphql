@@ -91,6 +91,8 @@ final class BuiltInScalars {
 
     private static final int MAX_DESCRIBED = 64;
 
+    private static final String BUT_WAS = " but was ";
+
     private BuiltInScalars() {
     }
 
@@ -188,7 +190,7 @@ final class BuiltInScalars {
     }
 
     private static String expected(String what, Object actual) {
-        return "Expected a " + what + " but was " + describe(actual);
+        return "Expected a " + what + BUT_WAS + describe(actual);
     }
 
     private static String describe(Object value) {
@@ -207,7 +209,7 @@ final class BuiltInScalars {
             // an anonymous class
             type = value.getClass().getName();
         }
-        return new CoercingSerializeException("Expected " + expected + " but was "
+        return new CoercingSerializeException("Expected " + expected + BUT_WAS
                 + (value instanceof String ? "a String that is not one" : type));
     }
 
@@ -288,9 +290,9 @@ final class BuiltInScalars {
                 return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
-                return write(parse(string, message -> unwritable("an ISO-8601 " + name, string)));
+                return write(parse(string, message -> unwritable(string)));
             }
-            throw unwritable("an ISO-8601 " + name, dataFetcherResult);
+            throw unwritable(dataFetcherResult);
         }
 
         @Override
@@ -322,8 +324,12 @@ final class BuiltInScalars {
                 return instant.atOffset(ZoneOffset.UTC);
             } catch (DateTimeException e) {
                 // beyond the years that a date and time has
-                throw unwritable("an ISO-8601 " + name, instant);
+                throw unwritable(instant);
             }
+        }
+
+        private CoercingSerializeException unwritable(Object value) {
+            return BuiltInScalars.unwritable("an ISO-8601 " + name, value);
         }
 
         /**
@@ -354,7 +360,7 @@ final class BuiltInScalars {
                 return parser.apply(value);
             } catch (DateTimeParseException e) {
                 String snippet = value.length() > MAX_DESCRIBED ? value.substring(0, MAX_DESCRIBED) + "..." : value;
-                throw error.apply("Expected an ISO-8601 " + name + " but was " + snippet);
+                throw error.apply("Expected an ISO-8601 " + name + BUT_WAS + snippet);
             }
         }
     }
