@@ -1,0 +1,9 @@
+# The fields of the guide's section on resolver contracts, which the guide's schema leaves out.
+
+extend type Query {
+    shelf(first: Int): [Book!]!
+}
+
+extend type Book {
+    label(upper: Boolean): String!
+}
