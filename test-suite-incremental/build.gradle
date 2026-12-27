@@ -14,6 +14,10 @@ configurations {
     sampleKsp {
         canBeConsumed = false
     }
+    // the Groovy compiler of a Groovy sample, which runs the processor from the compile classpath
+    sampleGroovy {
+        canBeConsumed = false
+    }
     // the compile classpath of a sample library
     sampleCompile {
         canBeConsumed = false
@@ -31,6 +35,8 @@ dependencies {
     sampleKsp(mn.micronaut.inject.kotlin)
     // the mappers and visitors of MicroProfile GraphQL, for the samples that use its annotations
     sampleKsp(projects.micronautGraphqlMicroprofile)
+    sampleGroovy(projects.micronautGraphqlProcessor)
+    sampleGroovy(mn.micronaut.inject.groovy)
     sampleCompile(projects.micronautGraphqlAnnotations)
     // the types of graphql-java that @GraphQLError methods take and return
     sampleCompile(libs.managed.graphql.java)
@@ -53,10 +59,12 @@ tasks.withType(Test).configureEach {
     maxParallelForks = 1
     inputs.files(configurations.sampleProcessor).withPropertyName("sampleProcessor").withNormalizer(ClasspathNormalizer)
     inputs.files(configurations.sampleKsp).withPropertyName("sampleKsp").withNormalizer(ClasspathNormalizer)
+    inputs.files(configurations.sampleGroovy).withPropertyName("sampleGroovy").withNormalizer(ClasspathNormalizer)
     inputs.files(configurations.sampleCompile).withPropertyName("sampleCompile").withNormalizer(ClasspathNormalizer)
     inputs.files(configurations.sampleRuntime).withPropertyName("sampleRuntime").withNormalizer(ClasspathNormalizer)
     def processor = configurations.sampleProcessor
     def ksp = configurations.sampleKsp
+    def groovy = configurations.sampleGroovy
     def compile = configurations.sampleCompile
     def runtime = configurations.sampleRuntime
     def testKitDir = rootProject.layout.buildDirectory.dir("testkit").get().asFile
@@ -66,6 +74,7 @@ tasks.withType(Test).configureEach {
         [
                 "-Dsample.processor.path=" + processor.asPath,
                 "-Dsample.ksp.path=" + ksp.asPath,
+                "-Dsample.groovy.path=" + groovy.asPath,
                 "-Dsample.compile.path=" + compile.asPath,
                 "-Dsample.runtime.path=" + runtime.asPath,
                 "-Dsample.testkit.dir=" + testKitDir,

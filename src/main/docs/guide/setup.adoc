@@ -21,6 +21,10 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |Implements `@GraphQLClient` interfaces that call other GraphQL services. Needs `micronaut-graphql-processor`, but not `micronaut-graphql`
 |<<client, Declarative GraphQL Client>>
 
+|`micronaut-graphql-scalars` (`implementation`)
+|Provides scalars beyond the built-in ones, such as `Duration`, `JSON` and `Url`
+|<<extended-scalars, Extended scalars>>
+
 |`micronaut-graphql-test` (`testImplementation`)
 |Provides `GraphQLTester` for asserting GraphQL responses and subscriptions
 |<<testing, Testing>>

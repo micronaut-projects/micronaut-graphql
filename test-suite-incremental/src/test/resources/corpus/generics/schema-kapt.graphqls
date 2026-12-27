@@ -1,0 +1,48 @@
+# kapt keeps no nullability of type arguments and of the results of suspend functions, so both are nullable (see the language notes of the guide)
+type Query {
+  box: Box!
+  find(title: String!): Book
+  later: Book
+  maybeLater: Book
+  optional(title: String): Book
+  page(first: Int): BookConnection!
+}
+
+type Mutation {
+  save(input: BookInput!): Book!
+}
+
+type Subscription {
+  added: Book
+}
+
+type Book {
+  title: String!
+}
+
+type BookConnection {
+  edges: [BookEdge!]!
+  pageInfo: PageInfo!
+}
+
+type BookEdge {
+  node: Book!
+  cursor: String!
+}
+
+input BookInput {
+  title: String!
+}
+
+type Box {
+  value: Book!
+  other: Book
+  values: [Book]!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+  endCursor: String
+}

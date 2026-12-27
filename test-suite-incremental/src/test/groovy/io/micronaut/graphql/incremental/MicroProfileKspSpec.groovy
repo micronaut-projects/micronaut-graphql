@@ -17,8 +17,6 @@ package io.micronaut.graphql.incremental
 
 import org.gradle.testkit.runner.TaskOutcome
 
-import java.nio.file.Files
-
 /**
  * A Kotlin module with the resolvers of MicroProfile GraphQL, compiled with KSP, compiled again
  * after an edit of a file that has no resolver.
@@ -82,7 +80,7 @@ class MicroProfileKspSpec extends AbstractSampleSpec {
     void "the schema is mapped as MicroProfile GraphQL names it, also when only a file that is no resolver changes"() {
         given:
         build("compileKotlin")
-        String first = generatedSchema()
+        String first = outputSchema()
 
         when:
         unrelated("hi")
@@ -92,7 +90,7 @@ class MicroProfileKspSpec extends AbstractSampleSpec {
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
         first.contains("type Query {\n  hero: Hero!\n}")
         first.contains("type Hero {\n  name: String!\n  rank: Int!\n}")
-        generatedSchema() == first
+        outputSchema() == first
     }
 
     void "@Id on a suspend function is an ID of the value that it gives, and fails the build if that is of another type"() {
@@ -101,7 +99,7 @@ class MicroProfileKspSpec extends AbstractSampleSpec {
         build("compileKotlin")
 
         then:
-        generatedSchema().contains("  key: ID!\n")
+        outputSchema().contains("  key: ID!\n")
 
         when:
         key("Double")
@@ -127,17 +125,5 @@ class MicroProfileKspSpec extends AbstractSampleSpec {
                 open suspend fun key(): ${type} = ${type == "Long" ? "7L" : "7.0"}
             }
             """)
-    }
-
-    /**
-     * @return the schema that the processor generated for the module
-     */
-    String generatedSchema() {
-        Set<String> schemas = Files.walk(projectDir.resolve("build"))
-                .filter { it.toString().contains("META-INF/micronaut/graphql/generated/") && it.fileName.toString() == "schema.graphqls" }
-                .filter { !it.toString().contains("kspCaches") }
-                .collect { Files.readString(it) } as Set
-        assert schemas.size() == 1: schemas
-        return schemas.first()
     }
 }
