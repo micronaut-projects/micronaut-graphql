@@ -190,6 +190,7 @@ public final class ChangedFilesCompiler {
             changed.clear();
         }
         runtime.context().filter(BeanContext::isRunning).ifPresent(context -> compiled.accept(context, files));
+        LOG.debug("The application was compiled for the changed {} {}", description, files);
         return false;
     }
 

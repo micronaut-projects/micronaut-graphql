@@ -9,4 +9,5 @@
     </root>
     <logger name="io.micronaut.graphql" level="DEBUG" />
     <logger name="io.micronaut.dev" level="INFO" />
+    <logger name="io.micronaut.dev.graphql.compile" level="DEBUG" />
 </configuration>

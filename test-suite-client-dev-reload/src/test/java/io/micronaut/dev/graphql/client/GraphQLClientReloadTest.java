@@ -69,6 +69,8 @@ class GraphQLClientReloadTest {
 
     private static final String RELOADER = "io.micronaut.dev.graphql.client.DevelopmentGraphQLClientReloader";
 
+    private static final String COMPILER = "io.micronaut.dev.graphql.compile.ChangedFilesCompiler";
+
     private static final String BOOK = """
         package example;
 
@@ -235,6 +237,7 @@ class GraphQLClientReloadTest {
     @Test
     void aCompiledDocumentThatTheProcessorAddsTheTypeNameToIsNotStale() throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
+        ListAppender<ILoggingEvent> compiled = attachAppender(COMPILER);
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.resource(SCHEMA_FILE, "type Query { book: Book } interface Book { title: String subtitle: String }"
                 + " type Novel implements Book { title: String subtitle: String }");
@@ -248,11 +251,15 @@ class GraphQLClientReloadTest {
                 harness.reload();
                 harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
                 assertEquals(document.replace("{ book { ", "{ book { __typename "), sentDocument(harness));
-                harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                // saved again before the reloader looked at it, the document is not the one that was compiled
+                await("The reloader looked at the document", () -> compiled.list.stream()
+                    .anyMatch(event -> event.getFormattedMessage().startsWith("The application was compiled")));
+                compiled.list.clear();
             }
             assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
         } finally {
             detachAppender(appender);
+            detachAppender(COMPILER, compiled);
         }
     }
 
@@ -678,16 +685,24 @@ class GraphQLClientReloadTest {
     }
 
     private static ListAppender<ILoggingEvent> attachAppender() {
+        return attachAppender(RELOADER);
+    }
+
+    private static ListAppender<ILoggingEvent> attachAppender(String logger) {
         // written by the thread that compiles the files, and read by the test
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.list = new CopyOnWriteArrayList<>();
         appender.start();
-        ((Logger) LoggerFactory.getLogger(RELOADER)).addAppender(appender);
+        ((Logger) LoggerFactory.getLogger(logger)).addAppender(appender);
         return appender;
     }
 
     private static void detachAppender(ListAppender<ILoggingEvent> appender) {
-        ((Logger) LoggerFactory.getLogger(RELOADER)).detachAppender(appender);
+        detachAppender(RELOADER, appender);
+    }
+
+    private static void detachAppender(String logger, ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(logger)).detachAppender(appender);
     }
 
     private static boolean warned(ListAppender<ILoggingEvent> appender, String message) {
