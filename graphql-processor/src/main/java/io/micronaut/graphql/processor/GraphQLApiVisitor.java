@@ -25,6 +25,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.utils.JsonWriter;
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException;
 import io.micronaut.inject.visitor.TypeElementVisitor;
@@ -39,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.TreeSet;
 
 /**
@@ -245,8 +247,17 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         return bindings;
     }
 
+    /**
+     * @return what tells the method from the others of the class: its name and the names of its
+     * parameters' types, with their packages, as overloads can differ in these alone
+     */
     private static String methodKey(ClassElement owner, MethodElement method) {
-        return owner.getName() + "#" + method.getDescription(true);
+        StringJoiner key = new StringJoiner(",", owner.getName() + "#" + method.getName() + "(", ")");
+        for (ParameterElement parameter : method.getParameters()) {
+            ClassElement type = parameter.getType();
+            key.add(type.getName() + "[]".repeat(type.getArrayDimensions()));
+        }
+        return key.toString();
     }
 
     /**

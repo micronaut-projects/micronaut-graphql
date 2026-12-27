@@ -624,6 +624,23 @@ class GraphQLOverHttpSpec extends Specification {
         send(HttpRequest.POST("/graphql", "{ hello }").contentType(MediaType.APPLICATION_GRAPHQL_TYPE)).body.data == [hello: "world"]
     }
 
+    void "an application/graphql document is read in the charset of its content type, #contentType, or else UTF-8, whatever Accept-Charset says"() {
+        given:
+        start(["graphql.http.legacy-content-types": true])
+
+        expect:
+        send(HttpRequest.POST("/graphql", '{ text(value: "caf\u00e9") }'.getBytes(charset))
+                .contentType(contentType)
+                .header(HttpHeaders.ACCEPT_CHARSET, "iso-8859-1")).body.data == [text: "caf\u00e9"]
+
+        where:
+        contentType                                  | charset
+        "application/graphql"                        | "UTF-8"
+        "application/graphql;charset=utf-8"          | "UTF-8"
+        "application/graphql;charset=iso-8859-1"     | "ISO-8859-1"
+        "application/graphql;charset=no-such-thing"  | "UTF-8"
+    }
+
     void "a batch answers each operation in order, with request errors in place"() {
         given:
         start(["graphql.http.batching.enabled": true])
@@ -781,6 +798,7 @@ class GraphQLOverHttpSpec extends Specification {
                 type Query {
                     hello: String
                     echo(n: Int!): Int
+                    text(value: String!): String
                     failing: String
                     notFound: String
                     resolved: String
@@ -805,6 +823,7 @@ class GraphQLOverHttpSpec extends Specification {
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", counting({ "world" } as DataFetcher))
                             .dataFetcher("echo", counting({ env -> env.getArgument("n") } as DataFetcher))
+                            .dataFetcher("text", { env -> env.getArgument("value") } as DataFetcher)
                             .dataFetcher("failing", { throw new IllegalStateException("secret detail") } as DataFetcher)
                             .dataFetcher("notFound", { throw new NotFoundException() } as DataFetcher)
                             .dataFetcher("resolved", { throw new ResolvableException() } as DataFetcher)

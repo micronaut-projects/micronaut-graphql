@@ -46,6 +46,7 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.nio.channels.ClosedChannelException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -377,9 +378,9 @@ public class GraphQLController {
                     return executeJson(decodeBody(body), httpRequest, responseType);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-                String document = query != null ? query : new String(body, httpRequest.getCharacterEncoding());
+                String document = query != null ? query : new String(body, bodyCharset(httpRequest));
                 if (query == null && document.isBlank()) {
-                    throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The GraphQL request body is required");
+                    throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The GraphQL request body is required", true);
                 }
                 GraphQLRequest request = graphQLRequest(document, emptyToNull(operationName),
                         decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
@@ -479,7 +480,7 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(data);
             }
             if (body instanceof CharSequence text) {
-                return CompletableFuture.completedFuture(text.toString().getBytes(httpRequest.getCharacterEncoding()));
+                return CompletableFuture.completedFuture(text.toString().getBytes(bodyCharset(httpRequest)));
             }
             if (body != null) {
                 // e.g. a Map: the JSON request it stands for
@@ -488,6 +489,24 @@ public class GraphQLController {
             return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * @return the charset of the body of a request, which its {@code Content-Type} names, or UTF-8,
+     * which JSON always has. {@link HttpRequest#getCharacterEncoding()} falls back to the
+     * {@code Accept-Charset} header, which is about the response
+     */
+    private static Charset bodyCharset(HttpRequest<?> httpRequest) {
+        MediaType contentType = httpRequest.getContentType().orElse(null);
+        if (contentType == null || APPLICATION_JSON_TYPE.equals(contentType)) {
+            return StandardCharsets.UTF_8;
+        }
+        try {
+            return contentType.getCharset().orElse(StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException _) {
+            // the name of no charset that is known here
+            return StandardCharsets.UTF_8;
         }
     }
 
@@ -541,7 +560,7 @@ public class GraphQLController {
         // cancelling the response cancels the collection of the parts, an operation that has not
         // started on the blocking executor yet, or the execution once it has started
         CompletableFuture<MutableHttpResponse<byte[]>> execution = composeCancellable(
-                GraphQLMultipartParser.collectParts(body, httpConfiguration.getMultipart().getMaxParts()), parts -> {
+                GraphQLMultipartParser.collectParts(body, httpConfiguration.getMultipart().getMaxParts(), blockingExecutor), parts -> {
             try {
                 return executeMultipartRequest(parts, httpRequest, responseType);
             } catch (GraphQLRequestException e) {
