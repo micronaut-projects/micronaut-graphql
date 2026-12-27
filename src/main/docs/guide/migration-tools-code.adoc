@@ -134,7 +134,7 @@ Tools finds the batch loader beans and creates the registry. In 6.0, write a `@B
 |No equivalent
 
 |A generated client interface and request classes
-|The <<build-plugins, build plugins>> generate records only. Micronaut Serialization reads them if you set `serdeable = true` in the `client` block in Gradle, or `graphql.serdeable` in Maven, both `false` by default, and add `micronaut-serde-jackson` and the `micronaut-serde-processor` annotation processor. Write the interface: a method has `@GraphQLOperation(GetBookQuery.DOCUMENT)` and `@GraphQLPath("")`, and returns the record. A selection of a union or an interface is one record with the fields of all its types.
+|The <<build-plugins, build plugins>> generate records only. These use Micronaut Serialization: add `micronaut-serde-jackson` and the `micronaut-serde-processor` annotation processor. Write the interface: a method has `@GraphQLOperation(GetBookQuery.DOCUMENT)` and `@GraphQLPath("")`, and returns the record. A selection of a union or an interface is one record with the fields of all its types.
 
 |Generated server types and resolver interfaces
 |No equivalent. Keep the generated sources as your own and change their annotations.
