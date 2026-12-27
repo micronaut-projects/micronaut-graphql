@@ -689,9 +689,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     /**
-     * The transports of a service.
+     * The transports of the operations of a client.
      */
-    @SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock
     private static final class Transports {
 
         private final Service service;
@@ -742,6 +741,10 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         }
     }
 
+    /**
+     * What the clients of a service share: its WebSocket, and whether it takes persisted queries.
+     */
+    @SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock
     private final class Service implements AutoCloseable {
 
         private final Endpoint endpoint;
