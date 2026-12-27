@@ -22,11 +22,11 @@ IMPORTANT: With Jackson Databind, set `jackson.serialization-inclusion` to `ALWA
 
 |`execution.field-timeout` (none)
 |`graphql.execution.field-timeout` (none)
-|Tools also times the root fields of mutations, which 6.0 does only where `field-timeouts` names one. Tools times no field of a subscription, 6.0 the fields of each event. 6.0 also interrupts a resolver method on the `blocking` executor, which Tools lets run. See <<field-timeouts, Field timeouts>>.
+|Tools also times the root fields of mutations, which 6.0 does only where `field-timeouts` names one. Tools times no field of a subscription, 6.0 the fields of each event. 6.0 also cancels what it started for that field alone: it interrupts a method on the `blocking` executor and cancels the subscription to a reactive result or a `suspend` function, which Tools lets run. A field that still waits when the application shuts down is answered with `UNAVAILABLE`. See <<field-timeouts, Field timeouts>>.
 
 |`execution.field-timeouts` (empty)
 |`graphql.execution.field-timeouts` (empty)
-|Both take schema coordinates. 6.0 needs the coordinate as the schema has it, where Tools also matches one that lost its case, hyphens or underscores. In 6.0, `0s` exempts a field, which Tools refuses.
+|Both take schema coordinates. 6.0 needs the coordinate as the schema has it, where Tools also matches one that lost its case, hyphens or underscores. In 6.0, `0s` exempts a field, which Tools refuses. 6.0 does not give the mutation type the timeout of an interface, and does not start when two interfaces give a field of a type different timeouts and the type does not name it.
 
 |`errors.details` (`false`)
 |`graphql.execution.errors.show-messages-for` (empty)
