@@ -242,7 +242,7 @@ final class FormatMapping {
                 target.annotate(GraphQLInputFormat.class, builder -> {
                     builder.value(inPattern).member("description", described);
                     if (!inLocale.isEmpty()) {
-                        builder.member("locale", inLocale);
+                        builder.member(LOCALE, inLocale);
                     }
                 });
             }
