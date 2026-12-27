@@ -188,7 +188,12 @@ final class FieldTimeoutInstrumentation extends SimplePerformantInstrumentation 
 
     private CompletionStage<?> timed(CompletionStage<?> stage, FieldFetch fetch, String coordinate, Duration timeout,
                                      DataFetchingEnvironment environment) {
-        CompletableFuture<?> source = stage.toCompletableFuture();
+        CompletableFuture<?> source;
+        try {
+            source = stage.toCompletableFuture();
+        } catch (UnsupportedOperationException e) {
+            return stage;
+        }
         if (source.isDone()) {
             return stage;
         }

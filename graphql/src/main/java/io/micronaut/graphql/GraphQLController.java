@@ -266,7 +266,7 @@ public class GraphQLController {
                 // a body that no stream of events takes, such as an application/graphql one, is
                 // answered as a client that accepts multipart/mixed too is answered without the stream
             }
-            if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED) && json) {
+            if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED && incremental) && json) {
                 // a stream for a subscription, if the client accepts it as much as JSON, or for
                 // incremental results, which the operation that executes tells
                 return streamedResponse(httpRequest,

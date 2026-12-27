@@ -17,6 +17,7 @@ package io.micronaut.graphql.tracing;
 
 import graphql.ExecutionResult;
 import graphql.GraphQLContext;
+import graphql.incremental.IncrementalExecutionResult;
 import graphql.execution.DataFetcherResult;
 import graphql.execution.ResultPath;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
@@ -144,8 +145,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     public CompletableFuture<ExecutionResult> instrumentExecutionResult(ExecutionResult executionResult,
                                                                       InstrumentationExecutionParameters parameters,
                                                                       @Nullable InstrumentationState state) {
-        if (state instanceof State requestState) {
+        if (state instanceof State requestState && !(executionResult instanceof IncrementalExecutionResult)) {
             // Aborted executions reach instrumentExecutionResult without completing beginExecution's context.
+            // Keep active spans open across IncrementalExecutionResult while deferred fragments are still running.
             finish(requestState);
         }
         return super.instrumentExecutionResult(executionResult, parameters, state);

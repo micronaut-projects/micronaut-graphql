@@ -622,13 +622,13 @@ final class TimeoutSweeper implements AutoCloseable {
      */
     private boolean walk(long now) {
         Entry last = tail.get();
-        walkedTail = last;
         Runnable hook = afterSnapshot;
         if (hook != null) {
             hook.run();
         }
         Entry previous = head;
         if (last == previous) {
+            walkedTail = last;
             return false;
         }
         Entry entry = previous.next();
@@ -655,6 +655,7 @@ final class TimeoutSweeper implements AutoCloseable {
                 previous = entry;
             }
             if (entry == last) {
+                walkedTail = last;
                 break;
             }
             entry = next;
@@ -861,11 +862,7 @@ final class TimeoutSweeper implements AutoCloseable {
             // the operation can no longer complete its result, so its execution is stopped, and
             // the pending values of its data fetchers are cancelled
             if (input != null) {
-                input.cancel();
-                InFlightFetches fetches = input.getGraphQLContext().get(InFlightFetches.KEY);
-                if (fetches != null) {
-                    fetches.cancel();
-                }
+                InFlightFetches.cancel(input);
             }
         } catch (RuntimeException e) {
             LOG.error("An operation could not be timed out", e);
