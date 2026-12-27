@@ -236,13 +236,13 @@ class BuiltInScalarsSpec extends Specification {
 
         where:
         name         | value                   | message
-        'Long'       | 1.5G                    | 'Expected a Long but was BigDecimal 1.5'
-        'Long'       | 'many'                  | 'Expected a Long but was String many'
-        'Long'       | true                    | 'Expected a Long but was Boolean true'
-        'BigInteger' | Double.NaN              | 'Expected a BigInteger but was Double NaN'
-        'BigDecimal' | 'x' * 100               | 'Expected a BigDecimal but was String ' + 'x' * 64 + '...'
-        'Date'       | 5                       | 'Expected a Date but was Integer 5'
-        'Date'       | 'tomorrow'              | 'Expected an ISO-8601 Date but was tomorrow'
+        'Long'       | 1.5G                    | 'Expected a Long but was BigDecimal'
+        'Long'       | 'many'                  | 'Expected a Long but was a String that is not one'
+        'Long'       | true                    | 'Expected a Long but was Boolean'
+        'BigInteger' | Double.NaN              | 'Expected a BigInteger but was Double'
+        'BigDecimal' | 'x' * 100               | 'Expected a BigDecimal but was a String that is not one'
+        'Date'       | 5                       | 'Expected an ISO-8601 Date but was Integer'
+        'Date'       | 'tomorrow'              | 'Expected an ISO-8601 Date but was a String that is not one'
     }
 
     void "#name refuses the input #input"() {

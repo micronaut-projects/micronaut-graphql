@@ -704,7 +704,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         try {
             ExecutionResult mapped = error != null
                     ? errorMapper.failed(StreamErrors.unwrap(error))
-                    : errorMapper.mapErrors(withoutCancelledEvents(executionResult, fetches),
+                    : errorMapper.mapErrors(withoutCancelledEvents(
+                                    GraphQLErrorMapper.sourceFailuresAsEvents(executionResult, executionInput.getGraphQLContext()), fetches),
                             executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
             if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                 // an event whose errors were being mapped as the subscription was cancelled is not

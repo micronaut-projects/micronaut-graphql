@@ -162,11 +162,10 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 title: String''' + declared + '''
                 limit: Int = 10
                 genre: Genre = SCIENCE_FICTION
-                since: Date = "2020-01-31"
+                since: ''' + date + ''' = "2020-01-31"
             }
             enum Genre { FICTION SCIENCE_FICTION }
-            scalar Date
-            ''')
+            scalar ''' + date)
 
         when:
         Exception failure = null
@@ -204,10 +203,11 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         }
 
         where:
-        description        | declared      | message
-        "the same default" | ' = "Dune"'   | null
-        "another default"  | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
-        "no default"       | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
+        description        | date        | declared      | message
+        "the same default" | 'Date'      | ' = "Dune"'   | null
+        "a renamed scalar" | 'LocalDate' | ' = "Dune"'   | null
+        "another default"  | 'Date'      | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
+        "no default"       | 'Date'      | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
     }
 
     void "the property each field is read from is indexed for each class of its type, but for a field a resolver resolves"() {
@@ -1770,6 +1770,37 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 @Introspected record Receipt(String id) implements SearchResult {}
                 """
         ]
+    }
+
+    void "a class that is renamed to a possible type of an interface that is not sealed is checked: #description"() {
+        given:
+        schema(RENAMED_SCHEMA)
+        if (inLibrary) {
+            classpath << compiledLibrary('test.Node', 'package test;\n' + RENAMED_TYPES)
+        }
+
+        when:
+        buildBeanDefinition('test.Api', 'package test;\n' + (inLibrary ? '' : RENAMED_TYPES) + RENAMED_API)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("No resolver method or property resolves the field Book.title: test.BookImpl has no property title")
+
+        where:
+        description              | inLibrary
+        "of the compilation"     | false
+        "of a library"           | true
+    }
+
+    void "a class that is renamed to a possible type of an interface that is not sealed is bound to it"() {
+        given:
+        schema(RENAMED_SCHEMA.replace("title: String!", ""))
+
+        when:
+        GeneratedGraphQLModule module = GeneratedModules.load(newJavaParser().generate('test.Api', 'package test;\n' + RENAMED_TYPES + RENAMED_API))
+
+        then:
+        module.typeNames().contains("test.BookImpl=Book")
     }
 
     void "an object type that a field reaches through an interface, which its Java types resolve, is valid"() {
@@ -3527,6 +3558,28 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             }
             """
     }
+
+    private static final String RENAMED_SCHEMA = '''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            '''
+
+    private static final String RENAMED_TYPES = '''
+            interface Node { String id(); }
+
+            @io.micronaut.core.annotation.Introspected
+            @io.micronaut.graphql.annotation.GraphQLName("Book")
+            record BookImpl(String id) implements Node {}
+            '''
+
+    private static final String RENAMED_API = '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                java.util.List<Node> search() { return java.util.List.of(); }
+            }
+            '''
 
     private void schema(String sdl) {
         Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)

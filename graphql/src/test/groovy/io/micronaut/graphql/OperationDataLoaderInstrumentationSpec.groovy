@@ -36,6 +36,7 @@ import org.dataloader.DataLoaderRegistry
 import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation
 import org.dataloader.instrumentation.DataLoaderInstrumentation
 import org.dataloader.instrumentation.DataLoaderInstrumentationContext
+import org.dataloader.instrumentation.DataLoaderInstrumentationHelper
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
@@ -107,26 +108,35 @@ class OperationDataLoaderInstrumentationSpec extends Specification {
         def b = recording("b")
         def other = recording("other")
         def chain = new OperationDataLoaderInstrumentation([a, b])
-        def registry = DataLoaderRegistry.newRegistry().instrumentation(chain).build()
+        def registry = new OperationDataLoaderRegistry(chain)
         DataLoader<String, String> loader = DataLoaderFactory.newDataLoader({ List<String> keys -> CompletableFuture.completedFuture(keys) } as org.dataloader.BatchLoader,
                 DataLoaderOptions.newOptions().setInstrumentation(own(a, b, other)).build())
 
         when:
-        registry.register("loader", OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, chain))
-        DataLoader<String, String> registered = registry.getDataLoader("loader")
+        DataLoader<String, String> registered = register(registry, loader)
         def value = registered.load("k")
-        registered.dispatch()
+        registry.dispatchAll()
 
         then:
-        value.join() == "k"
+        value.getNow(null) == "k"
         calls.findAll { it.startsWith("begin") } == expected
 
         where:
-        description                     | own                                                                     | expected
-        "a chain of them"               | { x, y, z -> new ChainedDataLoaderInstrumentation([x, y]) }             | ["begin a", "begin b"]
-        "one of them"                   | { x, y, z -> y }                                                        | ["begin a", "begin b"]
-        "them and one of its own"       | { x, y, z -> new ChainedDataLoaderInstrumentation([x, z, y]) }          | ["begin a", "begin b", "begin other"]
-        "one of its own"                | { x, y, z -> z }                                                        | ["begin a", "begin b", "begin other"]
+        [description, own, expected, register] << [
+            [
+                ["a chain of them", { x, y, z -> new ChainedDataLoaderInstrumentation([x, y]) }, ["begin a", "begin b"]],
+                ["one of them", { x, y, z -> y }, ["begin a", "begin b"]],
+                ["them and one of its own", { x, y, z -> new ChainedDataLoaderInstrumentation([x, z, y]) }, ["begin a", "begin b", "begin other"]],
+                ["one of its own", { x, y, z -> z }, ["begin a", "begin b", "begin other"]],
+                ["none", { x, y, z -> DataLoaderInstrumentationHelper.NOOP_INSTRUMENTATION }, ["begin a", "begin b"]]
+            ],
+            [
+                { into, added -> into.registerAndGet("loader", added) },
+                { into, added -> into.computeIfAbsent("loader", { name -> added }) },
+                { into, added -> into.register("loader", added).getDataLoader("loader") },
+                { into, added -> into.register(added.transform { it.name("loader") }).getDataLoader("loader") }
+            ]
+        ].combinations { row, how -> [*row, how] }
     }
 
     @CompileStatic
