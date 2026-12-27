@@ -316,15 +316,11 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
             .or(() -> declaredValue(g, QUERY))
             .or(() -> declaredValue(g, JSONB_PROPERTY)));
         Optional<String> onSetter = setter.flatMap(s -> declaredName(s).or(() -> declaredValue(s, JSONB_PROPERTY)));
-        Optional<String> onField = field.flatMap(f -> declaredName(f).or(() -> declaredValue(f, JSONB_PROPERTY)));
-        if (onGetter.isEmpty() && onSetter.isEmpty() && onField.isEmpty()) {
-            // nowhere: the property keeps its Java name in both types
-            return;
-        }
         if (onGetter.isEmpty() && onSetter.isEmpty()) {
-            // @Name or @JsonbProperty on the field applies to both types
+            // on its field, or nowhere: the property has the same name in both types
             return;
         }
+        Optional<String> onField = field.flatMap(f -> declaredName(f).or(() -> declaredValue(f, JSONB_PROPERTY)));
         String output = onGetter.or(() -> onField).orElse(null);
         String input = onSetter.or(() -> onField).orElse(property.getName());
         field.ifPresent(f -> f.removeAnnotation(GraphQLName.class));

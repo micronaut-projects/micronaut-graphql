@@ -38,6 +38,7 @@ import java.text.ParsePosition;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
@@ -203,6 +204,7 @@ public final class FormattedValues {
     /**
      * Returns an argument whose format annotations reflect {@link GraphQLInputFormat} when present,
      * so an input setter with a different format than its getter parses with its own pattern and locale.
+     * The argument keeps its other annotations.
      */
     @SuppressWarnings("java:S1452")
     static Argument<?> inputArgument(Argument<?> argument) {
@@ -210,10 +212,12 @@ public final class FormattedValues {
         if (inputFormat == null) {
             return argument;
         }
-        MutableAnnotationMetadata metadata = new MutableAnnotationMetadata();
-        metadata.addAnnotation(Format.class.getName(), java.util.Map.of(AnnotationMetadata.VALUE_MEMBER, inputFormat.stringValue().orElse("")));
+        MutableAnnotationMetadata metadata = MutableAnnotationMetadata.of(argument.getAnnotationMetadata());
+        metadata.removeAnnotation(Format.class.getName());
+        metadata.removeAnnotation(GraphQLFormatLocale.class.getName());
+        metadata.addAnnotation(Format.class.getName(), Map.of(AnnotationMetadata.VALUE_MEMBER, inputFormat.stringValue().orElse("")));
         inputFormat.stringValue("locale").filter(tag -> !tag.isEmpty())
-                .ifPresent(tag -> metadata.addAnnotation(GraphQLFormatLocale.class.getName(), java.util.Map.of(AnnotationMetadata.VALUE_MEMBER, tag)));
+                .ifPresent(tag -> metadata.addAnnotation(GraphQLFormatLocale.class.getName(), Map.of(AnnotationMetadata.VALUE_MEMBER, tag)));
         return Argument.of(argument.getType(), argument.getName(), metadata, argument.getTypeParameters());
     }
 

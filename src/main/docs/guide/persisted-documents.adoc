@@ -35,7 +35,7 @@ Provide JSON manifests mapping document IDs to queries (compatible with GraphQL 
 {"documentId": "sha256:ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38", "variables": {}}
 ----
 
-A request cannot supply both `query` and `documentId`. By default, `classpath:META-INF/graphql/persisted-documents.json` is loaded if present; specify explicit locations and allow-list enforcement via:
+A request cannot supply both `query` and `documentId`, nor a `documentId` together with a `persistedQuery` extension. By default, `classpath:META-INF/graphql/persisted-documents.json` is loaded if present; specify explicit locations and allow-list enforcement via:
 
 [configuration]
 ----

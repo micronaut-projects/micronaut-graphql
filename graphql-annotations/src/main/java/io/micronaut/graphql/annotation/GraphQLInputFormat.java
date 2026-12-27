@@ -42,4 +42,9 @@ public @interface GraphQLInputFormat {
      * @return the optional BCP 47 locale tag, or empty for the default locale
      */
     String locale() default "";
+
+    /**
+     * @return the description of the input field, by its format, or empty for that of the property
+     */
+    String description() default "";
 }

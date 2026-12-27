@@ -17,4 +17,4 @@ If a schema field uses GraphQL Java's default property lookup rather than an exp
 
 GraphQL Java calls a `DataFetcher` on the thread that completed the value of the parent field. If another thread completed it, `ServerRequestContext.currentRequest()` is empty in the `DataFetcher`: read the HTTP request with `environment.getGraphQlContext().get(HttpRequest.class)` instead. The methods of <<annotated-resolvers, annotated resolvers>> run in the context of the request on every thread. A api:graphql.binding.GraphQLFieldDecorator[] wraps the resolver from outside that context, so the same applies to the `DataFetcher` it returns.
 
-You can browse complete sample projects in the https://github.com/{githubSlug}/tree/master/examples[examples directory] of the repository.
+You can browse complete sample projects in the https://github.com/{githubSlug}/tree/6.0.x/examples[examples directory] of the repository.

@@ -596,6 +596,44 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, an ignored constructor parameter that is not nullable fails the build, unless #tool tells of its default"() {
+        given:
+        sample(tool)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! count(filter: FilterInput): Int! }
+            type Book { title: String! }
+            input FilterInput { text: String }
+            """)
+        file("src/main/kotlin/app/CountApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @io.micronaut.core.annotation.Introspected
+            data class FilterInput(val text: String?, @GraphQLIgnore val page: Int = 1, @GraphQLIgnore val tenant: String)
+
+            @GraphQLApi
+            open class CountApi {
+                @Query
+                open fun count(filter: FilterInput?): Int = 1
+            }
+            """)
+
+        when:
+        def result = fail("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The constructor parameter tenant of app.FilterInput is ignored with @GraphQLIgnore, but the input type cannot be built without it")
+
+        and: "the stubs of kapt do not tell whether a parameter has a default argument"
+        result.output.contains("The constructor parameter page of app.FilterInput is ignored with @GraphQLIgnore") == (tool == "kapt")
+        result.output.contains("A default argument is only seen with KSP") == (tool == "kapt")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     void "with #tool, an access annotation that a resolver method does not inherit from a generic class is found by #task"() {
         given: "a method that Kotlin overrides through a bridge method, which the stubs of kapt do not tell"
         sample(tool)

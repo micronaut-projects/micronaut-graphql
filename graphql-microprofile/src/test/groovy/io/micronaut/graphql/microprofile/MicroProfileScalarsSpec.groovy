@@ -19,16 +19,21 @@ import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.Scalars
 import graphql.language.AstPrinter
 import graphql.language.FieldDefinition
 import graphql.language.InputObjectTypeDefinition
 import graphql.language.ObjectTypeDefinition
 import graphql.language.StringValue
+import graphql.schema.Coercing
 import graphql.schema.CoercingSerializeException
+import graphql.schema.GraphQLScalarType
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLJsonSerializer
+import io.micronaut.graphql.binding.GraphQLScalarProvider
+import io.micronaut.graphql.binding.GraphQLSchemaConfiguration
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -124,7 +129,7 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         inputField(registry, "EventInput", "times") == 'times: [DateTime]'
         !registry.scalars().containsKey("Long")
         !registry.scalars().containsKey("LocalDateTime")
-        Files.exists(api.resolve(MicroProfileScalarsConfigurer.RESOURCE))
+        Files.exists(api.resolve(MicroProfileScalarProvider.RESOURCE))
 
         expect:
         query('{ count(count: 9007199254740993) total(total: -5) maybe counts(counts: [1, 2]) }', api) ==
@@ -249,7 +254,7 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         field(registry, "Event", "id") == 'id: ID!'
         field(registry, "Event", "counts") == 'counts: [Long]'
         inputField(registry, "EventInput", "times") == 'times: [LocalDateTime]'
-        !Files.exists(api.resolve(MicroProfileScalarsConfigurer.RESOURCE))
+        !Files.exists(api.resolve(MicroProfileScalarProvider.RESOURCE))
 
         expect:
         query('{ count(count: 9007199254740993) at(at: "2020-01-12T10:00:00") }', api) == [count: 9007199254740993L, at: "2020-01-12T10:00:00"]
@@ -264,8 +269,8 @@ class MicroProfileScalarsSpec extends CompilingSpec {
 
     void "the DateTime scalar of the option gives #value of type #value.class.simpleName as #expected"() {
         expect:
-        MicroProfileScalarsConfigurer.DATE_TIME.coercing.serialize(value, GraphQLContext.getDefault(), Locale.ROOT) == expected
-        ((StringValue) MicroProfileScalarsConfigurer.DATE_TIME.coercing.valueToLiteral(value, GraphQLContext.getDefault(), Locale.ROOT)).value == expected
+        MicroProfileScalarProvider.DATE_TIME.coercing.serialize(value, GraphQLContext.getDefault(), Locale.ROOT) == expected
+        ((StringValue) MicroProfileScalarProvider.DATE_TIME.coercing.valueToLiteral(value, GraphQLContext.getDefault(), Locale.ROOT)).value == expected
 
         where:
         value                                                             | expected
@@ -279,7 +284,7 @@ class MicroProfileScalarsSpec extends CompilingSpec {
 
     void "the DateTime scalar of the option does not give #value of type #value.class.simpleName"() {
         when:
-        MicroProfileScalarsConfigurer.DATE_TIME.coercing.serialize(value, GraphQLContext.getDefault(), Locale.ROOT)
+        MicroProfileScalarProvider.DATE_TIME.coercing.serialize(value, GraphQLContext.getDefault(), Locale.ROOT)
 
         then:
         def e = thrown(CoercingSerializeException)
@@ -393,6 +398,54 @@ class MicroProfileScalarsSpec extends CompilingSpec {
 
     private static ExecutionResult at(ApplicationContext context, Object value) {
         context.getBean(GraphQL).execute(ExecutionInput.newExecutionInput('query($at: DateTime) { at(at: $at) }').variables(at: value).build())
+    }
+
+    void "a DateTime of the application, from a provider that is asked for it once, takes precedence over that of the option"() {
+        given:
+        Path api = compileWithOptions("test.Api", API, [OPTION])
+        OwnDateTime provider = new OwnDateTime()
+
+        expect:
+        coercing(api).is(MicroProfileScalarProvider.DATE_TIME.coercing)
+        coercing(api, provider).is(provider.scalars[0].coercing)
+        provider.asked == 2
+    }
+
+    private Coercing<?, ?> coercing(Path api, GraphQLScalarProvider... providers) {
+        URLClassLoader loader = new URLClassLoader([api.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).singletons(providers).start()
+        try {
+            return ((GraphQLScalarType) context.getBean(GraphQL).graphQLSchema.getType("DateTime")).coercing
+        } finally {
+            context.close()
+        }
+    }
+
+    static class OwnDateTime implements GraphQLScalarProvider {
+        int asked
+
+        @Override
+        Collection<GraphQLScalarType> getScalars() {
+            asked++
+            return [GraphQLScalarType.newScalar(Scalars.GraphQLString).name("DateTime").build()]
+        }
+    }
+
+    void "the option gives no DateTime if the application #title"() {
+        given:
+        def configuration = new GraphQLSchemaConfiguration()
+        configuration.scalars.disabled = disabled as Set
+        configuration.scalars.aliases = aliases
+
+        expect:
+        new MicroProfileScalarProvider(configuration).scalars*.name == names
+
+        where:
+        title                        | disabled     | aliases                       | names
+        "leaves it as it is"         | []           | [:]                           | ["DateTime"]
+        "turns it off"               | ["DateTime"] | [:]                           | []
+        "renames it"                 | []           | [DateTime: "OffsetDateTime"]  | []
+        "names another scalar so"    | []           | [LocalDateTime: "DateTime"]   | []
     }
 
     void "the scalars that micronaut.graphql.schema.scalars maps take precedence over the option"() {
