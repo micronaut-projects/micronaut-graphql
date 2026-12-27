@@ -151,11 +151,12 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 return converted;
             };
         }
-        PrincipalBinding principal = PrincipalBinding.of(argument);
-        if (principal != null) {
-            return environment -> principal.bind(environment.getGraphQlContext());
-        }
-        ParameterBinder binder = environmentBinder(annotationMetadata, type, argument.getName());
+        // an explicit @Argument, and the @Source of a root field, is an argument of the field, whatever its type.
+        // The @Argument of a DataLoader names the loader instead
+        boolean explicit = type != DataLoader.class
+                && (annotationMetadata.hasAnnotation(io.micronaut.graphql.annotation.Argument.class)
+                || annotationMetadata.hasAnnotation(Source.class));
+        ParameterBinder binder = explicit ? null : typeBinder(argument);
         if (binder != null) {
             return binder;
         }
@@ -180,6 +181,17 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return converter.convertArgument(name, present, value, argument,
                     definition == null ? null : definition.getType(), environment);
         };
+    }
+
+    /**
+     * @return the binder of a parameter that is bound by its type, or {@code null} if it is an argument
+     */
+    private static @Nullable ParameterBinder typeBinder(Argument<?> argument) {
+        PrincipalBinding principal = PrincipalBinding.of(argument);
+        if (principal != null) {
+            return environment -> principal.bind(environment.getGraphQlContext());
+        }
+        return environmentBinder(argument.getAnnotationMetadata(), argument.getType(), argument.getName());
     }
 
     private static @Nullable ParameterBinder environmentBinder(AnnotationMetadata annotationMetadata, Class<?> type, String name) {

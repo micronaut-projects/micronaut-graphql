@@ -1,0 +1,11 @@
+# The fields of the guide's page on moving code from Micronaut GraphQL Tools, which the guide's schema leaves out.
+
+directive @uppercase on FIELD_DEFINITION
+directive @uppercaseBeforeMoving on FIELD_DEFINITION
+
+extend type Query {
+    shout: String! @uppercase
+    shoutBeforeMoving: String! @uppercaseBeforeMoving
+    resolverThread: String!
+    blockingResolverThread: String!
+}
