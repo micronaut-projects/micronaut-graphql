@@ -1,35 +1,138 @@
 {
   "label": "baseline",
   "api": "schema-first",
-  "command": ["java", "-cp", "benchmarks/app/build/install/benchmarks-app/lib/*", "io.micronaut.graphql.benchmarks.app.Application"],
+  "command": [
+    "java",
+    "-cp",
+    "benchmarks/app/build/install/benchmarks-app/lib/*",
+    "io.micronaut.graphql.benchmarks.app.Application"
+  ],
   "os": "Mac OS X 27.0.1 aarch64",
   "processors": 12,
   "load": 1000,
   "summary": {
-    "timeToFirstResponseMs": {"min": 784.238, "median": 801.798, "p90": 836.394, "max": 848.260, "mean": 810.297},
-    "rssKb": {"min": 267312.000, "median": 278672.000, "p90": 281936.000, "max": 286128.000, "mean": 278394.400},
-    "rssAfterLoadKb": {"min": 601408.000, "median": 621600.000, "p90": 631936.000, "max": 634976.000, "mean": 622559.200}
+    "timeToFirstResponseMs": {
+      "min": 784.238,
+      "median": 801.798,
+      "p90": 836.394,
+      "max": 848.26,
+      "mean": 810.297
+    },
+    "rssKb": {
+      "min": 267312.0,
+      "median": 278672.0,
+      "p90": 281936.0,
+      "max": 286128.0,
+      "mean": 278394.4
+    },
+    "rssAfterLoadKb": {
+      "min": 601408.0,
+      "median": 621600.0,
+      "p90": 631936.0,
+      "max": 634976.0,
+      "mean": 622559.2
+    }
   },
   "runs": [
-    {"timeToFirstResponseMs": 799.267, "rssKb": 278176, "rssAfterLoadKb": 622832},
-    {"timeToFirstResponseMs": 796.613, "rssKb": 278560, "rssAfterLoadKb": 617552},
-    {"timeToFirstResponseMs": 833.552, "rssKb": 280896, "rssAfterLoadKb": 629472},
-    {"timeToFirstResponseMs": 825.396, "rssKb": 277360, "rssAfterLoadKb": 628032},
-    {"timeToFirstResponseMs": 795.092, "rssKb": 278672, "rssAfterLoadKb": 629040},
-    {"timeToFirstResponseMs": 805.716, "rssKb": 279136, "rssAfterLoadKb": 631936},
-    {"timeToFirstResponseMs": 848.260, "rssKb": 281936, "rssAfterLoadKb": 621296},
-    {"timeToFirstResponseMs": 784.238, "rssKb": 274576, "rssAfterLoadKb": 616976},
-    {"timeToFirstResponseMs": 803.579, "rssKb": 286128, "rssAfterLoadKb": 634528},
-    {"timeToFirstResponseMs": 813.200, "rssKb": 269824, "rssAfterLoadKb": 601408},
-    {"timeToFirstResponseMs": 800.976, "rssKb": 267312, "rssAfterLoadKb": 605024},
-    {"timeToFirstResponseMs": 801.798, "rssKb": 283792, "rssAfterLoadKb": 620336},
-    {"timeToFirstResponseMs": 792.444, "rssKb": 279888, "rssAfterLoadKb": 629936},
-    {"timeToFirstResponseMs": 804.654, "rssKb": 272976, "rssAfterLoadKb": 625728},
-    {"timeToFirstResponseMs": 797.463, "rssKb": 277056, "rssAfterLoadKb": 634976},
-    {"timeToFirstResponseMs": 794.801, "rssKb": 278112, "rssAfterLoadKb": 620672},
-    {"timeToFirstResponseMs": 836.394, "rssKb": 281264, "rssAfterLoadKb": 616736},
-    {"timeToFirstResponseMs": 826.104, "rssKb": 280496, "rssAfterLoadKb": 620896},
-    {"timeToFirstResponseMs": 798.248, "rssKb": 281504, "rssAfterLoadKb": 622208},
-    {"timeToFirstResponseMs": 848.142, "rssKb": 280224, "rssAfterLoadKb": 621600}
+    {
+      "timeToFirstResponseMs": 799.267,
+      "rssKb": 278176,
+      "rssAfterLoadKb": 622832
+    },
+    {
+      "timeToFirstResponseMs": 796.613,
+      "rssKb": 278560,
+      "rssAfterLoadKb": 617552
+    },
+    {
+      "timeToFirstResponseMs": 833.552,
+      "rssKb": 280896,
+      "rssAfterLoadKb": 629472
+    },
+    {
+      "timeToFirstResponseMs": 825.396,
+      "rssKb": 277360,
+      "rssAfterLoadKb": 628032
+    },
+    {
+      "timeToFirstResponseMs": 795.092,
+      "rssKb": 278672,
+      "rssAfterLoadKb": 629040
+    },
+    {
+      "timeToFirstResponseMs": 805.716,
+      "rssKb": 279136,
+      "rssAfterLoadKb": 631936
+    },
+    {
+      "timeToFirstResponseMs": 848.26,
+      "rssKb": 281936,
+      "rssAfterLoadKb": 621296
+    },
+    {
+      "timeToFirstResponseMs": 784.238,
+      "rssKb": 274576,
+      "rssAfterLoadKb": 616976
+    },
+    {
+      "timeToFirstResponseMs": 803.579,
+      "rssKb": 286128,
+      "rssAfterLoadKb": 634528
+    },
+    {
+      "timeToFirstResponseMs": 813.2,
+      "rssKb": 269824,
+      "rssAfterLoadKb": 601408
+    },
+    {
+      "timeToFirstResponseMs": 800.976,
+      "rssKb": 267312,
+      "rssAfterLoadKb": 605024
+    },
+    {
+      "timeToFirstResponseMs": 801.798,
+      "rssKb": 283792,
+      "rssAfterLoadKb": 620336
+    },
+    {
+      "timeToFirstResponseMs": 792.444,
+      "rssKb": 279888,
+      "rssAfterLoadKb": 629936
+    },
+    {
+      "timeToFirstResponseMs": 804.654,
+      "rssKb": 272976,
+      "rssAfterLoadKb": 625728
+    },
+    {
+      "timeToFirstResponseMs": 797.463,
+      "rssKb": 277056,
+      "rssAfterLoadKb": 634976
+    },
+    {
+      "timeToFirstResponseMs": 794.801,
+      "rssKb": 278112,
+      "rssAfterLoadKb": 620672
+    },
+    {
+      "timeToFirstResponseMs": 836.394,
+      "rssKb": 281264,
+      "rssAfterLoadKb": 616736
+    },
+    {
+      "timeToFirstResponseMs": 826.104,
+      "rssKb": 280496,
+      "rssAfterLoadKb": 620896
+    },
+    {
+      "timeToFirstResponseMs": 798.248,
+      "rssKb": 281504,
+      "rssAfterLoadKb": 622208
+    },
+    {
+      "timeToFirstResponseMs": 848.142,
+      "rssKb": 280224,
+      "rssAfterLoadKb": 621600
+    }
   ]
 }
