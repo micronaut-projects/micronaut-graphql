@@ -1065,6 +1065,8 @@ class GraphQLReloadTest {
 
     private HttpResponse<String> post(ReloadHarness harness, String path, String query) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri(harness, path))
+            // a field that is not timed out fails its test rather than have it wait
+            .timeout(RELOAD_TIMEOUT)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString("{\"query\":\"" + query + "\"}"))
             .build();
