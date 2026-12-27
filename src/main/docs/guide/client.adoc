@@ -87,6 +87,43 @@ Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
 
 Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
 
+=== Interfaces and unions
+
+A result whose type in the schema is an interface or a union is read into a Java interface or class, whose `@JsonTypeInfo` names the property that tells the client which subtype to create. When that property is `+__typename+`, the processor adds it to the operation:
+
+snippet::io.micronaut.graphql.docs.Item[project-base="docs-examples/client", tags="clazz", languages="java,kotlin,groovy"]
+<1> The property that names the subtype
+<2> The name of the object type in the schema
+
+For a client in Python, write this type in Java, in `src/main/java`, as the Python compiler of Micronaut does not compile `@JsonTypeInfo`.
+
+snippet::io.micronaut.graphql.docs.ItemClient[project-base="docs-examples/client", tags="clazz"]
+
+The client sends this as `+{ items { __typename ... on Book { title pages } ... on Film { title minutes } } }+`, and reads each item into its class:
+
+snippet::io.micronaut.graphql.docs.ItemClientTest[project-base="docs-examples/client", tags="clazz"]
+
+The field is inserted into the text of the document, so comments and layout stay. It is inserted only where a class reads it:
+
+* A fragment that the document spreads more than once stays as it is. The field is selected beside the spread, as in `+{ shelf { ... on Shelf { item { __typename } } ...ShelfItem } }+`, and GraphQL merges the two selections of `item`.
+* A selection that several object types share gets the field for all of them. If the class for one of them has `@JsonIgnoreProperties` without `ignoreUnknown = true`, only the types that need the field get it: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`.
+
+Nothing is added in these cases:
+
+* A value of every possible type already has the key `+__typename+`, selected without a condition, from `+__typename+` itself or from another field with that alias. Where `+__typename+` is added, another field with that alias, selected under a condition or for some of the types only, is an error.
+* `@JsonTypeInfo` names another property, which the operation must select itself, or has `include = JsonTypeInfo.As.WRAPPER_OBJECT`.
+* A property has `include = JsonTypeInfo.As.EXTERNAL_PROPERTY`. The name is then taken from beside the property, where `+__typename+` is the type of the enclosing object: leave `include` out, and the name is read from the value itself.
+* The client has no schema (`schema = ""`).
+
+Adding the field changes the hash of the document, which Automatic Persisted Queries take from the text that is sent. The compiler reports each changed document in a note with the text sent. For <<persisted-documents, trusted documents>>, the manifest needs that text, so write `+__typename+` yourself to keep it the same as the text of your file.
+
+The build does not check how the subtypes are read:
+
+* *Names*: give each subtype the name of its object type, with `@JsonSubTypes` or `@JsonTypeName`. Without one, the name is the class name without the package, which for a nested class is `Outer$Book`.
+* *Properties*: one that the operation does not select is `0` or `null`, even if it is declared non-null. With a default class, which takes every value while `+__typename+` is missing, this shows once the field is added.
+* *Nested values*: a subtype that is not in `@JsonSubTypes`, not permitted by a sealed type and not in the package of its supertype is not found. Select `+__typename+` yourself in what it holds.
+* *Classes that refuse unknown properties*: with Micronaut Serialization, such a class cannot read the added field if `@JsonTypeInfo` is on it, or on the property or map that holds it, unless it is abstract, final or has subtypes. Leave `@JsonTypeInfo` out there.
+
 == Documents and variables
 
 Operations can be stored in `.graphql` or `.gql` files (such as `src/main/resources/graphql-client/bookById.graphql`) instead of inline strings:

@@ -53,6 +53,11 @@ public class LibraryApi {
         throw new IllegalStateException("The library is closed");
     }
 
+    @Query
+    public List<Object> items() {
+        return List.of(new Book("1", "Excession", 451), new Film("Alien", 117));
+    }
+
     @Mutation
     public Book addBook(BookInput input) {
         Book book = new Book(String.valueOf(books.size() + 1), input.title(), input.pages());
