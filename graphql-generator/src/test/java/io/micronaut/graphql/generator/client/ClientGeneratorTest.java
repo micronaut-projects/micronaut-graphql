@@ -697,6 +697,17 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void fieldMappingsOfTheObjectsOfASelectionAgreeHoweverTheirTypeIsWritten() {
+        writePublications("query Publication { publication { published } }");
+
+        ClientGenerator.generate(config(false, Map.of("Book.published", "java.util.Map<java.lang.String, ? extends java.util.List<String>>",
+            "Magazine.published", "java.util.Map< String,? extends  java.util.List< java.lang.String > >")));
+
+        String source = Fixtures.read(dir.resolve("out/example/client/PublicationQuery.java"));
+        assertTrue(source.contains("@Nullable Map<String, ? extends List<String>> published"), source);
+    }
+
+    @Test
     void fieldMappingsOfTheObjectsOfASelectionThatAgreeOrHaveAnAliasApply() {
         writePublications("""
             query Aliases { publication { ... on Book { instant: published } ... on Magazine { published } } }
@@ -1236,6 +1247,21 @@ class ClientGeneratorTest {
         try (URLClassLoader loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, null)) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ClientGeneratorConfig.loadClasspathScalars(loader));
             assertTrue(e.getMessage().startsWith("Invalid Java type in ") && e.getMessage().contains(" at line 2: "), e.getMessage());
+        }
+    }
+
+    @Test
+    void theFirstMappingOfAScalarOnTheClassPathWinsWhereverItsEntriesAre() throws Exception {
+        for (List<String> directories : List.of(List.of("a", "b"), List.of("z", "y"))) {
+            URL[] classPath = new URL[2];
+            for (int i = 0; i < 2; i++) {
+                Path resources = dir.resolve(directories.get(i));
+                Fixtures.write(resources, "META-INF/micronaut/graphql/scalars.properties", List.of("java.time.Instant", "java.util.Date").get(i) + "=Date\n");
+                classPath[i] = resources.toUri().toURL();
+            }
+            try (URLClassLoader loader = new URLClassLoader(classPath, null)) {
+                assertEquals(Map.of("Date", "java.time.Instant"), ClientGeneratorConfig.loadClasspathScalars(loader), directories.toString());
+            }
         }
     }
 

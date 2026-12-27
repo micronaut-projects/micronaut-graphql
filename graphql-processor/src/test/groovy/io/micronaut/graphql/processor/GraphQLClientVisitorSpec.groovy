@@ -1584,6 +1584,21 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared.stringValues("headers") as List == ["X-Client\u0000one", "X-Method\u0000two"]
     }
 
+    void "a parameter cannot be both a @Header and a @GraphQLVariable"() {
+        when:
+        buildBeanDefinition('test.HeaderVariableClient', TYPES + '''
+            @io.micronaut.graphql.client.annotation.GraphQLClient("https://example.com")
+            interface HeaderVariableClient {
+                @io.micronaut.graphql.client.annotation.GraphQLOperation("{ books { title } }")
+                java.util.List<Title> books(@io.micronaut.http.annotation.Header("X-Tenant") @io.micronaut.graphql.client.annotation.GraphQLVariable("tenant") String tenant);
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The parameter tenant of HeaderVariableClient.books cannot be annotated with both @Header and @GraphQLVariable")
+    }
+
     void "@GraphQLOperation(useGet = true) on a mutation fails compilation"() {
         when:
         buildBeanDefinition('test.InvalidGetClient', TYPES + '''

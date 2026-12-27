@@ -117,24 +117,37 @@ final class GraphQLStreamWriter {
             // the server writes the status and the headers with the first element, and notices only
             // then that the client went away, so a source that is still quiet would not be cancelled
             events = events.startWith(keepAliveComment());
-            if (keepAlive != null && !keepAlive.isZero() && !keepAlive.isNegative()) {
-                Flux<Event<String>> dataEvents = events;
-                events = Flux.defer(() -> {
-                    Sinks.Empty<Void> done = Sinks.empty();
-                    return dataEvents
-                            .doFinally(signal -> done.tryEmitEmpty())
-                            .mergeWith(Flux.interval(keepAlive, keepAlive)
-                                    // a client that reads slowly misses heartbeats rather than results
-                                    .onBackpressureDrop()
-                                    .map(tick -> keepAliveComment())
-                                    .takeUntilOther(done.asMono()));
-                });
-            }
+        }
+        if (keepAlive != null && keepAlive.isPositive() && (streaming || hasPayloads(result))) {
+            events = keepAlive(events, keepAlive);
         }
         // the empty data field of a complete event is written as "data:", without which a
         // client would not dispatch the event; appended after keep-alive merge so no heartbeat
         // can follow complete
         return events.concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
+    }
+
+    /**
+     * @return whether more follows the initial result, such as fragments that are still fetched
+     */
+    private static boolean hasPayloads(ExecutionResult result) {
+        return result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null;
+    }
+
+    /**
+     * @return the events, with a comment at each interval until they end
+     */
+    private static Flux<Event<String>> keepAlive(Flux<Event<String>> events, Duration interval) {
+        return Flux.defer(() -> {
+            Sinks.Empty<Void> done = Sinks.empty();
+            return events
+                    .doFinally(signal -> done.tryEmitEmpty())
+                    .mergeWith(Flux.interval(interval, interval)
+                            // a client that reads slowly misses heartbeats rather than results
+                            .onBackpressureDrop()
+                            .map(tick -> keepAliveComment())
+                            .takeUntilOther(done.asMono()));
+        });
     }
 
     /**

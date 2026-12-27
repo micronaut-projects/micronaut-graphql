@@ -104,14 +104,16 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
                 for (FieldElement field : current.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared())) {
                     fieldAccess.computeIfAbsent(field.getName(), name -> new HashSet<>()).addAll(access(field.getDeclaredMetadata()));
                 }
-                current.getPrimaryConstructor().ifPresent(ctor -> {
-                    for (ParameterElement parameter : ctor.getParameters()) {
-                        Set<String> found = access(parameter.getDeclaredMetadata());
-                        if (!found.isEmpty()) {
-                            ctorParamAccess.computeIfAbsent(parameter.getName(), name -> new HashSet<>()).addAll(found);
-                        }
-                    }
-                });
+                current.getPrimaryConstructor().ifPresent(constructor -> indexParameters(constructor, ctorParamAccess));
+            }
+        }
+    }
+
+    private static void indexParameters(MethodElement constructor, Map<String, Set<String>> ctorParamAccess) {
+        for (ParameterElement parameter : constructor.getParameters()) {
+            Set<String> found = access(parameter.getDeclaredMetadata());
+            if (!found.isEmpty()) {
+                ctorParamAccess.computeIfAbsent(parameter.getName(), name -> new HashSet<>()).addAll(found);
             }
         }
     }

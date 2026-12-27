@@ -107,7 +107,7 @@ final class GraphQLErrorMapper {
     ExecutionResult failed(Throwable e) {
         if (e instanceof AbortExecutionException abort && abort.getUnderlyingErrors() != null && !abort.getUnderlyingErrors().isEmpty()) {
             return withCodeExtension(ExecutionResult.newExecutionResult()
-                    .errors(limit(abort.getUnderlyingErrors().stream().map(this::normalize).toList(), 0))
+                    .errors(limit(abort.getUnderlyingErrors(), 0).stream().map(this::normalize).toList())
                     .build());
         }
         if (e instanceof GraphQLError graphQLError) {
@@ -435,19 +435,23 @@ final class GraphQLErrorMapper {
                 if (current == supertype) {
                     return depth;
                 }
-                Class<?> superclass = current.getSuperclass();
-                if (superclass != null && visited.add(superclass)) {
-                    next.add(superclass);
-                }
-                for (Class<?> iface : current.getInterfaces()) {
-                    if (visited.add(iface)) {
-                        next.add(iface);
-                    }
-                }
+                addSupertypes(current, visited, next);
             }
             level = next;
         }
         return Integer.MAX_VALUE;
+    }
+
+    private static void addSupertypes(Class<?> type, Set<Class<?>> visited, List<Class<?>> supertypes) {
+        Class<?> superclass = type.getSuperclass();
+        if (superclass != null && visited.add(superclass)) {
+            supertypes.add(superclass);
+        }
+        for (Class<?> iface : type.getInterfaces()) {
+            if (visited.add(iface)) {
+                supertypes.add(iface);
+            }
+        }
     }
 
     /**

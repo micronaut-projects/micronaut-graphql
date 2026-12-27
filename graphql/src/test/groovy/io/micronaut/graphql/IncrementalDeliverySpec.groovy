@@ -270,6 +270,53 @@ class IncrementalDeliverySpec extends Specification {
         eventually { state.registries[0].closed }
     }
 
+    void "a stream of server-sent events is sent keep-alive comments while a deferred fragment is fetched"() {
+        given:
+        start(true, ["graphql.http.sse.keep-alive": "50ms"])
+        state.release = new CountDownLatch(1)
+        // the client of Micronaut leaves out the line breaks of an event stream
+        HttpURLConnection connection = new URI("$embeddedServer.URL/graphql").toURL().openConnection() as HttpURLConnection
+        connection.readTimeout = 10_000
+        connection.doOutput = true
+        connection.setRequestProperty(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON)
+        connection.setRequestProperty(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM)
+        connection.outputStream.withCloseable { it.write(embeddedServer.applicationContext.getBean(JsonMapper).writeValueAsBytes([query: DEFERRED])) }
+
+        when:
+        BufferedReader reader = connection.inputStream.newReader("UTF-8")
+        StringBuilder received = new StringBuilder()
+        int comments = 0
+        while (comments < 2) {
+            String line = reader.readLine()
+            assert line != null: "the stream ended after: " + received
+            received.append(line).append('\n')
+            if (line == ": keep-alive") {
+                comments++
+                // the empty line that ends the comment
+                received.append(reader.readLine()).append('\n')
+            }
+        }
+
+        then: "comments follow the initial result, while the fragment is held"
+        events(received.toString()).findAll { it.event } == [[event: "next", data: [data: [book: [title: "Title 1"]], hasNext: true]]]
+
+        when:
+        state.release.countDown()
+        List<Map> rest = events(reader.text)
+
+        then: "the fragment and the end of the stream follow, and no comment after it"
+        rest.findAll { it.event } == [
+                [event: "next", data: [incremental: [[path: ["book"], label: "later", data: [slow: "slow 1", author: [name: "Author a1"]]]], hasNext: false]],
+                [event: "complete", data: null],
+        ]
+        rest.last().event == "complete"
+        eventually { state.registries[0].closed }
+
+        cleanup:
+        state?.release?.countDown()
+        connection?.disconnect()
+    }
+
     void "a client that accepts server-sent events as much as JSON gets events for an operation that defers a fragment, and JSON for another"() {
         given:
         start()

@@ -82,6 +82,45 @@ class GraphQLResponsesSpec extends Specification {
         "scalars"           | '["a","b"]'                  | '["a","b"]'                       | ["a", "b"]
     }
 
+    void "payloads are merged through objects and lists up to 64 levels deep, and fail beyond"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, response(nested(depth, "first"), true))
+
+        when:
+        def merged = GraphQLResponses.mergeIncremental(jsonMapper, accumulated, response(nested(depth, "late"), false))
+
+        then: "each object has the fields of both payloads, and the innermost value is that of the later one"
+        map(merged).data == nested(depth, "late", "first", "late")
+
+        when: "both have one level more"
+        accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, response(nested(depth + 1, "first"), true))
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, response(nested(depth + 1, "late"), false))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "Incremental GraphQL response exceeded maximum nesting depth of 64"
+
+        where:
+        depth = 64
+    }
+
+    private JsonNode response(Map<String, Object> data, boolean hasNext) {
+        jsonMapper.writeValueToTree(hasNext ? [data: data, hasNext: true] : [incremental: [[data: data, path: []]], hasNext: false])
+    }
+
+    /**
+     * @return objects and lists in turns, down to a value at the depth, where each object has the fields
+     */
+    private static Map<String, Object> nested(int depth, String value, String... fields = [value]) {
+        Object nested = value
+        for (int level = depth - 1; level >= 0; level--) {
+            nested = level % 2 == 0 ? [in: nested] + fields.collectEntries { [it, level] } : [nested]
+        }
+        return nested as Map<String, Object>
+    }
+
     @Unroll
     void "a @stream payload puts its items at the index its path ends with: #description"() {
         given:
