@@ -66,6 +66,13 @@ class GraphQLControllerParsingSpec extends Specification {
         "holds a subscription"                   | "subscription { a }"             || true   | GraphQLRequest.Transport.SSE
         "names a subscription in a query"        | "{ a(kind: \"subscription\") }"  || false  | GraphQLRequest.Transport.HTTP
         "has a top-level subscription after a comment" | "# comment\nsubscription { a }" || true | GraphQLRequest.Transport.SSE
+        "ends a comment with a carriage return"  | "# comment\rsubscription { a }"  || true   | GraphQLRequest.Transport.SSE
+        "ends a comment at the end"              | "{ a } # subscription"           || false  | GraphQLRequest.Transport.HTTP
+        "has a field named subscription"         | "query Q { subscription }"       || false  | GraphQLRequest.Transport.HTTP
+        "has a name that starts so"              | "query subscriptions { a }"      || false  | GraphQLRequest.Transport.HTTP
+        "has a string with an escaped quote"     | 'query Q($a: String = "\\"{") { a } subscription S { a }' || true | GraphQLRequest.Transport.HTTP
+        "has a block string"                     | 'query Q($a: String = """{ \\""" " subscription""") { a }' || false | GraphQLRequest.Transport.HTTP
+        "has a subscription after a block string" | 'query Q($a: String = """{""") { a } subscription S { a }' || true | GraphQLRequest.Transport.HTTP
         parsing = parsed ? "parsed" : "not parsed"
     }
 }

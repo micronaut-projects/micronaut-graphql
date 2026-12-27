@@ -116,6 +116,25 @@ class GraphQLLegacyStatusCodesSpec extends Specification {
         answer.contentType == GRAPHQL_RESPONSE_UTF8
     }
 
+    void "a blank application/graphql document gets #status and the error, for a client that sends #accept"() {
+        given:
+        start(["graphql.http.legacy-status-codes": legacy, "graphql.http.legacy-content-types": true])
+
+        when:
+        Answer answer = send(HttpRequest.POST("/graphql", "  ").contentType(MediaType.APPLICATION_GRAPHQL_TYPE).accept(accept))
+
+        then:
+        answer.status == status
+        answer.contentType == contentType
+        answer.body == [errors: [[message: "The GraphQL request body is required"]]]
+
+        where:
+        legacy | accept             | status | contentType
+        true   | "application/json" | 200    | JSON_UTF8
+        true   | GRAPHQL_RESPONSE   | 422    | GRAPHQL_RESPONSE_UTF8
+        false  | "application/json" | 422    | GRAPHQL_RESPONSE_UTF8
+    }
+
     void "a multipart POST without a query gets 200 and the error"() {
         given:
         start(["graphql.http.legacy-status-codes": true, "graphql.http.multipart.enabled": true])

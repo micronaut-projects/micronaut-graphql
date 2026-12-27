@@ -679,7 +679,8 @@ final class InputConverter {
         AnnotationMetadata merged = boundMetadata.isEmpty()
                 ? argMetadata
                 : new AnnotationMetadataHierarchy(argMetadata, boundMetadata);
-        return Argument.of(bound.getType(), bound.getName(), merged, bound.getTypeParameters());
+        Argument<?> annotated = Argument.of(bound.getType(), bound.getName(), merged, bound.getTypeParameters());
+        return bound instanceof ErasedArray array ? new ErasedArray(annotated, array.getType(), array.component) : annotated;
     }
 
     private static Argument<?> arrayOfVariable(Argument<?> argument, Class<?> erased, Argument<?> bound) {

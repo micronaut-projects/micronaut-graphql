@@ -24,16 +24,12 @@ import graphql.schema.CoercingParseLiteralException;
 import graphql.schema.CoercingParseValueException;
 import graphql.schema.CoercingSerializeException;
 import graphql.schema.GraphQLScalarType;
-import graphql.schema.idl.RuntimeWiring;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.graphql.binding.GraphQLScalarProvider;
 import io.micronaut.graphql.binding.GraphQLSchemaConfiguration;
-import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
 import jakarta.inject.Singleton;
-
-import java.util.List;
 
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -45,11 +41,13 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
+import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 
 /**
- * Wires the {@code DateTime} scalar of a module that maps the scalars as MicroProfile GraphQL
+ * Provides the {@code DateTime} scalar of a module that maps the scalars as MicroProfile GraphQL
  * does, with the annotation processor option
  * {@code micronaut.graphql.microprofile.scalars=microprofile}:
  * it takes and gives a {@code LocalDateTime}, which the option maps to {@code DateTime}, as an
@@ -58,16 +56,16 @@ import java.util.function.Function;
  * GraphQL, which the option maps {@code long} and {@code Long} to, already takes and gives them.
  *
  * <p>The processor writes {@value #RESOURCE} for such a module; without it, the {@code DateTime}
- * scalar of Micronaut GraphQL is left as it is. A {@link RuntimeWiringConfigurer} of the
- * application that wires a {@code DateTime} replaces this one.</p>
+ * scalar of Micronaut GraphQL is left as it is. A scalar provider or a runtime wiring
+ * configurer of the application that gives a {@code DateTime} replaces this one.</p>
  *
  * @since 6.0.0
  */
 @Singleton
 @Internal
-@Requires(classes = RuntimeWiringConfigurer.class)
-@Requires(resources = "classpath:" + MicroProfileScalarsConfigurer.RESOURCE)
-final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
+@Requires(classes = GraphQLScalarProvider.class)
+@Requires(resources = "classpath:" + MicroProfileScalarProvider.RESOURCE)
+final class MicroProfileScalarProvider implements GraphQLScalarProvider {
 
     /**
      * The resource that the processor writes for a module that maps the scalars as MicroProfile
@@ -120,33 +118,24 @@ final class MicroProfileScalarsConfigurer implements RuntimeWiringConfigurer {
 
     private static final int MAX_DESCRIBED = 64;
 
-    private final GraphQLSchemaConfiguration schemaConfiguration;
-    private final List<GraphQLScalarProvider> scalarProviders;
+    private final GraphQLSchemaConfiguration.ScalarsConfiguration configuration;
 
-    MicroProfileScalarsConfigurer(GraphQLSchemaConfiguration schemaConfiguration, List<GraphQLScalarProvider> scalarProviders) {
-        this.schemaConfiguration = schemaConfiguration;
-        this.scalarProviders = scalarProviders;
+    MicroProfileScalarProvider(GraphQLSchemaConfiguration schemaConfiguration) {
+        this.configuration = schemaConfiguration.getScalars();
     }
 
     @Override
-    public void configure(RuntimeWiring.Builder builder) {
-        GraphQLSchemaConfiguration.ScalarsConfiguration scalars = schemaConfiguration.getScalars();
-        if (scalars.getDisabled().contains("DateTime") || scalars.getAliases().containsKey("DateTime")) {
-            return;
-        }
-        for (GraphQLScalarProvider provider : scalarProviders) {
-            if (provider.getScalars().stream().anyMatch(scalar -> "DateTime".equals(scalar.getName()))) {
-                return;
-            }
-        }
-        if (!builder.build().getScalars().containsKey("DateTime")) {
-            builder.scalar(DATE_TIME);
-        }
+    public Collection<GraphQLScalarType> getScalars() {
+        String name = DATE_TIME.getName();
+        // the application has turned the scalar off, or uses its name for another one
+        boolean taken = configuration.getDisabled().contains(name)
+            || configuration.getAliases().containsKey(name) || configuration.getAliases().containsValue(name);
+        return taken ? List.of() : List.of(DATE_TIME);
     }
 
     @Override
     public int getOrder() {
-        // last, so that a configurer, provider, or alias of the application wins over the default
+        // last, so that a provider of the application takes precedence
         return Ordered.LOWEST_PRECEDENCE;
     }
 

@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -92,6 +93,14 @@ final class DefaultGraphQLTester implements GraphQLTester {
         this.defaultHeaders = defaultHeaders;
     }
 
+    /**
+     * @return headers by their names, which are the same in lower and upper case: a header replaces
+     * the one that another case names
+     */
+    private static Map<String, String> headersByName() {
+        return new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    }
+
     @Override
     public Request document(String document) {
         return new DefaultRequest(document, null);
@@ -131,14 +140,13 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
     @Override
     public GraphQLTester withHeader(String name, String value) {
-        Map<String, String> updated = new LinkedHashMap<>(defaultHeaders);
-        updated.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
-        return new DefaultGraphQLTester(transport, jsonMapper, timeout, user, Collections.unmodifiableMap(updated));
+        return withHeaders(Map.of(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value")));
     }
 
     @Override
     public GraphQLTester withHeaders(Map<String, String> headers) {
-        Map<String, String> updated = new LinkedHashMap<>(defaultHeaders);
+        Map<String, String> updated = headersByName();
+        updated.putAll(defaultHeaders);
         Objects.requireNonNull(headers, "headers").forEach((k, v) ->
                 updated.put(Objects.requireNonNull(k, "name"), Objects.requireNonNull(v, "value")));
         return new DefaultGraphQLTester(transport, jsonMapper, timeout, user, Collections.unmodifiableMap(updated));
@@ -191,7 +199,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         private @Nullable String operationName;
         private final Map<String, Object> variables = new LinkedHashMap<>();
         private final Map<String, Object> extensions = new LinkedHashMap<>();
-        private final Map<String, String> headers = new LinkedHashMap<>();
+        private final Map<String, String> headers = headersByName();
 
         DefaultRequest(String document, @Nullable String documentId) {
             this.document = document;
@@ -342,13 +350,11 @@ final class DefaultGraphQLTester implements GraphQLTester {
         }
 
         private Map<String, String> headersSnapshot() {
-            if (defaultHeaders.isEmpty()) {
-                return headers.isEmpty() ? Map.of() : Map.copyOf(headers);
-            }
             if (headers.isEmpty()) {
                 return defaultHeaders;
             }
-            Map<String, String> merged = new LinkedHashMap<>(defaultHeaders);
+            Map<String, String> merged = headersByName();
+            merged.putAll(defaultHeaders);
             merged.putAll(headers);
             return Collections.unmodifiableMap(merged);
         }

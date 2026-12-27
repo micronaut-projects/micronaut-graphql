@@ -34,6 +34,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -208,7 +209,8 @@ public final class PropertyAccess {
         try {
             Object raw = annotation.annotationType().getMethod("value").invoke(annotation);
             if (raw instanceof String[] values) {
-                Set<String> rules = Set.of(values);
+                // may name a rule twice
+                List<String> rules = Arrays.asList(values);
                 if (!rules.contains(AccessRule.DENY_ALL_RULE) && rules.contains(AccessRule.IS_ANONYMOUS)) {
                     return Access.PERMITTED;
                 }

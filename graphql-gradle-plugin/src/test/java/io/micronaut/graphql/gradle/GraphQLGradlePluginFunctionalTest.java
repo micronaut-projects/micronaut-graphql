@@ -460,6 +460,35 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void theScalarsOfAProjectThatTheProjectDependsOnAreFound() {
+        write("settings.gradle", "rootProject.name = 'scalars'\ninclude 'types'\n");
+        write("types/build.gradle", "plugins { id 'java-library' }\n");
+        write("types/src/main/java/example/types/Day.java", "package example.types;\n\npublic record Day(String text) {\n}\n");
+        write("types/src/main/resources/META-INF/micronaut/graphql/scalars.properties", "example.types.Day=Date\n");
+        write("build.gradle", BUILD + """
+
+            dependencies {
+                implementation project(':types')
+            }
+            graphql {
+                client {
+                    packageName = 'example.client'
+                    serdeable = false
+                    failOnUnmappedScalars = true
+                }
+            }
+            """);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { published } }");
+
+        BuildResult result = run("compileJava", "--configuration-cache");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
+        String source = read("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
+        assertTrue(source.contains("Day published"), source);
+    }
+
+    @Test
     void reusesTheConfigurationCacheAndBuildCache() {
         write("settings.gradle", "rootProject.name = 'cc'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
         write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; serdeable = false } }\n");

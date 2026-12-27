@@ -31,6 +31,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import static io.micronaut.http.HttpStatus.BAD_REQUEST;
 import static io.micronaut.http.HttpStatus.REQUEST_ENTITY_TOO_LARGE;
@@ -59,45 +61,25 @@ final class GraphQLMultipartParser {
         }
     }
 
-    static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body) {
-        return collectParts(body, GraphQLHttpConfiguration.MultipartConfiguration.DEFAULT_MAX_PARTS);
-    }
-
-    static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body, int maxParts) {
-        Map<String, CompletedPart> collected = new LinkedHashMap<>();
+    /**
+     * Collects the parts of a request by name. The parts of a request that is rejected, or cancelled
+     * meanwhile, are released.
+     *
+     * @param body       the body of the request
+     * @param maxParts   the most parts that the request can have
+     * @param ioExecutor releases the parts, which blocks for a file on the disk: they arrive, and are
+     *                   cancelled, on threads that must not block
+     * @return the parts by name
+     */
+    static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body, int maxParts, Executor ioExecutor) {
+        CollectedParts collected = new CollectedParts(maxParts, ioExecutor);
         return Flux.from(body)
-                .doOnNext(part -> {
-                    synchronized (collected) {
-                        if (collected.size() >= maxParts) {
-                            discardQuietly(part);
-                            throw new GraphQLRequestException(BAD_REQUEST, "Multipart request has more than " + maxParts + " parts");
-                        }
-                        if (collected.putIfAbsent(part.getName(), part) != null) {
-                            discardQuietly(part);
-                            throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
-                        }
-                    }
-                })
-                .then(Mono.fromSupplier(() -> collected))
-                .doOnError(e -> discardAll(collected))
-                .doOnCancel(() -> discardAll(collected))
+                .doOnNext(collected::add)
+                .then(Mono.fromSupplier(() -> collected.parts))
+                .doOnError(e -> collected.release())
+                .doOnCancel(collected::release)
                 .onErrorMap(GraphQLMultipartParser::requestException)
                 .toFuture();
-    }
-
-    private static void discardAll(Map<String, CompletedPart> parts) {
-        synchronized (parts) {
-            parts.values().forEach(GraphQLMultipartParser::discardQuietly);
-            parts.clear();
-        }
-    }
-
-    private static void discardQuietly(CompletedPart part) {
-        try {
-            part.close();
-        } catch (IOException _) {
-            // best-effort cleanup of rejected or cancelled multipart parts
-        }
     }
 
     private static Throwable requestException(Throwable e) {
@@ -234,6 +216,54 @@ final class GraphQLMultipartParser {
             return index;
         } catch (NumberFormatException _) {
             throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "Unknown multipart variable path: " + variablePath);
+        }
+    }
+
+    /**
+     * The parts of a request that have arrived.
+     */
+    private static final class CollectedParts {
+
+        private final Map<String, CompletedPart> parts = new LinkedHashMap<>();
+        private final int maxParts;
+        private final Executor ioExecutor;
+        private boolean released;
+
+        CollectedParts(int maxParts, Executor ioExecutor) {
+            this.maxParts = maxParts;
+            this.ioExecutor = ioExecutor;
+        }
+
+        synchronized void add(CompletedPart part) {
+            if (released) {
+                // it arrived as the request was cancelled
+                release(part);
+            } else if (parts.size() >= maxParts) {
+                release(part);
+                throw new GraphQLRequestException(BAD_REQUEST, "Multipart request has more than " + maxParts + " parts");
+            } else if (parts.putIfAbsent(part.getName(), part) != null) {
+                release(part);
+                throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
+            }
+        }
+
+        synchronized void release() {
+            released = true;
+            parts.values().forEach(this::release);
+            parts.clear();
+        }
+
+        private void release(CompletedPart part) {
+            try {
+                part.closeAsync(ioExecutor);
+            } catch (RejectedExecutionException _) {
+                // the executor is shut down, as the application stops
+                try {
+                    part.close();
+                } catch (IOException _) {
+                    // there is nothing more to release
+                }
+            }
         }
     }
 }

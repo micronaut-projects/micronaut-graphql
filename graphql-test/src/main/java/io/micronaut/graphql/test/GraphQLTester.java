@@ -88,7 +88,8 @@ public interface GraphQLTester {
 
     /**
      * Adds a default header sent with every request created from this tester. Request-level
-     * headers set via {@link Request#header(String, String)} override defaults with the same name.
+     * headers set via {@link Request#header(String, String)} override defaults with the same name, in
+     * any case.
      *
      * @param name  the header name
      * @param value the header value
