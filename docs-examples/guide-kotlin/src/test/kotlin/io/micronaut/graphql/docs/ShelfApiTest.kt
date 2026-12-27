@@ -32,4 +32,11 @@ class ShelfApiTest {
             .execute()
             .path("shelf[0].label").entity(String::class.java).isEqualTo("PROVENANCE")
     }
+
+    @Test
+    fun theArgumentHasTheNameThatTheContractGivesIt() {
+        tester.document("{ shelf(first: 0) { title } }")
+            .execute()
+            .path("shelf").entityList(String::class.java).hasSize(0)
+    }
 }

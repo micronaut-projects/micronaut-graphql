@@ -302,18 +302,23 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (result == null) {
             return;
         }
-        String sent = result.changedText() == null ? document : result.changedText();
-        if (result.changedText() != null) {
-            Document changed = parseWithTypenames(method, sent, schema, context);
-            // the operations keep their order
-            if (changed == null || !new ClientOperationChecker(context, schema, sent, changed,
-                changed.getDefinitionsOfType(OperationDefinition.class).get(operations.indexOf(operation)), method, serdeImports).checkChanged()) {
-                return;
-            }
+        String changedText = result.changedText();
+        if (changedText != null && !isValidWithTypenames(method, changedText, operations.indexOf(operation), schema, context)) {
+            return;
         }
+        annotate(method, document, parsed, operation, result, useGet, mergeHeaders(classHeaders, collectHeaders(method)));
+    }
+
+    /**
+     * Gives the method what the client needs to run the operation.
+     *
+     * @param document the document as written, which is not the one that is sent if the result has a changed one
+     */
+    private static void annotate(MethodElement method, String document, Document parsed, OperationDefinition operation,
+                                 ClientOperationChecker.Result result, boolean useGet, List<String> allHeaders) {
+        String sent = result.changedText() == null ? document : result.changedText();
         // a document of several operations names the one to run
-        String sentName = operations.size() > 1 ? operation.getName() : null;
-        List<String> allHeaders = mergeHeaders(classHeaders, collectHeaders(method));
+        String sentName = parsed.getDefinitionsOfType(OperationDefinition.class).size() > 1 ? operation.getName() : null;
         String sha256 = sha256(sent);
         boolean defer = hasIncrementalDirective(parsed, operation, List.of());
         boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, result.path());
@@ -336,6 +341,16 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             }
             builder.member("headerParameters", result.headerParameters().toArray(String[]::new));
         });
+    }
+
+    /**
+     * @param text  the document with {@code __typename} added
+     * @param index the index of the operation, as the operations keep their order
+     */
+    private boolean isValidWithTypenames(MethodElement method, String text, int index, GraphQLSchema schema, VisitorContext context) {
+        Document document = parseWithTypenames(method, text, schema, context);
+        return document != null && new ClientOperationChecker(context, schema, text, document,
+            document.getDefinitionsOfType(OperationDefinition.class).get(index), method, serdeImports).checkChanged();
     }
 
     /**
