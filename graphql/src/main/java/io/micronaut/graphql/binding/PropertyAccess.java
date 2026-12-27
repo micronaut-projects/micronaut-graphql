@@ -131,7 +131,7 @@ public final class PropertyAccess {
             return declared;
         }
         if (type.isRecord()) {
-            for (RecordComponent component : type.getRecordComponents()) {
+            for (RecordComponent component : recordComponents(type)) {
                 if (component.getName().equals(propertyName)) {
                     declared = declared.and(access(component));
                 }
@@ -143,6 +143,20 @@ public final class PropertyAccess {
             }
         }
         return declared;
+    }
+
+    private static RecordComponent[] recordComponents(Class<?> type) {
+        try {
+            return type.getRecordComponents();
+        } catch (LinkageError e) {
+            throw e;
+        } catch (Error e) {
+            if (e.getClass().getSimpleName().equals("UnsupportedFeatureError")) {
+                // what a native image throws for a record that is not registered for reflection
+                throw new LinkageError("The components of the record " + type.getName() + " are not registered for reflection", e);
+            }
+            throw e;
+        }
     }
 
     /**

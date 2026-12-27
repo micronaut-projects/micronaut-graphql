@@ -17,6 +17,7 @@ package io.micronaut.graphql.pagination;
 
 import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -31,5 +32,6 @@ import org.jspecify.annotations.Nullable;
 // for KSP, which does not see that a compiled class is a record, and so not its properties
 @AccessorsStyle(readPrefixes = "")
 @Introspected
+@GraphQLAccessChecked
 public record PageInfo(boolean hasNextPage, boolean hasPreviousPage, @Nullable String startCursor, @Nullable String endCursor) {
 }
