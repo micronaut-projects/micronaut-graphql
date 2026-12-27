@@ -29,6 +29,7 @@ import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
 import graphql.schema.SingletonPropertyDataFetcher;
+import graphql.schema.idl.NoopWiringFactory;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.ScalarInfo;
 import graphql.schema.idl.SchemaGenerator;
@@ -67,6 +68,8 @@ import jakarta.inject.Singleton;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -104,6 +107,7 @@ final class GraphQLApiFactory {
 
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
+    private static final Logger LOG = LoggerFactory.getLogger(GraphQLApiFactory.class);
     private static final String ALIASES = GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases";
     private static final String QUERY = "query";
     private static final String MUTATION = "mutation";
@@ -167,6 +171,9 @@ final class GraphQLApiFactory {
         }
         wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), wiring);
         RuntimeWiring runtimeWiring = buildWiring(wiring, defaultDataFetcher);
+        if (schemaFactory == null) {
+            checkRenamedScalars(registry, runtimeWiring, configuration.getScalars());
+        }
         if (configuration.isCheckUnwiredDirectives() && schemaFactory == null) {
             SchemaDirectiveCheck.check(registry, runtimeWiring, configuration.getInertDirectives());
         }
@@ -210,16 +217,63 @@ final class GraphQLApiFactory {
     }
 
     /**
-     * Wires the scalars of the schema that no configurer wired.
+     * Wires the scalars of the schema that no configurer wired, and warns of each that only the
+     * order of the beans chose.
      */
-    private static void wireScalars(TypeDefinitionRegistry registry, Map<String, GraphQLScalarType> scalars, RuntimeWiring.Builder wiring) {
+    static void wireScalars(TypeDefinitionRegistry registry, EffectiveScalars scalars, RuntimeWiring.Builder wiring) {
         Map<String, GraphQLScalarType> configured = wiring.build().getScalars();
         for (String name : registry.scalars().keySet()) {
-            GraphQLScalarType scalar = scalars.get(name);
+            GraphQLScalarType scalar = scalars.types().get(name);
             if (scalar != null && !configured.containsKey(name)) {
                 wiring.scalar(scalar);
+                warnOfTie(name, scalars.provided().getOrDefault(name, List.of()));
             }
         }
+    }
+
+    /**
+     * Warns of a scalar that a provider of the same order as the one that wins gives another
+     * instance of, so that the order of the beans decides which one is used.
+     *
+     * @param name     the name of the scalar
+     * @param provided what the providers give for it, the one that is used last
+     */
+    private static void warnOfTie(String name, List<ProvidedScalar> provided) {
+        if (provided.isEmpty()) {
+            return;
+        }
+        ProvidedScalar used = provided.getLast();
+        for (ProvidedScalar other : provided) {
+            if (other.scalar() != used.scalar() && other.provider().getOrder() == used.provider().getOrder()) {
+                String winner = used.provider().getClass().getName();
+                LOG.warn("The GraphQLScalarProvider beans {} and {} have the same order and both provide the scalar '{}':"
+                                + " the one of {} is used. Give one of them a higher precedence, which is a lower getOrder().",
+                        winner, other.provider().getClass().getName(), name, winner);
+            }
+        }
+    }
+
+    /**
+     * Says why a scalar that the schema declares under the name of a built-in scalar has no
+     * implementation: an alias renames the built-in when the application runs, after the schema,
+     * written by hand or generated at compile time, has named it.
+     */
+    private static void checkRenamedScalars(TypeDefinitionRegistry registry, RuntimeWiring wiring,
+                                            GraphQLSchemaConfiguration.ScalarsConfiguration configuration) {
+        // a subclass of NoopWiringFactory provides what it overrides
+        if (wiring.getWiringFactory().getClass() != NoopWiringFactory.class) {
+            // the factory may provide the scalar
+            return;
+        }
+        configuration.getAliases().forEach((name, alias) -> {
+            // a disabled scalar has no implementation under its alias either
+            if (!configuration.getDisabled().contains(name) && registry.scalars().containsKey(name) && !wiring.getScalars().containsKey(name)) {
+                throw new ConfigurationException(("The GraphQL schema declares the scalar '%1$s', but %3$s.%1$s renames the built-in"
+                        + " scalar to '%2$s'. A schema generated from classes needs the name at compile time too: set the annotation"
+                        + " processor option micronaut.graphql.schema.scalars, such as java.time.LocalDate=LocalDate. An SDL file"
+                        + " declares 'scalar %2$s' itself.").formatted(name, alias.strip(), ALIASES));
+            }
+        });
     }
 
     private static RuntimeWiring buildWiring(RuntimeWiring.Builder wiring, DataFetcherFactory<Object> defaultDataFetcher) {
@@ -237,20 +291,24 @@ final class GraphQLApiFactory {
      * Resolves the effective scalar types from built-in scalars (honouring disabled names and
      * aliases) and ordered {@link GraphQLScalarProvider} beans. Providers override built-in
      * scalars, and among providers the lowest {@link io.micronaut.core.order.Ordered#getOrder()}
-     * wins.
+     * wins. Each provider is asked for its scalars once.
      */
-    static Map<String, GraphQLScalarType> effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
-                                                           List<GraphQLScalarProvider> scalarProviders) {
+    static EffectiveScalars effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
+                                             List<GraphQLScalarProvider> scalarProviders) {
         checkAliases(configuration.getAliases());
         Map<String, GraphQLScalarType> scalars = builtInScalars(configuration);
+        Map<String, List<ProvidedScalar>> byName = new HashMap<>();
         // in reverse order so the highest-precedence provider (lowest order) wins
         for (GraphQLScalarProvider provider : ordered(scalarProviders).reversed()) {
             Collection<GraphQLScalarType> provided = provider.getScalars();
             if (provided != null) {
-                provided.stream().filter(Objects::nonNull).forEach(scalar -> scalars.put(scalar.getName(), scalar));
+                Map<String, GraphQLScalarType> own = new LinkedHashMap<>();
+                provided.stream().filter(Objects::nonNull).forEach(scalar -> own.put(scalar.getName(), scalar));
+                own.forEach((name, scalar) -> byName.computeIfAbsent(name, n -> new ArrayList<>()).add(new ProvidedScalar(provider, scalar)));
+                scalars.putAll(own);
             }
         }
-        return scalars;
+        return new EffectiveScalars(scalars, byName);
     }
 
     private static void checkAliases(Map<String, String> aliases) {
@@ -864,5 +922,19 @@ final class GraphQLApiFactory {
         private String describe() {
             return ResolverBinder.describe(method, ResolverBinder.beanType(definition));
         }
+    }
+
+    /**
+     * @param types    the scalars to wire, by name
+     * @param provided what the providers gave for each name, the one that is used last
+     */
+    record EffectiveScalars(Map<String, GraphQLScalarType> types, Map<String, List<ProvidedScalar>> provided) {
+    }
+
+    /**
+     * @param provider the provider
+     * @param scalar   the scalar that it gave
+     */
+    record ProvidedScalar(GraphQLScalarProvider provider, GraphQLScalarType scalar) {
     }
 }
