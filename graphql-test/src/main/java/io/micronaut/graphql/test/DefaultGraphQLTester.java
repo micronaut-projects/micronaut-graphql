@@ -181,7 +181,8 @@ final class DefaultGraphQLTester implements GraphQLTester {
      */
     private <T> T await(CompletableFuture<T> result, Runnable stop) throws ExecutionException {
         try {
-            return result.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            // a timeout over the range of nanoseconds is the longest there is
+            return result.get(TimeUnit.NANOSECONDS.convert(timeout), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             stop.run();
             throw fail("No response within " + timeout);

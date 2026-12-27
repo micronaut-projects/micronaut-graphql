@@ -57,6 +57,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Starts a span for each request that the {@link io.micronaut.graphql.GraphQLExecutor} executes,
@@ -99,7 +100,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
                 .setParent(parent)
                 .setSpanKind(hasParent ? SpanKind.INTERNAL : SpanKind.SERVER)
                 .startSpan();
-        return new OperationSpan(span, parent.with(span));
+        return new OperationSpan(span, parent.with(span), new AtomicReference<>());
     }
 
     @Override
@@ -118,6 +119,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         // without the executor, which owns the span of the operation, its fields are children of the current span
         Context operationContext = operation != null ? operation.context : Context.current();
         requestState.span = operation != null ? operation.span : null;
+        if (operation != null) {
+            operation.fields.set(requestState);
+        }
         requestState.context = operationContext;
         graphQLContext.put(TRACE_CONTEXT_KEY, operationContext);
         return SimpleInstrumentationContext.whenCompleted((result, error) -> finish(requestState));
@@ -230,7 +234,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     }
 
     /**
-     * Ends the spans of the fields whose data fetchers were not called, once the execution ends.
+     * Ends the spans of the fields that have no value yet, once the execution ends, or once its
+     * request does: a request that times out or is cancelled does not wait for a data fetcher that
+     * blocks its thread.
      */
     private static void finish(State requestState) {
         if (!requestState.completed.compareAndSet(false, true)) {
@@ -269,11 +275,16 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
      *
      * @param span the span
      * @param context the context of the operation, with the span
+     * @param fields the state of the execution, once it has begun, with the spans of its fields
      */
-    private record OperationSpan(Span span, Context context) implements Observation {
+    private record OperationSpan(Span span, Context context, AtomicReference<@Nullable State> fields) implements Observation {
 
         @Override
         public void complete(GraphQLRequestOutcome outcome, @Nullable ExecutionResult result, @Nullable Throwable error) {
+            State execution = fields.get();
+            if (execution != null) {
+                finish(execution);
+            }
             span.setAttribute(OUTCOME, outcome.name());
             if (error != null && outcome != GraphQLRequestOutcome.CANCELLED) {
                 failed(span, error);
