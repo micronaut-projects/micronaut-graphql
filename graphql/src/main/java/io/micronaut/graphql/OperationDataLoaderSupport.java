@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -138,7 +139,8 @@ final class OperationDataLoaderSupport {
             registrar.registerDataLoaders(registered, request);
         }
         registered.adopt();
-        builder.graphQLContext(context -> context.put(RegistrarDataLoaders.KEY, registered));
+        // a map, as a consumer is given a context of its own, whose entries are then copied
+        builder.graphQLContext(Map.of(RegistrarDataLoaders.KEY, registered));
         if (registry != null) {
             // As DataLoaderRegistry.combine does, the loaders of the registry bean win. A registry
             // bean built with the instrumentations, as the guide shows, does not call them twice.

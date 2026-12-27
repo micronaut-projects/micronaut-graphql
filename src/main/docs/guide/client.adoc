@@ -105,8 +105,10 @@ snippet::io.micronaut.graphql.docs.ItemClientTest[project-base="docs-examples/cl
 
 The field is inserted into the text of the document, so comments and layout stay. It is inserted only where a class reads it:
 
-* A fragment that the document spreads more than once stays as it is. The field is selected beside the spread, as in `+{ shelf { ... on Shelf { item { __typename } } ...ShelfItem } }+`, and GraphQL merges the two selections of `item`.
-* A selection that several object types share gets the field for all of them. If the class for one of them has `@JsonIgnoreProperties` without `ignoreUnknown = true`, only the types that need the field get it: `+{ item { ... on Book { cover { __typename } } cover { id } } }+`.
+* A fragment that the document spreads more than once stays as it is. The field is selected after the spread, as in `+{ shelf { ...ShelfItem ... on Shelf { item { __typename } } } }+`, and GraphQL merges the two selections of `item`. The fields of a mutation still run in the order in which your document selects them.
+* A selection that several object types share gets the field for all of them. If the class for one of them has `@JsonIgnoreProperties` without `ignoreUnknown = true`, only the types that need the field get it: `+{ item { cover { id } ... on Book { cover { __typename } } } }+`.
+
+What is selected again keeps its directives. That is not possible for `@defer` and `@stream`, nor for a directive of the service's own on a fragment if its schema does not allow it on an inline fragment too. The build then fails, and names the selection where you add `+__typename+` yourself.
 
 Nothing is added in these cases:
 
