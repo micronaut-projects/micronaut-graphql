@@ -52,6 +52,7 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
     static final String KEY = RegistrarDataLoaders.class.getName();
 
     private List<DataLoader<?, ?>> registrarLoaders = List.of();
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable PropagatedContext context;
     /**
      * The registries of the events of a subscription that are being executed, or {@code null} as long as
@@ -143,6 +144,7 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
      * @param event       the execution context of the event that the field is part of
      * @return a data fetcher that sees the registry of the event
      */
+    @SuppressWarnings("java:S1452") // the type of the value is that of the field
     static DataFetcher<?> inEvent(DataFetcher<?> dataFetcher, ExecutionContext event) {
         DataLoaderRegistry loaders = registryOf(event);
         return loaders == null ? dataFetcher : environment -> dataFetcher.get(inEvent(environment, loaders));
@@ -260,6 +262,7 @@ final class RegistrarDataLoaders extends OperationDataLoaderRegistry {
         /**
          * What the copies count with, once there is one, if that is not what this one counts with.
          */
+        @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
         private volatile @Nullable StatisticsCollector copies;
 
         ContextDataLoader(DataLoader<K, V> delegate) {

@@ -109,36 +109,45 @@ final class ResolverContracts {
                 || hierarchy.stream().noneMatch(parent -> !parent.isInterface() && isStub(parent, context))) {
             return;
         }
-        String message = "With kapt, " + type.getName() + " takes no resolver annotations from interfaces";
-        String ignore = ", or put @GraphQLIgnore on an overload that is no resolver method";
         hierarchy.stream()
                 .filter(ClassElement::isInterface)
                 .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance()).stream())
                 .filter(ResolverContracts::isContract)
-                .forEach(contract -> {
-                    // javac may not see that the class implements an abstract method of a superclass; a mapper is for Micronaut
-                    List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName()))
-                            .stream().filter(method -> !method.isAbstract() || method.getDeclaringType().getName().equals(type.getName())
-                                    || !method.getDeclaringType().isInterface() && method.hasStereotype(MAPPER)).toList();
-                    if (isImplemented(contract, namesakes, hierarchy)) {
-                        return;
-                    }
-                    String name = contract.getDeclaringType().getName() + "." + contract.getName();
-                    // a method with another number of parameters implements something else; the same number tells nothing
-                    List<MethodElement> candidates = namesakes.stream().filter(method -> isSameCount(method, contract)).toList();
-                    List<MethodElement> overrides = candidates.stream().filter(method -> isStub(method.getDeclaringType(), context)
-                            && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method)).toList();
-                    // javac takes an annotated method for a second resolver if it does not match it to a default method,
-                    // or to one that an abstract class may leave to Micronaut
-                    if (!overrides.isEmpty() && (contract.isAbstract() && !type.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
-                        context.fail(message + ". Use KSP, repeat the annotations of " + name + ", access annotations included" + ignore, type);
-                    } else if (!overrides.isEmpty() || !type.isAbstract() && contract.isAbstract() && candidates.stream().allMatch(method ->
-                            isStub(method.getDeclaringType(), context) && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))
-                            || takesValueClass(type, contract)) {
-                        // kapt leaves out a method with a mangled name; one of a base class is no override
-                        context.fail(message + ", " + name + " included. Use KSP" + (overrides.isEmpty() ? "" : ignore), type);
-                    }
-                });
+                .forEach(contract -> checkKapt(type, contract, hierarchy, context));
+    }
+
+    private static void checkKapt(ClassElement type, MethodElement contract, Set<ClassElement> hierarchy, VisitorContext context) {
+        List<MethodElement> namesakes = namesakes(type, contract);
+        if (isImplemented(contract, namesakes, hierarchy)) {
+            return;
+        }
+        String message = "With kapt, " + type.getName() + " takes no resolver annotations from interfaces";
+        String ignore = ", or put @GraphQLIgnore on an overload that is no resolver method";
+        String name = contract.getDeclaringType().getName() + "." + contract.getName();
+        // a method with another number of parameters implements something else; the same number tells nothing
+        List<MethodElement> candidates = namesakes.stream().filter(method -> isSameCount(method, contract)).toList();
+        List<MethodElement> overrides = candidates.stream().filter(method -> isStub(method.getDeclaringType(), context)
+                && KaptStubs.isOverride(method.getNativeType()) && !isDecided(method) && !isInherited(method)).toList();
+        // javac takes an annotated method for a second resolver if it does not match it to a default method,
+        // or to one that an abstract class may leave to Micronaut
+        if (!overrides.isEmpty() && (contract.isAbstract() && !type.isAbstract() || overrides.stream().anyMatch(method -> method.overrides(contract)))) {
+            context.fail(message + ". Use KSP, repeat the annotations of " + name + ", access annotations included" + ignore, type);
+        } else if (!overrides.isEmpty() || !type.isAbstract() && contract.isAbstract() && candidates.stream().allMatch(method ->
+                isStub(method.getDeclaringType(), context) && !KaptStubs.isOverride(method.getNativeType()) && !isDecided(method))
+                || takesValueClass(type, contract)) {
+            // kapt leaves out a method with a mangled name; one of a base class is no override
+            context.fail(message + ", " + name + " included. Use KSP" + (overrides.isEmpty() ? "" : ignore), type);
+        }
+    }
+
+    /**
+     * @return the methods of the class with the name of the contract, without those that it leaves to others
+     */
+    private static List<MethodElement> namesakes(ClassElement type, MethodElement contract) {
+        // javac may not see that the class implements an abstract method of a superclass; a mapper is for Micronaut
+        return type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(contract.getName()))
+                .stream().filter(method -> !method.isAbstract() || method.getDeclaringType().getName().equals(type.getName())
+                        || !method.getDeclaringType().isInterface() && method.hasStereotype(MAPPER)).toList();
     }
 
     /**
