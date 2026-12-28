@@ -35,7 +35,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -55,9 +54,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class AccessAnnotationsFeature implements Feature {
 
     /**
-     * By the name of an annotation, whether it is an access annotation or is annotated with one.
+     * The annotations known to be neither an access annotation nor annotated with one.
      */
-    private final Map<String, Boolean> accessAnnotations = new ConcurrentHashMap<>();
+    private final Set<Class<?>> otherAnnotations = ConcurrentHashMap.newKeySet();
 
     @Override
     public String getDescription() {
@@ -123,34 +122,41 @@ public final class AccessAnnotationsFeature implements Feature {
     }
 
     private boolean hasAccessAnnotation(List<Annotation> annotations, ClassLoader loader) {
-        for (Annotation annotation : annotations) {
-            String name = name(annotation);
-            Boolean access = accessAnnotations.get(name);
-            if (access == null) {
-                access = isAccessAnnotation(name, loader, new HashSet<>());
-                accessAnnotations.put(name, access);
-            }
-            if (access) {
-                return true;
-            }
+        Set<Class<?>> seen = new HashSet<>();
+        if (annotations.stream().anyMatch(annotation -> isAccessAnnotation(name(annotation), loader, seen))) {
+            return true;
         }
+        otherAnnotations.addAll(seen);
         return false;
     }
 
     /**
-     * @param seen the annotations looked into, as an annotation may be annotated with itself
+     * @param loader the class loader of the class with the annotation
+     * @param seen   the annotations looked into, as an annotation may be annotated with itself
+     * @return whether an annotation is an access annotation, or is annotated with one, or this is
+     * not known
      */
-    private static boolean isAccessAnnotation(String name, ClassLoader loader, Set<String> seen) {
+    private boolean isAccessAnnotation(String name, ClassLoader loader, Set<Class<?>> seen) {
         if (AccessRule.ANNOTATIONS.contains(name)) {
             return true;
         }
-        if (name.startsWith("java.lang.annotation.") || !seen.add(name)) {
+        Class<?> annotation;
+        try {
+            annotation = Class.forName(name, false, loader);
+        } catch (ClassNotFoundException e) {
+            // the JVM leaves out an annotation whose class is missing, too
+            return false;
+        } catch (LinkageError e) {
+            return true;
+        }
+        ClassLoader annotationLoader = annotation.getClassLoader();
+        // the class loader of the JDK is null
+        if (annotationLoader == null || otherAnnotations.contains(annotation) || !seen.add(annotation)) {
             return false;
         }
-        byte[] classFile = classFile(name, loader);
-        // the JVM leaves out an annotation whose class is missing, too
-        return classFile != null && annotations(ClassFile.of().parse(classFile)).stream()
-                .anyMatch(annotation -> isAccessAnnotation(name(annotation), loader, seen));
+        byte[] classFile = classFile(name, annotationLoader);
+        return classFile == null || annotations(ClassFile.of().parse(classFile)).stream()
+                .anyMatch(meta -> isAccessAnnotation(name(meta), annotationLoader, seen));
     }
 
     private static String name(Annotation annotation) {
