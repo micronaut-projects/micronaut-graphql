@@ -15,19 +15,22 @@
  */
 package io.micronaut.graphql.binding
 
+import com.fasterxml.jackson.annotation.JsonCreator
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.BeanConstructor
 import io.micronaut.core.beans.BeanIntrospection
 import spock.lang.Specification
 
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
 import java.lang.reflect.Constructor
 
 class PropertyAccessSpec extends Specification {
 
-    void "an introspection of an earlier Micronaut that takes a static creator for a constructor does not describe it"() {
-        given: "what such an introspection has: the annotations of the static method, and the constructor of the same parameters"
-        Constructor<?> constructor = ByMethod.getDeclaredConstructor(String)
+    void "an introspection that takes a method for the constructor with the same parameters does not describe it: #type.simpleName"() {
+        given: "what such an introspection has: the annotations of the method, and the constructor of the same parameters"
+        Constructor<?> constructor = type.getDeclaredConstructor(String)
         BeanConstructor<?> described = Stub() {
             getTargetConstructor() >> constructor
             getAnnotationMetadata() >> BeanIntrospection.getIntrospection(ByMethod).constructor.annotationMetadata
@@ -36,6 +39,9 @@ class PropertyAccessSpec extends Specification {
         expect:
         described.annotationMetadata.hasStereotype(Creator)
         !PropertyAccess.describes(described, constructor)
+
+        where:
+        type << [ByMethod, ByMethodOrConstructor, ByCompanion, ByInheritedCompanion]
     }
 
     void "an introspection describes the constructor it creates the type with, and no other: #type.simpleName"() {
@@ -47,7 +53,7 @@ class PropertyAccessSpec extends Specification {
         !PropertyAccess.describes(described, type.getDeclaredConstructor(Integer))
 
         where:
-        type << [ByConstructor, ByAnnotatedConstructor]
+        type << [ByConstructor, ByAnnotatedConstructor, ByComposedAnnotation, ByJacksonAnnotation]
     }
 
     @Introspected
@@ -58,6 +64,52 @@ class PropertyAccessSpec extends Specification {
         @Creator
         static ByMethod of(String label) {
             new ByMethod(label)
+        }
+    }
+
+    @Introspected
+    static class ByMethodOrConstructor {
+        @Creator
+        ByMethodOrConstructor(String content) {
+        }
+
+        @Creator
+        static ByMethodOrConstructor of(String label) {
+            new ByMethodOrConstructor(label)
+        }
+    }
+
+    /**
+     * What Kotlin makes of a class with a companion object.
+     */
+    static class ByCompanion {
+        public static final Companion Companion = new Companion()
+
+        ByCompanion(String content) {
+        }
+
+        static class Companion {
+            @Creator
+            ByCompanion of(String label) {
+                new ByCompanion(label)
+            }
+        }
+    }
+
+    static abstract class Factory<P, T> {
+        @Creator
+        T of(P label) {
+            null
+        }
+    }
+
+    static class ByInheritedCompanion {
+        public static final Companion Companion = new Companion()
+
+        ByInheritedCompanion(String content) {
+        }
+
+        static class Companion extends Factory<String, ByInheritedCompanion> {
         }
     }
 
@@ -77,6 +129,42 @@ class PropertyAccessSpec extends Specification {
 
         @Creator
         ByAnnotatedConstructor(String content) {
+        }
+    }
+
+    /**
+     * A creator annotation of an application.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @Creator
+    static @interface Maker {
+    }
+
+    @Introspected
+    static class ByComposedAnnotation {
+        ByComposedAnnotation(Integer number) {
+        }
+
+        @Maker
+        ByComposedAnnotation(String content) {
+        }
+
+        static ByComposedAnnotation of(Integer number) {
+            new ByComposedAnnotation(number)
+        }
+
+        static String describe(String content) {
+            content
+        }
+    }
+
+    @Introspected
+    static class ByJacksonAnnotation {
+        ByJacksonAnnotation(Integer number) {
+        }
+
+        @JsonCreator
+        ByJacksonAnnotation(String content) {
         }
     }
 }

@@ -15,8 +15,11 @@
  */
 package io.micronaut.graphql.binding
 
+import example.kotlin.Chest
+import example.kotlin.Locker
 import example.kotlin.ShelfFilter
 import io.micronaut.graphql.InputValue
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -28,5 +31,18 @@ class KotlinClassesTest {
         assertTrue(KotlinClasses.isKotlin(ShelfFilter::class.java))
         // the constructors of a Java class are not looked up, as nothing registers them for a native image
         assertFalse(KotlinClasses.isKotlin(InputValue::class.java))
+    }
+
+    @Test
+    fun aRestrictedConstructorParameterRestrictsThePropertyOfItsName() {
+        assertFalse(Chest::class.java.declaredConstructors.single().parameters[1].isNamePresent)
+        assertTrue(PropertyAccess.isRestricted(Chest::class.java, "content", null))
+        assertFalse(PropertyAccess.isRestricted(Chest::class.java, "label", null))
+    }
+
+    @Test
+    fun aConstructorParameterIsNotNamedAsThatOfTheCompanionObject() {
+        assertEquals("gold", Locker.of("locker", "gold").content)
+        assertTrue(PropertyAccess.isRestricted(Locker::class.java, "content", null))
     }
 }
