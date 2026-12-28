@@ -22,6 +22,7 @@ import graphql.schema.GraphQLCodeRegistry
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
+import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import io.micronaut.security.annotation.Secured
@@ -123,6 +124,24 @@ class SecuredPropertySpec extends Specification {
         then:
         result.data == [accounts: [[owner: null, balance: null]]]
         result.errors*.errorType == [GraphQLErrorType.FORBIDDEN] * 2
+    }
+
+    void "the name of a restricted constructor parameter is that of the constructor it belongs to: #account.class.simpleName"() {
+        given: "types with two ways to create them, whose class files have no names of parameters"
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: owner, balance: null]]]
+        result.errors*.errorType == errors
+
+        where:
+        account                                | owner   | errors
+        new TwoConstructorsAccount("alice", 1L) | null    | [GraphQLErrorType.FORBIDDEN] * 2
+        new DescribedAccount("alice", 1L)      | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new CreatorAccount("alice", 1)         | null    | [GraphQLErrorType.FORBIDDEN] * 2
     }
 
     void "a type is not taken for a proxy by its name"() {
@@ -367,6 +386,54 @@ class SecuredPropertySpec extends Specification {
     static class UnnamedSubAccount extends UnnamedAccount {
         UnnamedSubAccount(String owner, Integer balance) {
             super(owner, balance)
+        }
+    }
+
+    @Introspected
+    static class TwoConstructorsAccount {
+        final String owner
+        final Integer balance
+
+        TwoConstructorsAccount(String owner, @AdminOnly Integer limit) {
+            this.owner = owner
+            this.balance = 0
+        }
+
+        TwoConstructorsAccount(String owner, @AdminOnly Long balance) {
+            this.owner = owner
+            this.balance = balance.intValue()
+        }
+    }
+
+    @Introspected(constructors = true)
+    static class DescribedAccount {
+        final String owner
+        final Integer balance
+
+        DescribedAccount(String owner, @AdminOnly Integer limit) {
+            this.owner = owner
+            this.balance = 0
+        }
+
+        DescribedAccount(String owner, @AdminOnly Long balance) {
+            this.owner = owner
+            this.balance = balance.intValue()
+        }
+    }
+
+    @Introspected
+    static class CreatorAccount {
+        final String owner
+        final Integer balance
+
+        CreatorAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Creator
+        static CreatorAccount of(String owner, @AdminOnly Integer limit) {
+            new CreatorAccount(owner, 0)
         }
     }
 

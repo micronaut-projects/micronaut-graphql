@@ -18,7 +18,9 @@ package io.micronaut.graphql.binding;
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Creator;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.beans.BeanConstructor;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.type.Argument;
@@ -192,7 +194,7 @@ public final class PropertyAccess {
             Parameter[] parameters = constructor.getParameters();
             for (int i = 0; i < parameters.length; i++) {
                 if (access(parameters[i]) == Access.RESTRICTED) {
-                    String name = parameterName(type, parameters, i);
+                    String name = parameterName(constructor, parameters[i], i);
                     if (name == null || name.equals(propertyName)) {
                         return true;
                     }
@@ -204,18 +206,33 @@ public final class PropertyAccess {
 
     /**
      * @return the name of a restricted parameter of a constructor, which the class file has only if
-     * the compiler was told so, but the introspection of the class always has, or {@code null} if
-     * neither tells
+     * the compiler was told so, but the introspection of the class has for the constructors that it
+     * describes, or {@code null} if neither tells
      */
-    private static @Nullable String parameterName(Class<?> type, Parameter[] parameters, int index) {
-        if (parameters[index].isNamePresent()) {
-            return parameters[index].getName();
+    private static @Nullable String parameterName(Constructor<?> constructor, Parameter parameter, int index) {
+        if (parameter.isNamePresent()) {
+            return parameter.getName();
         }
-        Argument<?>[] arguments = BeanIntrospector.SHARED.findIntrospection(type)
-                .map(BeanIntrospection::getConstructorArguments).orElse(Argument.ZERO_ARGUMENTS);
-        return arguments.length == parameters.length
-                && of(arguments[index].getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null
-                ? arguments[index].getName() : null;
+        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(constructor.getDeclaringClass()).orElse(null);
+        if (introspection != null) {
+            for (BeanConstructor<?> described : introspection.getConstructors()) {
+                if (describes(described, constructor)) {
+                    Argument<?> argument = described.getArguments()[index];
+                    return of(argument.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null ? argument.getName() : null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return whether an introspection describes this constructor, rather than another one, or a
+     * static method that creates the type, which one that was compiled with a version of Micronaut
+     * before 5.2.2 takes for the constructor with the same parameters
+     */
+    static boolean describes(BeanConstructor<?> described, Constructor<?> constructor) {
+        return constructor.equals(described.getTargetConstructor())
+                && (!described.getAnnotationMetadata().hasStereotype(Creator.class) || constructor.isAnnotationPresent(Creator.class));
     }
 
     /**
