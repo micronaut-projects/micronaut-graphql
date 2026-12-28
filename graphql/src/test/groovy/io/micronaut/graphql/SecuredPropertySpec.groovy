@@ -31,6 +31,8 @@ import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 import spock.lang.Specification
 
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -128,9 +130,25 @@ class SecuredPropertySpec extends Specification {
                  ["excludes the property", new ExcludedAccount("alice", 1)],
                  ["does not exist", new PlainAccount("alice", 1)],
                  ["inherits it from an interface", new InheritingAccount("alice", 1)],
-                 ["inherits it, and formats it", new FormattedInheritingAccount("alice", 1)]],
+                 ["inherits it, and formats it", new FormattedInheritingAccount("alice", 1)],
+                 ["has it on the constructor", new ConstructedAccount("alice", 1)]],
                 [false, true]
         ].combinations { it[0] + [it[1]] }
+    }
+
+    void "a type is not taken for a proxy by its name, indexed: #indexed"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [new InterceptedAccount("alice", 1)], indexed)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+
+        where:
+        indexed << [null, InterceptedAccount]
     }
 
     void "the access annotation of #description is checked for a property that the index binds to a supertype"() {
@@ -420,6 +438,42 @@ class SecuredPropertySpec extends Specification {
             this.balance = balance
         }
 
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    /**
+     * An access annotation of an application, which can be given to a parameter.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @RolesAllowed("ADMIN")
+    static @interface AdminOnly {
+    }
+
+    @Introspected
+    static class ConstructedAccount {
+        final String owner
+        private final Integer balance
+
+        ConstructedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class InterceptedAccount extends OpenAccount {
+        InterceptedAccount(String owner, Integer balance) {
+            super(owner, balance)
+        }
+
+        @Override
         @RolesAllowed("ADMIN")
         Integer getBalance() {
             return balance
