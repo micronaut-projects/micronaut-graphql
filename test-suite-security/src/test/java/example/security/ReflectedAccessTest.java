@@ -17,6 +17,8 @@ package example.security;
 
 import io.micronaut.aop.Intercepted;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.binding.PropertyAccess;
 import org.junit.jupiter.api.Test;
@@ -40,6 +42,20 @@ class ReflectedAccessTest {
         // registering a class registers the methods that it overrides, too
         assertTrue(PropertyAccess.isRestricted(SoleRegisteredSafe.class, "content", null));
         assertFalse(PropertyAccess.isRestricted(RegisteredSafe.class, "label", null));
+        // and those that it inherits
+        assertTrue(PropertyAccess.isRestricted(RegisteredHeir.class, "content", null));
+    }
+
+    @Test
+    void aClassWithSomeMembersRegisteredHasAllOfThem() {
+        assertTrue(PropertyAccess.isRestricted(RegisteredByConstructors.class, "content", null));
+        assertEquals("gold", new RegisteredByConstructors().getContent());
+    }
+
+    @Test
+    void theAnnotationOfAConstructorParameterOfASuperclassRestrictsAProperty() {
+        assertTrue(PropertyAccess.isRestricted(RegisteredBoxSubtype.class, "content", null));
+        assertFalse(PropertyAccess.isRestricted(RegisteredBoxSubtype.class, "label", null));
     }
 
     @Test
@@ -51,12 +67,48 @@ class ReflectedAccessTest {
         }
         assertEquals("gold", new Safe().getContent());
         assertEquals("gold", new SoleRegisteredSafe().getContent());
+        assertEquals("gold", new RegisteredHeir().getContent());
+        assertEquals("gold", new RegisteredBoxSubtype("box", "gold").getContent());
+    }
+
+    @Test
+    void aSuperclassThatIsNotRegisteredIsNotTakenForOneWithoutAnnotations() {
+        assertEquals("gold", new RegisteredDrawerSubtype("gold").getContent());
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            // the methods of the superclass are there, but neither its fields nor its constructors
+            assertThrows(LinkageError.class, () -> PropertyAccess.isRestricted(RegisteredDrawerSubtype.class, "content", null));
+        } else {
+            assertTrue(PropertyAccess.isRestricted(RegisteredDrawerSubtype.class, "content", null));
+        }
     }
 
     @Test
     void aSupertypeWhoseAnnotationsAreCheckedOtherwiseIsNotLookedInto() {
-        assertFalse(PropertyAccess.isRestricted(RegisteredSubtype.class, "content", UnregisteredSafe.class));
+        assertFalse(PropertyAccess.isRestricted(RegisteredSubtype.class, "content", content(UnregisteredSafe.class)));
         assertEquals("gold", new RegisteredSubtype().getContent());
+    }
+
+    @Test
+    void theAnnotationOfThePropertyOfTheSupertypeTakesPrecedenceOverThatOfAType() {
+        assertFalse(PropertyAccess.isRestricted(RegisteredLockedSubtype.class, "content", content(UnregisteredOpenSafe.class)));
+        assertTrue(PropertyAccess.isRestricted(RegisteredLockedSafe.class, "content", content(UnregisteredSafe.class)));
+        assertEquals("gold", new RegisteredLockedSubtype().getContent());
+        assertEquals("gold", new RegisteredLockedSafe().getContent());
+    }
+
+    @Test
+    void theAnnotationOfAConstructorParameterOfASubtypeRestrictsAPropertyOfItsSupertype() {
+        assertTrue(PropertyAccess.isRestricted(RegisteredChest.class, "content", content(UnregisteredSafe.class)));
+        assertEquals("gold", new RegisteredChest("gold").getContent());
+    }
+
+    @Test
+    void anInterfaceWithoutARegisteredClassIsNotTakenForOneWithoutAnnotations() {
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            assertThrows(LinkageError.class, () -> PropertyAccess.isRestricted(Vault.class, "content", null));
+        } else {
+            assertTrue(PropertyAccess.isRestricted(Vault.class, "content", null));
+        }
     }
 
     @Test
@@ -65,7 +117,11 @@ class ReflectedAccessTest {
             AdvisedSafe safe = context.getBean(AdvisedSafe.class);
             assertInstanceOf(Intercepted.class, safe);
             assertEquals("gold", safe.getContent());
-            assertFalse(PropertyAccess.isRestricted(safe.getClass(), "content", AdvisedSafe.class));
+            assertFalse(PropertyAccess.isRestricted(safe.getClass(), "content", content(AdvisedSafe.class)));
         }
+    }
+
+    private static BeanProperty<?, ?> content(Class<?> type) {
+        return BeanIntrospection.getIntrospection(type).getRequiredProperty("content", String.class);
     }
 }

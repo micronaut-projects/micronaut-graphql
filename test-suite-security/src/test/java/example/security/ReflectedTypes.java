@@ -18,6 +18,7 @@ package example.security;
 import io.micronaut.aop.Around;
 import io.micronaut.context.annotation.Prototype;
 import io.micronaut.core.annotation.Introspected;
+import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
 
 import java.lang.annotation.Retention;
@@ -76,6 +77,113 @@ class SoleRegisteredSafe implements SoleContract {
     }
 }
 
+interface DefaultContract {
+    @RolesAllowed("ADMIN")
+    default String getContent() {
+        return "gold";
+    }
+}
+
+// its interface is not registered
+@Introspected
+class RegisteredHeir implements DefaultContract {
+}
+
+/**
+ * An access annotation of an application, which can be given to a parameter or a field.
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@RolesAllowed("ADMIN")
+@interface AdminOnly {
+}
+
+class RegisteredBox {
+    private final String label;
+    private final String content;
+
+    RegisteredBox(String label, @AdminOnly String content) {
+        this.label = label;
+        this.content = content;
+    }
+
+    public String getLabel() {
+        return label;
+    }
+
+    public String getContent() {
+        return content;
+    }
+}
+
+@Introspected
+class RegisteredBoxSubtype extends RegisteredBox {
+    RegisteredBoxSubtype(String label, String content) {
+        super(label, content);
+    }
+}
+
+class Drawer {
+    @AdminOnly
+    private final String content;
+
+    Drawer(String content) {
+        this.content = content;
+    }
+
+    public String getContent() {
+        return content;
+    }
+}
+
+// its superclass is not registered
+@Introspected
+class RegisteredDrawerSubtype extends Drawer {
+    RegisteredDrawerSubtype(String content) {
+        super(content);
+    }
+}
+
+// only its constructors are registered
+@Introspected
+class RegisteredByConstructors {
+    @AdminOnly
+    private final String content = "gold";
+
+    public String getContent() {
+        return content;
+    }
+}
+
+// its superclass has the annotation that decides, in its introspection only
+@RolesAllowed("ADMIN")
+class RegisteredLockedSubtype extends UnregisteredOpenSafe {
+}
+
+@RolesAllowed("ADMIN")
+class RegisteredLockedSafe extends UnregisteredSafe {
+}
+
+class RegisteredChest extends UnregisteredSafe {
+    private final String content;
+
+    RegisteredChest(@AdminOnly String content) {
+        this.content = content;
+    }
+
+    @Override
+    public String getContent() {
+        return content;
+    }
+}
+
+@Introspected
+class UnregisteredOpenSafe {
+    @PermitAll
+    public String getContent() {
+        return "gold";
+    }
+}
+
 @Introspected
 class UnregisteredSafe {
     public String getContent() {
@@ -84,6 +192,11 @@ class UnregisteredSafe {
 }
 
 class RegisteredSubtype extends UnregisteredSafe {
+}
+
+interface Vault {
+    @RolesAllowed("ADMIN")
+    String getContent();
 }
 
 @Around

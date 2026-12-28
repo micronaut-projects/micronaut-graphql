@@ -18,8 +18,13 @@ package io.micronaut.graphql.binding;
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.aop.Intercepted;
+import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
@@ -27,9 +32,11 @@ import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -49,6 +56,7 @@ import java.util.Set;
 public final class PropertyAccess {
 
     private static final PropertyAccess DENY_ALL = new PropertyAccess(AccessRule.DENY);
+    private static final Set<Class<?>> PROXY_INTERFACES = hierarchy(InterceptedProxy.class);
 
     private final AccessRule rule;
 
@@ -92,25 +100,29 @@ public final class PropertyAccess {
 
     /**
      * Whether a property of a type has an access annotation that restricts it, as the class
-     * declares it: on its getter, its record accessor or its field, in the type, a superclass or
-     * an interface, or else on the type, a superclass or an interface, unless the property's own
-     * annotation permits everyone. It finds what the introspection of a type may not carry, such as one
-     * generated without annotation metadata, or that excludes the property.
+     * declares it: on its getter, its record accessor, its field or a constructor parameter of its
+     * name, in the type, a superclass or an interface, or else on the type, a superclass or an
+     * interface, unless the property's own annotation permits everyone. It finds what the
+     * introspection of a type may not carry, such as one generated without annotation metadata, or
+     * that excludes the property.
      *
-     * <p>It reads the declared methods and fields of the type, and their annotations, by
-     * reflection, which a native image may not allow for a type that is not registered for
-     * reflection: it then throws a {@link LinkageError}.</p>
+     * <p>It reads the declared methods, fields and constructors of the type and its superclasses,
+     * and their annotations, by reflection, which a native image may not allow for a class that is
+     * not registered for reflection: it then throws a {@link LinkageError}.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
-     * @param checked      a supertype whose access annotations, and those of its supertypes, are
-     *                     checked otherwise, so that only those that the type adds count, or
-     *                     {@code null} if there is none
+     * @param checked      the property of the introspection of a supertype whose access annotations,
+     *                     and those of its supertypes, are checked otherwise, so that only those that
+     *                     the type adds count, or {@code null} if there is none
      * @return whether an access annotation restricts the property
      */
-    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable Class<?> checked) {
-        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked);
-        Access own = Access.NONE;
+    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable BeanProperty<?, ?> checked) {
+        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked.getDeclaringBean().getBeanType());
+        // the supertype need not be registered for reflection, so its introspection tells whether the
+        // property has an annotation of its own there, whatever it says
+        Access own = checked != null && AccessRule.ofProperty(checked.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA).isPresent()
+                ? Access.PERMITTED : Access.NONE;
         Access added = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
@@ -120,7 +132,7 @@ public final class PropertyAccess {
             Access declared = declaredAccess(current, propertyName, accessors);
             own = own.and(declared);
             if (!checkedTypes.contains(current)) {
-                checkReflection(current);
+                checkReflection(current, hierarchy);
                 added = added.and(declared);
             }
         }
@@ -130,32 +142,44 @@ public final class PropertyAccess {
     }
 
     /**
-     * A native image gives a type that is not registered for reflection no methods or fields, as if
-     * it declared none. A proxy that Micronaut generates has no annotations to look for.
+     * A native image gives a type that is not registered for reflection no members, or not all of
+     * them, as if it did not declare them. A proxy that Micronaut generates has no annotations to look
+     * for.
      *
      * @throws LinkageError if the members of the type cannot be read
      */
-    private static void checkReflection(Class<?> type) {
-        if (NativeImageUtils.inImageRuntimeCode() && !type.getName().startsWith("java.")
-                && !Intercepted.class.isAssignableFrom(type) && !isRegistered(type)) {
+    private static void checkReflection(Class<?> type, Set<Class<?>> hierarchy) {
+        if (NativeImageUtils.inImageRuntimeCode() && !type.getName().startsWith("java.") && !isProxy(type)
+                && !isRegistered(type, hierarchy)) {
             throw new LinkageError(type.getName() + " is not registered for reflection");
         }
     }
 
-    private static boolean isRegistered(Class<?> type) {
-        try {
-            Class.forName(type.getName(), false, type.getClassLoader());
-        } catch (ClassNotFoundException e) {
-            return false;
+    /**
+     * A class has a constructor at least, and an image has those of a class that is registered in
+     * any way, with all its other members. Of a superclass of such a class that is not registered
+     * itself, it has the methods only; of its interfaces too, which have nothing else to look at. An
+     * interface without such a class, as one that only a proxy implements, may be missing itself.
+     */
+    private static boolean isRegistered(Class<?> type, Set<Class<?>> hierarchy) {
+        if (!type.isInterface()) {
+            return type.getDeclaredConstructors().length > 0;
         }
-        // a class has a constructor at least, but an interface may declare nothing
-        return type.isInterface() || type.getDeclaredConstructors().length > 0 || type.getDeclaredMethods().length > 0
-                || type.getDeclaredFields().length > 0;
+        return hierarchy.stream().anyMatch(other -> !isProxy(other)
+                && (other.isInterface() ? other.getDeclaredMethods().length > 0 : type.isAssignableFrom(other)));
     }
 
     /**
-     * @return the access of the annotations on the getters, record accessor and field of a
-     * property that a class itself declares
+     * @return whether the type is a proxy that Micronaut generates, or an interface of Micronaut that
+     * only the proxy implements
+     */
+    private static boolean isProxy(Class<?> type) {
+        return Intercepted.class.isAssignableFrom(type) || PROXY_INTERFACES.contains(type);
+    }
+
+    /**
+     * @return the access of the annotations on the getters, record accessor, field and constructor
+     * parameters of a property that a class itself declares
      */
     private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
         Access declared = Access.NONE;
@@ -179,7 +203,44 @@ public final class PropertyAccess {
                 declared = declared.and(access(field));
             }
         }
-        return declared;
+        return isRestrictedByConstructor(type, propertyName) ? Access.RESTRICTED : declared;
+    }
+
+    /**
+     * @return whether an access annotation restricts a parameter of the name of the property in a
+     * constructor that a class itself declares: Kotlin gives an annotation of a property in the
+     * constructor to the parameter. A restricted parameter whose name is not known may set any
+     * property.
+     */
+    private static boolean isRestrictedByConstructor(Class<?> type, String propertyName) {
+        for (Constructor<?> constructor : type.getDeclaredConstructors()) {
+            Parameter[] parameters = constructor.getParameters();
+            for (int i = 0; i < parameters.length; i++) {
+                if (access(parameters[i]) == Access.RESTRICTED) {
+                    String name = parameterName(type, parameters, i);
+                    if (name == null || name.equals(propertyName)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the name of a restricted parameter of a constructor, which the class file has only if
+     * the compiler was told so, but the introspection of the class always has, or {@code null} if
+     * neither tells
+     */
+    private static @Nullable String parameterName(Class<?> type, Parameter[] parameters, int index) {
+        if (parameters[index].isNamePresent()) {
+            return parameters[index].getName();
+        }
+        Argument<?>[] arguments = BeanIntrospector.SHARED.findIntrospection(type)
+                .map(BeanIntrospection::getConstructorArguments).orElse(Argument.ZERO_ARGUMENTS);
+        return arguments.length == parameters.length
+                && of(arguments[index].getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null
+                ? arguments[index].getName() : null;
     }
 
     private static RecordComponent[] recordComponents(Class<?> type) {
