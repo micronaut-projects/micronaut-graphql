@@ -74,11 +74,11 @@ class DocumentCacheInstrumentationSpec extends Specification {
         getClass().getResourceAsStream("/META-INF/native-image/io.micronaut.graphql/micronaut-graphql/native-image.properties").withCloseable {
             properties.load(it)
         }
-        String featureName = properties.getProperty("Args").find(/--features=(\S+)/) { all, name -> name }
+        List<String> featureNames = properties.getProperty("Args").find(/--features=(\S+)/) { all, names -> names }.split(",")
 
         expect: "the feature that registers it is declared"
-        featureName == InstrumentationMetadataFeature.name
-        org.graalvm.nativeimage.hosted.Feature.isAssignableFrom(Class.forName(featureName))
+        InstrumentationMetadataFeature.name in featureNames
+        featureNames.every { org.graalvm.nativeimage.hosted.Feature.isAssignableFrom(Class.forName(it)) }
 
         and: "it registers the lookup that the listener makes"
         GraphQLBeanCreatedEventListener.instrumentDocumentAndVariablesMethod(TimesTenInstrumentation).declaringClass == TimesTenInstrumentation

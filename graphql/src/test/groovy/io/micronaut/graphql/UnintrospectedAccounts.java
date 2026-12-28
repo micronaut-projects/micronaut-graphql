@@ -45,6 +45,16 @@ public final class UnintrospectedAccounts {
     }
 
     /**
+     * Restricts a property on the parameter of its constructor.
+     */
+    public static class Constructed extends SecuredPropertySpec.OpenAccount {
+
+        public Constructed(String owner, @SecuredPropertySpec.AdminOnly Integer balance) {
+            super(owner, balance);
+        }
+    }
+
+    /**
      * Restricts its properties, except one.
      */
     @RolesAllowed("ADMIN")

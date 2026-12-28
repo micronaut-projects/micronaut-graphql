@@ -1,0 +1,189 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.binding
+
+import io.micronaut.graphql.security.GraphQLRolesResolver
+import io.micronaut.security.annotation.Secured
+import jakarta.annotation.security.PermitAll
+import jakarta.annotation.security.RolesAllowed
+import org.graalvm.nativeimage.hosted.Feature
+import spock.lang.Specification
+
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
+import java.lang.invoke.MethodHandles
+import java.lang.reflect.Proxy
+import java.util.function.BiConsumer
+
+class AccessAnnotationsFeatureSpec extends Specification {
+
+    void "a native image keeps the members of a type with an access annotation: #type.simpleName, #expected"() {
+        expect:
+        new AccessAnnotationsFeature().hasAccessAnnotation(type) == expected
+
+        where:
+        type                 | expected
+        OnType               | true
+        OnGetter             | true
+        OnInterface          | true
+        OnField              | true
+        OnParameter          | true
+        OnComponent          | true
+        Permitted            | true
+        ByMetaAnnotation     | true
+        // its supertypes are looked at for themselves
+        Inheriting           | false
+        OnMethodWithArgument | false
+        ByOtherAnnotation    | false
+        Plain                | false
+        String               | false
+        int                  | false
+        OnType[]             | false
+    }
+
+    void "neither a proxy nor a hidden class, such as that of a lambda, has an access annotation or a class file"() {
+        given:
+        Object proxy = Proxy.newProxyInstance(OnInterface.classLoader, [OnInterface] as Class<?>[], { self, method, arguments -> null })
+        Class<?> hidden = MethodHandles.privateLookupIn(GraphQLRolesResolver, MethodHandles.lookup())
+                .defineHiddenClass(classFile(GraphQLRolesResolver), false).lookupClass()
+
+        expect:
+        !new AccessAnnotationsFeature().hasAccessAnnotation(proxy.getClass())
+        hidden.hidden
+        !new AccessAnnotationsFeature().hasAccessAnnotation(hidden)
+    }
+
+    void "the members of a type are kept if its class file #description, as nothing tells whether it has an access annotation"() {
+        given:
+        Class<?> type = new ClassFileLoader(found).define(Plain)
+
+        expect:
+        new AccessAnnotationsFeature().hasAccessAnnotation(type)
+
+        where:
+        description  | found
+        "is missing" | null
+        "is invalid" | [1, 2, 3] as byte[]
+    }
+
+    void "every type that the image can reach is looked at"() {
+        given:
+        Feature.BeforeAnalysisAccess access = Mock()
+
+        when:
+        new AccessAnnotationsFeature().beforeAnalysis(access)
+
+        then:
+        1 * access.registerSubtypeReachabilityHandler(_ as BiConsumer, Object)
+    }
+
+    static byte[] classFile(Class<?> type) {
+        type.classLoader.getResourceAsStream(type.name.replace('.', '/') + ".class").withCloseable { it.bytes }
+    }
+
+    /**
+     * Gives another class file than that of the class it defines, or none.
+     */
+    static class ClassFileLoader extends ClassLoader {
+        private final byte[] found
+
+        ClassFileLoader(byte[] found) {
+            super(AccessAnnotationsFeatureSpec.classLoader)
+            this.found = found
+        }
+
+        Class<?> define(Class<?> type) {
+            byte[] bytes = classFile(type)
+            defineClass(type.name, bytes, 0, bytes.length)
+        }
+
+        @Override
+        InputStream getResourceAsStream(String name) {
+            found == null ? null : new ByteArrayInputStream(found)
+        }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class OnType {
+    }
+
+    static class OnGetter {
+        @Secured("ADMIN")
+        String getContent() { "gold" }
+    }
+
+    static interface OnInterface {
+        @RolesAllowed("ADMIN")
+        String getContent()
+    }
+
+    static class OnField {
+        @OnlyAdmins
+        private String content
+    }
+
+    static class OnParameter {
+        OnParameter(String label, @OnlyAdmins String content) {
+        }
+    }
+
+    static record OnComponent(String label, @OnlyAdmins String content) {
+    }
+
+    static class Permitted {
+        @PermitAll
+        String getContent() { "straw" }
+    }
+
+    @OnlyManagers
+    static class ByMetaAnnotation {
+    }
+
+    static class Inheriting extends OnType implements OnInterface {
+        @Override
+        String getContent() { "gold" }
+    }
+
+    static class OnMethodWithArgument {
+        @RolesAllowed("ADMIN")
+        String content(String label) { label }
+    }
+
+    @Circular
+    static class ByOtherAnnotation {
+        @Circular
+        String getContent() { "straw" }
+    }
+
+    static class Plain {
+        String content
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @RolesAllowed("ADMIN")
+    static @interface OnlyAdmins {
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @OnlyAdmins
+    static @interface OnlyManagers {
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Circular
+    static @interface Circular {
+    }
+}

@@ -296,7 +296,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         if (introspected != type) {
             // the introspection of a supertype does not tell what the class adds, such as an
             // access annotation on a getter that it overrides
-            PropertyAccess added = restricted(type, property.getName(), introspected,
+            PropertyAccess added = restricted(type, property.getName(), property,
                     "the property is read through the introspection of " + introspected.getName());
             if (added != null) {
                 return added;
@@ -475,19 +475,21 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     /**
-     * @param checked the supertype whose access annotations are checked otherwise, if any
+     * @param checked the property of the introspection of a supertype, whose access annotations are
+     *                checked otherwise, if any
      * @return the rule that denies the property to every user if an access annotation that the
      * introspection may not carry restricts it, which is looked for by reflection, or if that
      * cannot be told, as the reflection metadata of the type is missing; otherwise {@code null}
      */
-    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName, @Nullable Class<?> checked, String reason) {
+    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName,
+                                                       @Nullable BeanProperty<?, ?> checked, String reason) {
         try {
             return PropertyAccess.isRestricted(type, propertyName, checked) ? denied(type, propertyName, reason) : null;
         } catch (LinkageError e) {
             LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
-                    + " looked for as {} is not registered for reflection: it is denied to every user. Compile the type with"
-                    + " micronaut-graphql-processor, which checks the annotations at compile time, or register it for reflection",
-                    propertyName, type.getName(), type.getName());
+                    + " looked for by reflection ({}): it is denied to every user. Compile the type with micronaut-graphql-processor,"
+                    + " which checks the annotations at compile time",
+                    propertyName, type.getName(), e.toString());
             return PropertyAccess.denyAll();
         }
     }
