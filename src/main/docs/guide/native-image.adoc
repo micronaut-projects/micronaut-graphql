@@ -11,4 +11,4 @@ Micronaut GraphQL is designed for reflection-free GraalVM native images. Compile
 
 == Verifying native compatibility
 
-Compile the types that your fields return with `micronaut-graphql-processor`, whether or not they have access annotations (`@Secured`, `@RolesAllowed`, `@PermitAll`, `@DenyAll`): it marks the types whose introspection carries every access annotation with `@GraphQLAccessChecked`. The access annotations of another type are looked for by reflection, so in a native image its properties are denied to every user, with a warning, unless the type is registered for reflection or the property's introspection carries an access annotation. See <<security, Security>>.
+The access annotations of a type (`@Secured`, `@RolesAllowed`, `@PermitAll`, `@DenyAll`) that its introspection does not carry are looked for by reflection. A native image needs no configuration for that: its build registers the types that have one. Compile the types that your fields return with `micronaut-graphql-processor` to do without that reflection: it marks the types whose introspection carries every access annotation with `@GraphQLAccessChecked`. See <<security, Security>>.
