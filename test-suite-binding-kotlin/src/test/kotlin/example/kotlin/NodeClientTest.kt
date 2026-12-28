@@ -20,6 +20,7 @@ import io.micronaut.graphql.client.interceptor.PreparedOperation
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 @MicronautTest
@@ -34,7 +35,16 @@ class NodeClientTest {
         assertEquals("{ node { __typename id } }", document("sealedInterface"))
     }
 
+    @Test
+    fun theOperationNameIsRecordedAndNotSentForADocumentOfOneOperation() {
+        assertEquals("Nodes", operation("named").stringValue(PreparedOperation::class.java, "operationName").get())
+        assertFalse(operation("named").booleanValue(PreparedOperation::class.java, "sendOperationName").get())
+        assertFalse(operation("sealedInterface").stringValue(PreparedOperation::class.java, "operationName").isPresent)
+    }
+
     private fun document(method: String): String =
+        operation(method).stringValue(PreparedOperation::class.java, "document").get()
+
+    private fun operation(method: String) =
         context.getBeanDefinition(NodeClient::class.java).getRequiredMethod<Any>(method)
-            .stringValue(PreparedOperation::class.java, "document").get()
 }
