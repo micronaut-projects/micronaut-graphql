@@ -33,7 +33,9 @@ import io.micronaut.inject.visitor.VisitorContext;
 import java.lang.annotation.Annotation;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -93,6 +95,73 @@ final class ResolverContracts {
             checkOrder(method, parameters[i], declared, i, context, reporter);
             copy(declared[i], parameters[i]);
         }
+    }
+
+    /**
+     * Says which resolver methods of its contracts no method of a class takes the annotations of,
+     * though one has the name, as when a field got another argument. The compiler complains too, but it
+     * does not get to when the processor reports an error, such as that no method resolves the
+     * field.
+     *
+     * @param type    a {@link GraphQLApi} class
+     * @param context the visitor context
+     * @return a message for each such method
+     */
+    static List<String> unimplemented(ClassElement type, VisitorContext context) {
+        // with kapt, checkKapt says why a class takes nothing
+        if (type.isAbstract() || type.isInterface() || isStub(type, context)) {
+            return List.of();
+        }
+        return Stream.<ClassElement>iterate(type, Objects::nonNull, superclass -> superclass.getSuperType().orElse(null))
+                .flatMap(superclass -> superclass.getInterfaces().stream())
+                .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract()).stream())
+                .filter(ResolverContracts::isContract)
+                .flatMap(contract -> mismatch(type, contract, context))
+                .distinct()
+                .toList();
+    }
+
+    /**
+     * @return the message for a contract method that no method of the class is seen to implement,
+     * though one has its name. Without a method of the name it is left to the compiler. What
+     * implements it may still be what the processor does not see, as a Kotlin delegate is in KSP
+     */
+    private static Stream<String> mismatch(ClassElement type, MethodElement contract, VisitorContext context) {
+        List<MethodElement> methods = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyConcrete());
+        List<MethodElement> namesakes = methods.stream().filter(method -> method.getName().equals(contract.getName())).toList();
+        // a method with annotations of its own takes none of the contract, and with the same parameters
+        // something else is wrong. A value class mangles the name of the method that implements it
+        if (namesakes.isEmpty() || methods.stream().anyMatch(method -> method.getName().startsWith(contract.getName() + "-"))
+                || namesakes.stream().anyMatch(method -> method.overrides(contract) || isAnnotated(method)
+                || parameterTypes(method).equals(parameterTypes(contract)))) {
+            return Stream.empty();
+        }
+        MethodElement namesake = namesakes.get(0);
+        // full names where two types of the signatures have the same simple name
+        boolean full = Stream.of(contract, namesake)
+                .flatMap(method -> Arrays.stream(method.getParameters()))
+                .map(ParameterElement::getGenericType)
+                .collect(Collectors.groupingBy(ClassElement::getSimpleName, Collectors.mapping(ClassElement::getName, Collectors.toSet())))
+                .values().stream().anyMatch(names -> names.size() > 1);
+        Function<ClassElement, String> name = full ? ClassElement::getName : ClassElement::getSimpleName;
+        return Stream.of("No method of " + type.getName() + " takes the annotations of " + contract.getGenericReturnType().getSimpleName() + " "
+                + signature(contract, name) + " of " + contract.getDeclaringType().getName() + ": its " + signature(namesake, name)
+                + " has other parameters" + (context.getLanguage() == VisitorContext.Language.KOTLIN
+                ? ". With KSP, override a method that the class implements by delegation" : ""));
+    }
+
+    private static List<String> parameterTypes(MethodElement method) {
+        return Arrays.stream(method.getParameters())
+                .map(ParameterElement::getGenericType)
+                .map(type -> type.getName() + "[]".repeat(type.getArrayDimensions()))
+                .toList();
+    }
+
+    private static String signature(MethodElement method, Function<ClassElement, String> name) {
+        return method.getName() + Arrays.stream(method.getParameters())
+                .map(parameter -> name.apply(parameter.getGenericType())
+                        + "[]".repeat(parameter.getGenericType().getArrayDimensions()) + " " + parameter.getName())
+                .collect(Collectors.joining(", ", "(", ")"));
     }
 
     /**
