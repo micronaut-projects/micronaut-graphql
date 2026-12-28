@@ -27,9 +27,11 @@ import graphql.schema.idl.SchemaParser;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.RuntimeBeanDefinition;
 import io.micronaut.context.env.DevelopmentMode;
+import io.micronaut.core.type.Argument;
 import io.micronaut.dev.tck.ReloadHarness;
 import io.micronaut.dev.tck.ReloadTck;
 import io.micronaut.inject.BeanDefinitionReference;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.BeforeAll;
@@ -47,6 +49,7 @@ import java.net.http.WebSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,8 +63,10 @@ import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -807,11 +812,23 @@ class GraphQLReloadTest {
         }
     }
 
-    private static void assertTimedOut(String result, String... fields) {
-        assertTrue(result.contains("\"hello\":\"hello\""), result);
+    private static void assertTimedOut(String result, String... fields) throws IOException {
+        Map<String, Object> response = JsonMapper.createDefault().readValue(result, Argument.mapOf(String.class, Object.class));
+        Map<String, Object> data = new HashMap<>(Map.of("hello", "hello"));
+        // the classification of each error by its path, as every field has an error of its own
+        Map<Object, Object> expected = new HashMap<>();
         for (String field : fields) {
-            assertTrue(result.contains("\"path\":[\"" + field + "\"]") && result.contains("TIMEOUT"), result);
+            data.put(field, null);
+            expected.put(List.of(field), "TIMEOUT");
         }
+        assertEquals(data, response.get("data"), result);
+        Map<Object, Object> classifications = new HashMap<>();
+        for (Object error : assertInstanceOf(List.class, response.get("errors"), result)) {
+            Map<?, ?> fieldError = assertInstanceOf(Map.class, error, result);
+            Map<?, ?> extensions = assertInstanceOf(Map.class, fieldError.get("extensions"), result);
+            assertNull(classifications.put(fieldError.get("path"), extensions.get("classification")), result);
+        }
+        assertEquals(expected, classifications, result);
     }
 
     @Test
