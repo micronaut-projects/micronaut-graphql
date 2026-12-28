@@ -241,6 +241,34 @@ snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples
 
 Non-GraphQL HTTP failures (such as a `404 Not Found`) raise `HttpClientResponseException`.
 
+[[clientObserver]]
+== Observing calls
+
+A bean of type api:graphql.client.GraphQLClientObserver[] sees each call of every client, for logs or metrics. It sees what an interceptor of the `@GraphQLClient` methods does not get as it is:
+
+* The type of the operation and the name that its document gives it.
+* The errors of each response, without unwrapping each kind of result.
+* Exactly one end for each call: `COMPLETED`, `FAILED` or `CANCELLED`.
+
+[source,java]
+----
+@Singleton
+public class CallLog implements GraphQLClientObserver {
+
+    private static final Logger LOG = LoggerFactory.getLogger(CallLog.class);
+
+    @Override
+    public Observation start(Call call) { // <1>
+        return (outcome, failure) -> // <2>
+            LOG.info("{} {} {}", call.type(), call.operationName(), outcome);
+    }
+}
+----
+<1> Called when a call starts, that is when its result is subscribed to.
+<2> Called once, when the call ends. Override `errors` of the `Observation` to receive the errors of the responses.
+
+An observer is called on the thread of each signal, often an event loop, so it must not block. What it throws changes nothing about the call: the first failure of each callback is logged as a warning, later ones and the traces at `DEBUG`.
+
 == Subscriptions
 
 Subscriptions return a `Publisher` or `Flux` of event values:

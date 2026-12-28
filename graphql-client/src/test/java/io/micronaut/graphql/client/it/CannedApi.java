@@ -194,6 +194,10 @@ public class CannedApi {
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"data\":null,\"path\":[],\"errors\":[{\"message\":\"late\"}]}],\"hasNext\":false}\n\n"
                     + "event: complete\ndata:\n\n");
+            case "defer-sse-errors" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"errors\":[{\"message\":\"first\"}],\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"Deferred\"},\"path\":[],\"errors\":[{\"message\":\"late\"}]}],\"hasNext\":false}\n\n"
+                    + "event: complete\ndata:\n\n");
             case "stream-sse" -> events(
                 "event: next\ndata: {\"data\":{\"titles\":[\"A\"]},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"items\":[\"B\",\"C\"],\"path\":[\"titles\",1]}],\"hasNext\":true}\n\n"
