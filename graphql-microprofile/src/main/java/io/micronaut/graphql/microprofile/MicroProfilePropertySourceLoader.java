@@ -101,9 +101,11 @@ public final class MicroProfilePropertySourceLoader implements PropertySourceLoa
     }
 
     private List<Map<String, Object>> files(ResourceLoader resourceLoader) {
+        Map<String, URL> unique = new LinkedHashMap<>();
         try (Stream<URL> resources = resourceLoader.getResources(CONFIG_FILE)) {
-            return resources.distinct().map(this::read).toList();
+            resources.forEach(url -> unique.putIfAbsent(url.toExternalForm(), url));
         }
+        return unique.values().stream().map(this::read).toList();
     }
 
     private Map<String, Object> read(URL file) {

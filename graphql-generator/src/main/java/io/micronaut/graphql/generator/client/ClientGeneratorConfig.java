@@ -31,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
 
 /**
  * The configuration of the client generator.
@@ -109,6 +108,11 @@ public record ClientGeneratorConfig(
             throw new IllegalArgumentException("Invalid package name for the generated GraphQL client: " + packageName);
         }
         scalars = Map.copyOf(new LinkedHashMap<>(scalars));
+        scalars.forEach((key, value) -> {
+            if (!value.isBlank() && !JavaTypeSyntax.isType(value)) {
+                throw new IllegalArgumentException("Invalid Java type for GraphQL scalar '" + key + "': " + value);
+            }
+        });
         nullability = nullability == null ? NullabilityMode.JSPECIFY : nullability;
         style = (style == null || style.isBlank()) ? DEFAULT_STYLE : style.strip();
     }
@@ -203,7 +207,8 @@ public record ClientGeneratorConfig(
      *
      * <p>Resource entries follow the {@code fully.qualified.Type=ScalarName} format shared with
      * {@code graphql-processor} and are inverted to {@code ScalarName -> JavaType}. Resources are read in
-     * deterministic URL order; if multiple Java types map to the same scalar name, the first mapping wins.</p>
+     * the order of the class path, wherever its entries are; if multiple Java types map to the same scalar
+     * name, the first mapping wins.</p>
      *
      * @param classLoader the class loader to scan, or {@code null} for none
      * @return an immutable map of {@code ScalarName -> JavaType}
@@ -218,7 +223,7 @@ public record ClientGeneratorConfig(
     }
 
     private static Map<String, URL> scalarResources(ClassLoader classLoader) {
-        Map<String, URL> urls = new TreeMap<>();
+        Map<String, URL> urls = new LinkedHashMap<>();
         try {
             Enumeration<URL> resources = classLoader.getResources(SCALARS_RESOURCE);
             while (resources.hasMoreElements()) {
@@ -254,6 +259,9 @@ public record ClientGeneratorConfig(
         if (javaType.isEmpty() || scalarName.isEmpty()) {
             throw new IllegalArgumentException("Invalid entry in " + location + " at line " + lineNumber
                 + ": '" + entry + "'. Expected fully.qualified.Type=ScalarName");
+        }
+        if (!JavaTypeSyntax.isType(javaType)) {
+            throw new IllegalArgumentException("Invalid Java type in " + location + " at line " + lineNumber + ": '" + entry + "'");
         }
         scalars.putIfAbsent(scalarName, javaType);
     }

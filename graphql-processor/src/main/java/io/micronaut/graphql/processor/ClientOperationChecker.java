@@ -57,6 +57,7 @@ import org.jspecify.annotations.Nullable;
 import java.lang.annotation.Annotation;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -186,22 +187,39 @@ final class ClientOperationChecker {
         String[] headerParameters = new String[parameters.length];
         Map<String, ParameterElement> bound = new HashMap<>();
         for (int i = 0; i < parameters.length; i++) {
-            String headerName = headerName(parameters[i]);
-            String name = headerName == null ? bind(parameters[i], definitions, bound) : null;
+            ParameterElement parameter = parameters[i];
+            String headerName = headerName(parameter);
+            if (headerName != null && parameter.hasAnnotation(GraphQLClientVisitor.GRAPHQL_VARIABLE)) {
+                fail("The parameter " + parameter.getName() + " of " + describe()
+                    + " cannot be annotated with both @Header and @GraphQLVariable");
+                headerParameters[i] = "";
+                names[i] = "";
+                continue;
+            }
+            String name = headerName == null ? bind(parameter, definitions, bound) : null;
             headerParameters[i] = headerName == null ? "" : headerName;
             names[i] = name == null ? "" : name;
         }
+        return new Variables(List.of(names), checkUnbound(definitions.values(), bound.keySet()), List.of(headerParameters));
+    }
+
+    /**
+     * Checks that a parameter binds each of the variables that are required.
+     *
+     * @return the names of the variables that have a default value
+     */
+    private List<String> checkUnbound(Collection<VariableDefinition> definitions, Set<String> bound) {
         List<String> defaulted = new ArrayList<>();
-        for (VariableDefinition definition : definitions.values()) {
+        for (VariableDefinition definition : definitions) {
             if (definition.getDefaultValue() != null) {
                 defaulted.add(definition.getName());
-            } else if (definition.getType() instanceof NonNullType && !bound.containsKey(definition.getName())) {
+            } else if (definition.getType() instanceof NonNullType && !bound.contains(definition.getName())) {
                 fail("The variable $" + definition.getName() + " of the operation of " + describe() + " is required, but no"
                     + " parameter binds it. Add a parameter named " + definition.getName() + ", or annotated with @GraphQLVariable(\""
                     + definition.getName() + "\")");
             }
         }
-        return new Variables(List.of(names), defaulted, List.of(headerParameters));
+        return defaulted;
     }
 
     /**

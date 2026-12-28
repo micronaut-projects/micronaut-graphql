@@ -17,6 +17,7 @@ package io.micronaut.graphql.scalars
 
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.schema.CoercingParseValueException
 import graphql.schema.CoercingSerializeException
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLExecutor
@@ -90,6 +91,24 @@ class ExtendedScalarsSpec extends Specification {
         "Period"      | "period"      | 1          | "1"            | "Expected an ISO-8601 Period but was 1"           | "Expected an ISO-8601 Period but was IntValue"
         "Period"      | "period"      | "P2147483647W" | '"P2147483647W"' | "Expected an ISO-8601 Period but was P2147483647W" | variableError
         "PositiveInt" | "positiveInt" | 0          | "0"            | "The value must be a positive integer"            | variableError
+    }
+
+    void "the error of a value that is no Duration describes #kind"() {
+        given:
+        def coercing = context.getBean(GraphQL).graphQLSchema.getType("Duration").coercing
+
+        when:
+        coercing.parseValue(value, GraphQLContext.default, Locale.ROOT)
+
+        then:
+        CoercingParseValueException e = thrown()
+        e.message.endsWith("but was " + described)
+
+        where:
+        kind             | value                || described
+        "a long string"  | "x" * 5000           || "x" * 64 + "..."
+        "a long number"  | 10G**5000            || "1" + "0" * 63 + "..."
+        "an object"      | [secret: "s3cret"]   || "LinkedHashMap"
     }
 
     void "#scalar writes #value so that it reads it back"() {

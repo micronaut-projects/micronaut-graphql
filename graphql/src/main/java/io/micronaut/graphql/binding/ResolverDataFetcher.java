@@ -28,6 +28,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.FieldFetch;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.GraphQLName;
@@ -110,7 +111,8 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 : ResolverMethod.ResultAdapter.field(
                         GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
                         singleValued);
-        Object result = method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
+        Object result = method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class),
+                FieldFetch.current(environment));
         return formatter == null ? result : format(result);
     }
 
@@ -139,21 +141,14 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return DataFetchingEnvironment::getSource;
         }
         if (annotationMetadata.hasAnnotation(ContextValue.class)) {
-            String key = annotationMetadata.stringValue(ContextValue.class).filter(s -> !s.isEmpty()).orElse(argument.getName());
-            return environment -> {
-                Object value = environment.getGraphQlContext().get(key);
-                Object converted = converter.convert(value, argument);
-                if (converted == null && type.isPrimitive()) {
-                    throw new IllegalStateException("Missing required @ContextValue('" + key + "') for primitive parameter " + argument.getName());
-                }
-                return converted;
-            };
+            return contextValueBinder(argument, converter);
         }
-        PrincipalBinding principal = PrincipalBinding.of(argument);
-        if (principal != null) {
-            return environment -> principal.bind(environment.getGraphQlContext());
-        }
-        ParameterBinder binder = environmentBinder(annotationMetadata, type, argument.getName());
+        // an explicit @Argument, and the @Source of a root field, is an argument of the field, whatever its type.
+        // The @Argument of a DataLoader names the loader instead
+        boolean explicit = type != DataLoader.class
+                && (annotationMetadata.hasAnnotation(io.micronaut.graphql.annotation.Argument.class)
+                || annotationMetadata.hasAnnotation(Source.class));
+        ParameterBinder binder = explicit ? null : typeBinder(argument);
         if (binder != null) {
             return binder;
         }
@@ -178,6 +173,29 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return converter.convertArgument(name, present, value, argument,
                     definition == null ? null : definition.getType(), environment);
         };
+    }
+
+    private static ParameterBinder contextValueBinder(Argument<?> argument, InputConverter converter) {
+        String key = argument.getAnnotationMetadata().stringValue(ContextValue.class).filter(s -> !s.isEmpty()).orElse(argument.getName());
+        return environment -> {
+            Object value = environment.getGraphQlContext().get(key);
+            Object converted = converter.convert(value, argument);
+            if (converted == null && argument.getType().isPrimitive()) {
+                throw new IllegalStateException("Missing required @ContextValue('" + key + "') for primitive parameter " + argument.getName());
+            }
+            return converted;
+        };
+    }
+
+    /**
+     * @return the binder of a parameter that is bound by its type, or {@code null} if it is an argument
+     */
+    private static @Nullable ParameterBinder typeBinder(Argument<?> argument) {
+        PrincipalBinding principal = PrincipalBinding.of(argument);
+        if (principal != null) {
+            return environment -> principal.bind(environment.getGraphQlContext());
+        }
+        return environmentBinder(argument.getAnnotationMetadata(), argument.getType(), argument.getName());
     }
 
     private static @Nullable ParameterBinder environmentBinder(AnnotationMetadata annotationMetadata, Class<?> type, String name) {

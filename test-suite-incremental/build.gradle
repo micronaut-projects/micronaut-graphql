@@ -43,6 +43,8 @@ dependencies {
     // the types of graphql-java that @GraphQLError methods take and return
     sampleCompile(libs.managed.graphql.java)
     sampleCompile(libs.managed.microprofile.graphql.api)
+    // @ExecuteOn, which the list of resolver methods shows
+    sampleCompile(mn.micronaut.context)
     sampleRuntime(projects.micronautGraphql)
     sampleRuntime(mn.kotlinx.coroutines.core)
     sampleRuntime(mn.kotlinx.coroutines.reactive)

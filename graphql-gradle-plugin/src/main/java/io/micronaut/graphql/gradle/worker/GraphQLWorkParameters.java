@@ -103,4 +103,9 @@ public interface GraphQLWorkParameters extends WorkParameters {
      * @return the client emitter style name
      */
     Property<String> getStyle();
+
+    /**
+     * @return the compile classpath searched for {@code META-INF/micronaut/graphql/scalars.properties} descriptors
+     */
+    ConfigurableFileCollection getScalarsClasspath();
 }

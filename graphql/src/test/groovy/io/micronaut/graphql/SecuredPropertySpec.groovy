@@ -31,6 +31,8 @@ import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 import spock.lang.Specification
 
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -128,9 +130,47 @@ class SecuredPropertySpec extends Specification {
                  ["excludes the property", new ExcludedAccount("alice", 1)],
                  ["does not exist", new PlainAccount("alice", 1)],
                  ["inherits it from an interface", new InheritingAccount("alice", 1)],
-                 ["inherits it, and formats it", new FormattedInheritingAccount("alice", 1)]],
+                 ["inherits it, and formats it", new FormattedInheritingAccount("alice", 1)],
+                 ["has it on the constructor", new ConstructedAccount("alice", 1)],
+                 ["has it on a superclass's constructor", new ConstructedSubAccount("alice", 1)]],
                 [false, true]
         ].combinations { it[0] + [it[1]] }
+    }
+
+    void "a restricted constructor parameter whose name is not known restricts every property, indexed: #indexed"() {
+        given: "a class that is not introspected, whose class file has no names of parameters: a superclass, or that of the object"
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [account], indexed)
+
+        expect:
+        !constructed.declaredConstructors[0].parameters[1].namePresent
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: null, balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN] * 2
+
+        where:
+        account                                            | constructed                        | indexed
+        new UnnamedSubAccount("alice", 1)                  | UnnamedAccount                     | null
+        new UnnamedSubAccount("alice", 1)                  | UnnamedAccount                     | UnnamedSubAccount
+        new UnintrospectedAccounts.Constructed("alice", 1) | UnintrospectedAccounts.Constructed | OpenAccount
+    }
+
+    void "a type is not taken for a proxy by its name, indexed: #indexed"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [new InterceptedAccount("alice", 1)], indexed)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+
+        where:
+        indexed << [null, InterceptedAccount]
     }
 
     void "the access annotation of #description is checked for a property that the index binds to a supertype"() {
@@ -298,6 +338,23 @@ class SecuredPropertySpec extends Specification {
         "a superclass" | new RestrictedBaseAccount("alice", 1)
     }
 
+    void "a rule that an annotation names twice is read once: #account.class.simpleName"() {
+        given: "types that are not introspected, whose annotations are read by reflection"
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { balance } }"))
+
+        then:
+        result.data == [accounts: [[balance: balance]]]
+        result.errors*.errorType == errors
+
+        where:
+        account                              | balance | errors
+        new TwiceSecuredAccount("alice", 1)  | null    | [GraphQLErrorType.FORBIDDEN]
+        new TwiceAnonymousAccount("alice", 1) | 1      | []
+    }
+
     /**
      * @param indexed the class whose properties the index of the processor binds the fields to, if any
      */
@@ -409,6 +466,66 @@ class SecuredPropertySpec extends Specification {
         }
     }
 
+    /**
+     * An access annotation of an application, which can be given to a parameter.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @RolesAllowed("ADMIN")
+    static @interface AdminOnly {
+    }
+
+    @Introspected
+    static class ConstructedAccount {
+        final String owner
+        private final Integer balance
+
+        ConstructedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class ConstructedSubAccount extends ConstructedAccount {
+        ConstructedSubAccount(String owner, Integer balance) {
+            super(owner, balance)
+        }
+    }
+
+    static class UnnamedAccount {
+        final String owner
+        final Integer balance
+
+        UnnamedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+    }
+
+    @Introspected
+    static class UnnamedSubAccount extends UnnamedAccount {
+        UnnamedSubAccount(String owner, Integer balance) {
+            super(owner, balance)
+        }
+    }
+
+    @Introspected
+    static class InterceptedAccount extends OpenAccount {
+        InterceptedAccount(String owner, Integer balance) {
+            super(owner, balance)
+        }
+
+        @Override
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
     static class PlainAccount {
         final String owner
         private final Integer balance
@@ -419,6 +536,36 @@ class SecuredPropertySpec extends Specification {
         }
 
         @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    static class TwiceSecuredAccount {
+        final String owner
+        private final Integer balance
+
+        TwiceSecuredAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Secured(["ADMIN", "ADMIN"])
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    static class TwiceAnonymousAccount {
+        final String owner
+        private final Integer balance
+
+        TwiceAnonymousAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Secured(["isAnonymous()", "isAnonymous()"])
         Integer getBalance() {
             return balance
         }

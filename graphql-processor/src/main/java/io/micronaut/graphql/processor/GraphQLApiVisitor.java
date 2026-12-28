@@ -16,8 +16,12 @@
 package io.micronaut.graphql.processor;
 
 import graphql.schema.idl.TypeDefinitionRegistry;
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -27,6 +31,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -34,13 +39,16 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Binds the resolver methods of {@link GraphQLApi} classes to the schema when the application
@@ -114,6 +122,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      */
     static final String INPUTS_REFLECT_CONFIG = "native-image/io.micronaut.graphql/inputs-";
 
+    private static final String EXECUTE_ON = "io.micronaut.scheduling.annotation.ExecuteOn";
+
     /**
      * How the messages about a value of an option that is not valid start, followed by its name.
      */
@@ -137,6 +147,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * compilation.
      */
     private final Map<String, Object> kspFiles = new HashMap<>();
+    private final Set<String> visitedMethods = new HashSet<>();
     private boolean written;
 
     @Override
@@ -154,6 +165,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public void start(VisitorContext context) {
         apis.clear();
         kspFiles.clear();
+        visitedMethods.clear();
         written = false;
     }
 
@@ -178,6 +190,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (!method.getOwningType().hasStereotype(GraphQLApi.class)) {
             return;
         }
+        visitedMethods.add(methodKey(method.getOwningType(), method));
         // the checks of the method on its own, reported once, and the type of a @Field method recorded
         // in its metadata before the bean definition is written
         if (!ResolverMethodBinder.bindings(method, context, context::fail).isEmpty() && AccessAnnotations.isDecided(method, context)) {
@@ -277,19 +290,35 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         return new CheckedModule(id, classes, resolvers, schema, scalarNames, generated, problems, validator);
     }
 
-    private static List<Resolver> resolvers(List<ClassElement> classes, VisitorContext context) {
+    private List<Resolver> resolvers(List<ClassElement> classes, VisitorContext context) {
         List<Resolver> resolvers = new ArrayList<>();
         for (ClassElement api : classes) {
             for (MethodElement method : api.getEnclosedElements(ElementQuery.ALL_METHODS)) {
                 if (method.getOwningType().hasStereotype(GraphQLApi.class)) {
-                    // the errors were reported when the method was visited
-                    for (ResolverBinding binding : ResolverMethodBinder.bindings(method, context, (message, element) -> { })) {
+                    // Inherited methods from non-@GraphQLApi superclasses are not visited by visitMethod
+                    ResolverMethodBinder.Reporter reporter = visitedMethods.add(methodKey(api, method))
+                            ? context::fail
+                            : (message, element) -> { };
+                    for (ResolverBinding binding : ResolverMethodBinder.bindings(method, context, reporter)) {
                         resolvers.add(new Resolver(api.getName(), binding));
                     }
                 }
             }
         }
         return resolvers;
+    }
+
+    /**
+     * @return what tells the method from the others of the class: its name and the names of its
+     * parameters' types, with their packages, as overloads can differ in these alone
+     */
+    private static String methodKey(ClassElement owner, MethodElement method) {
+        StringJoiner key = new StringJoiner(",", owner.getName() + "#" + method.getName() + "(", ")");
+        for (ParameterElement parameter : method.getParameters()) {
+            ClassElement type = parameter.getType();
+            key.add(type.getName() + "[]".repeat(type.getArrayDimensions()));
+        }
+        return key.toString();
     }
 
     /**
@@ -375,6 +404,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (generated != null && !generated.sdl().isEmpty()) {
             // the generated schema, at a path of the module's own, to read, diff or publish
             ModuleWriter.writeResource(context, ModuleWriter.generatedSchema(id), generated.sdl(), originating);
+        }
+        if (validator != null && !module.resolvers().isEmpty()) {
+            // sorted, one line for each field, so that a change of a resolver shows as a change of its line
+            Set<String> lines = new TreeSet<>();
+            module.resolvers().forEach(resolver -> lines.add(validator.coordinate(resolver.binding()) + " = " + resolver.line() + "\n"));
+            ModuleWriter.writeResource(context, ModuleWriter.resolvers(id), String.join("", lines), originating);
         }
         if (module.scalarNames() == ScalarNames.MICROPROFILE) {
             // the runtime of Micronaut GraphQL for MicroProfile then wires a DateTime that takes a LocalDateTime too
@@ -556,6 +591,38 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     GeneratedModuleWriter.parameterTypes(binding.method()), field ? null : binding.typeName(),
                     field ? binding.typeName() : null, binding.fieldName(), binding.batched(),
                     !field && binding.method().hasStereotype(Field.class));
+        }
+
+        /**
+         * @return the resolver method and what decides who may call it, and how it runs, as
+         * {@code example.BookApi#author(java.util.List) @Batched(50) @Secured["ADMIN"] @ExecuteOn("io")}
+         */
+        String line() {
+            MethodElement method = binding.method();
+            List<String> types = GeneratedModuleWriter.parameterTypes(method);
+            if (method.isSuspend()) {
+                // without the Continuation
+                types = types.subList(0, types.size() - 1);
+            }
+            StringBuilder line = new StringBuilder(LineText.name(beanType)).append('#').append(LineText.name(method.getName()))
+                    .append(types.stream().map(LineText::name).collect(Collectors.joining(", ", "(", ")")));
+            if (binding.batched()) {
+                int size = method.intValue(Batched.class, "maxBatchSize").orElse(0);
+                line.append(size > 0 ? " @Batched(" + size + ")" : " @Batched");
+            }
+            String rule = AccessAnnotations.rule(method);
+            if (rule != null) {
+                line.append(' ').append(rule);
+            }
+            AnnotationValue<?> executeOn = method.getAnnotation(EXECUTE_ON);
+            if (executeOn != null) {
+                Object executor = executeOn.getValues().get(AnnotationMetadata.VALUE_MEMBER);
+                // an expression has the text of the source
+                line.append(" @ExecuteOn(")
+                        .append(LineText.quote(String.valueOf(executor instanceof EvaluatedExpressionReference expression ? expression.annotationValue() : executor)))
+                        .append(')');
+            }
+            return line.toString();
         }
     }
 

@@ -63,7 +63,7 @@ final class GraphQLWsOriginFilter implements Ordered {
 
     private static final String X_FORWARDED_PROTO = "X-Forwarded-Proto";
 
-    private static final Pattern LOOPBACK_IPV4 = Pattern.compile("127(\\.\\d{1,3}){3}");
+    private static final Pattern LOOPBACK_IPV4 = Pattern.compile("127(\\.((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d))){3}");
 
     private final boolean anyOrigin;
 
@@ -101,7 +101,7 @@ final class GraphQLWsOriginFilter implements Ordered {
     @RequestFilter
     @SuppressWarnings("java:S1452") // a filter's response has any body
     @Nullable HttpResponse<?> checkOrigin(HttpRequest<?> request) {
-        if (anyOrigin || !"websocket".equalsIgnoreCase(request.getHeaders().get(HttpHeaders.UPGRADE))) {
+        if (anyOrigin || !isWebSocketUpgrade(request.getHeaders().get(HttpHeaders.UPGRADE))) {
             return null;
         }
         String origin = request.getHeaders().get(HttpHeaders.ORIGIN);
@@ -178,7 +178,7 @@ final class GraphQLWsOriginFilter implements Ordered {
         try {
             URI originUri = new URI(origin.trim());
             String scheme = originUri.getScheme();
-            if (scheme == null || originUri.getHost() == null) {
+            if (scheme == null || !isOrigin(originUri)) {
                 return false;
             }
             int defaultPort = switch (scheme.toLowerCase(Locale.ROOT)) {
@@ -204,10 +204,31 @@ final class GraphQLWsOriginFilter implements Ordered {
         }
     }
 
+    /**
+     * @return whether a URI has a host, and nothing that an origin does not have
+     */
+    private static boolean isOrigin(URI uri) {
+        return uri.getHost() != null && uri.getRawUserInfo() == null
+                && (uri.getRawPath() == null || uri.getRawPath().isEmpty())
+                && uri.getRawQuery() == null && uri.getRawFragment() == null;
+    }
+
     private static boolean isLoopback(String host) {
         String name = host.toLowerCase(Locale.ROOT);
         return name.equals("localhost") || name.endsWith(".localhost") || name.equals("[::1]")
                 || LOOPBACK_IPV4.matcher(name).matches();
+    }
+
+    private static boolean isWebSocketUpgrade(@Nullable String upgrade) {
+        if (upgrade == null) {
+            return false;
+        }
+        for (String token : upgrade.split(",")) {
+            if ("websocket".equalsIgnoreCase(token.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String normalize(String origin) {
@@ -215,6 +236,13 @@ final class GraphQLWsOriginFilter implements Ordered {
         if (trimmed.endsWith("/")) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
-        return trimmed.toLowerCase(Locale.ROOT);
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("https://") && lower.endsWith(":443") || lower.startsWith("wss://") && lower.endsWith(":443")) {
+            return lower.substring(0, lower.length() - 4);
+        }
+        if (lower.startsWith("http://") && lower.endsWith(":80") || lower.startsWith("ws://") && lower.endsWith(":80")) {
+            return lower.substring(0, lower.length() - 3);
+        }
+        return lower;
     }
 }

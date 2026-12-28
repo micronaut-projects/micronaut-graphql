@@ -53,6 +53,11 @@ class LibraryClientTest extends Specification {
 
         when:
         client.books()
+
+        then:
+        branchFilter.requests.get() == before
+
+        when:
         branchClient.books()
 
         then:

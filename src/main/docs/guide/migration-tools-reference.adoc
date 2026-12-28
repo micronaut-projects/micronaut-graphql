@@ -1,6 +1,6 @@
-Micronaut GraphQL Tools (`io.micronaut.graphql.tools`) is a third-party schema-first library, not a part of Micronaut. This page lists its configuration keys and error codes with their equivalents in Micronaut GraphQL 6.0. It describes the 2.x line of the library. Neither 1.x nor 2.x has a final release, and a 1.x preview can have other keys.
+Micronaut GraphQL Tools (`io.micronaut.graphql.tools`) is a third-party schema-first library, not a part of Micronaut. This page lists its configuration keys and error codes with their equivalents in Micronaut GraphQL 6.0. It describes the 2.x line of the library. Neither 1.x nor 2.x has a final release, and a 1.x preview can have other keys. For the code, see <<migration-tools-code, Moving code from Micronaut GraphQL Tools>>.
 
-These keys have no equivalent in 6.0: `execution.field-timeout`, `execution.field-timeouts`, `+execution.data-loader-*+`, `+execution.shared-data-loaders.*+`, `schema.max-tokens`, `schema.comment-descriptions`, `precedence`, `resolver-directives`, `resolver-accessor-prefixes`, `type-class-convention`, `strict`, the other `checks.<code>`, `allow.unreachable`, `allow.schema-customizer-directives`, `allow.findings`, `eager-init`, `+manifest.*+`, `+endpoints.graphql-binding.*+`, `graphql-ws.pong-timeout`, `graphql-ws.max-pending-events`, `graphql-ws.overflow-policy`, `+graphql.graphql-apollo-ws.*+` (see <<legacy-websocket, The older Apollo protocol>>), `micronaut.metrics.binders.graphql.max-operations`, `client.clients.<name>.fail-on-error-status`, `client.version-check`, `security.enabled`, `micronaut.metrics.binders.graphql.shared-cache.enabled`, `client.max-session-cookies` and `client.max-session-cookie-bytes`.
+These keys have no equivalent in 6.0: `+execution.data-loader-*+`, `+execution.shared-data-loaders.*+`, `schema.max-tokens`, `schema.comment-descriptions`, `precedence`, `resolver-directives`, `resolver-accessor-prefixes`, `type-class-convention`, `strict`, the other `checks.<code>`, `allow.unreachable`, `allow.schema-customizer-directives`, `allow.findings`, `eager-init`, `+manifest.*+`, `+endpoints.graphql-binding.*+`, `graphql-ws.pong-timeout`, `graphql-ws.max-pending-events`, `graphql-ws.overflow-policy`, `+graphql.graphql-apollo-ws.*+` (see <<legacy-websocket, The older Apollo protocol>>), `micronaut.metrics.binders.graphql.max-operations`, `client.clients.<name>.fail-on-error-status`, `client.version-check`, `security.enabled`, `micronaut.metrics.binders.graphql.shared-cache.enabled`, `client.max-session-cookies` and `client.max-session-cookie-bytes`.
 
 Tools keys without a leading `graphql.` or `micronaut.` are under `micronaut.graphql.tools.`. A dash means that there is no equivalent, or, in a status column, that no HTTP status applies. The default of a key is in parentheses.
 
@@ -19,6 +19,14 @@ IMPORTANT: With Jackson Databind, set `jackson.serialization-inclusion` to `ALWA
 |`execution.timeout` (none)
 |`graphql.execution.timeout` (none)
 |The error and the status differ, see <<tools-error-codes, Error codes>>.
+
+|`execution.field-timeout` (none)
+|`graphql.execution.field-timeout` (none)
+|Tools also times the root fields of mutations, which 6.0 does only where `field-timeouts` names one. Tools times no field of a subscription, 6.0 the fields of each event. 6.0 also cancels what it started for that field alone: it interrupts a method on the `blocking` executor and cancels the subscription to a reactive result or a `suspend` function, which Tools lets run. A field that still waits when the application shuts down is answered with `UNAVAILABLE`. See <<field-timeouts, Field timeouts>>.
+
+|`execution.field-timeouts` (empty)
+|`graphql.execution.field-timeouts` (empty)
+|Both take schema coordinates. 6.0 needs the coordinate as the schema has it, where Tools also matches one that lost its case, hyphens or underscores. In 6.0, `0s` exempts a field, which Tools refuses. 6.0 does not give the mutation type the timeout of an interface, and does not start when two interfaces give a field of a type different timeouts and the type does not name it.
 
 |`errors.details` (`false`)
 |`graphql.execution.errors.show-messages-for` (empty)
@@ -230,6 +238,12 @@ The statuses in the table are those of an `application/graphql-response+json` re
 |`TIMEOUT`
 |`503`, or as configured
 
+|Field timeout
+|`FIELD_TIMEOUT`
+|`200`
+|`TIMEOUT`
+|`200`
+
 |Executor rejects the work
 |`EXECUTION_REJECTED`
 |`200`, or as configured
@@ -303,4 +317,4 @@ The statuses in the table are those of an `application/graphql-response+json` re
 |-
 |===
 
-6.0 has no equivalent of `FIELD_TIMEOUT`, `EXECUTION_CANCELLED`, `SUBSCRIPTION_OVERFLOW`, `SHARED_CACHE_PARTITION_UNAVAILABLE`, `DATA_LOADER_UNAVAILABLE`, `INVALID_MULTIPART_REQUEST`, `HTTP_RESPONSE_UNAVAILABLE`, `CONTEXT_VALUE_ABSENT` or `CONTEXT_VALUE_AMBIGUOUS`. It has further classifications, such as `TOO_MANY_ERRORS` and `INCREMENTAL_DELIVERY_NOT_ACCEPTED`, see <<errors, Errors>>.
+6.0 has no equivalent of `EXECUTION_CANCELLED`, `SUBSCRIPTION_OVERFLOW`, `SHARED_CACHE_PARTITION_UNAVAILABLE`, `DATA_LOADER_UNAVAILABLE`, `INVALID_MULTIPART_REQUEST`, `HTTP_RESPONSE_UNAVAILABLE`, `CONTEXT_VALUE_ABSENT` or `CONTEXT_VALUE_AMBIGUOUS`. It has further classifications, such as `TOO_MANY_ERRORS` and `INCREMENTAL_DELIVERY_NOT_ACCEPTED`, see <<errors, Errors>>.

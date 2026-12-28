@@ -51,7 +51,9 @@ import java.util.concurrent.CompletableFuture;
  * and the document cache, which take part in an operation as a whole and never in a field of it.
  * A field therefore calls the former only: {@link ChainedInstrumentation} calls each of its
  * instrumentations several times for every field, which for a list of objects is most of what
- * executing the operation costs, though they have nothing to do there.
+ * executing the operation costs, though they have nothing to do there. The timeouts of fields
+ * take part in a field through its data fetcher alone, which the chain calls them for, so that they
+ * add no other call to a field.
  *
  * <p>As the outermost instrumentation it also gives the former, and the data fetchers, the
  * environment of a field with the data loaders of the event of a subscription that the field is
@@ -64,6 +66,7 @@ import java.util.concurrent.CompletableFuture;
 final class OperationInstrumentationChain extends ChainedInstrumentation {
 
     private final Instrumentation fields;
+    private final @Nullable FieldTimeoutInstrumentation timeouts;
     private final List<Instrumentation> flattened;
 
     /**
@@ -71,11 +74,23 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
      * @param following the instrumentations that follow it, none of which has a hook of a field
      */
     OperationInstrumentationChain(Instrumentation fields, List<Instrumentation> following) {
-        super(concat(List.of(fields), following));
+        this(fields, following, null);
+    }
+
+    /**
+     * @param fields    the instrumentation that takes part in the fields of an operation too
+     * @param following the instrumentations that follow it, none of which has a hook of a field
+     * @param timeouts  times out fields, around the data fetchers that {@code fields} gives, or
+     *                  {@code null} if no field has a timeout
+     */
+    OperationInstrumentationChain(Instrumentation fields, List<Instrumentation> following,
+                                  @Nullable FieldTimeoutInstrumentation timeouts) {
+        super(concat(concat(List.of(fields), following), optional(timeouts)));
         this.fields = fields;
-        this.flattened = concat(
+        this.timeouts = timeouts;
+        this.flattened = concat(concat(
             fields instanceof ChainedInstrumentation chained && isPlain(chained) ? chained.getInstrumentations() : List.of(fields),
-            following);
+            following), optional(timeouts));
     }
 
     /**
@@ -85,6 +100,10 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
      */
     static boolean isPlain(Instrumentation instrumentation) {
         return instrumentation.getClass() == ChainedInstrumentation.class || instrumentation instanceof OperationInstrumentationChain;
+    }
+
+    private static List<Instrumentation> optional(@Nullable Instrumentation instrumentation) {
+        return instrumentation == null ? List.of() : List.of(instrumentation);
     }
 
     private static List<Instrumentation> concat(List<Instrumentation> first, List<Instrumentation> second) {
@@ -217,7 +236,10 @@ final class OperationInstrumentationChain extends ChainedInstrumentation {
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters, @Nullable InstrumentationState state) {
         InstrumentationFieldFetchParameters inEvent = RegistrarDataLoaders.inEvent(parameters);
         DataFetcher<?> fetcher = fields.instrumentDataFetcher(dataFetcher, inEvent, field(state));
-        return inEvent == parameters ? fetcher : RegistrarDataLoaders.inEvent(fetcher, parameters.getExecutionContext());
+        if (inEvent != parameters) {
+            fetcher = RegistrarDataLoaders.inEvent(fetcher, parameters.getExecutionContext());
+        }
+        return timeouts == null ? fetcher : timeouts.instrumentDataFetcher(fetcher, parameters, null);
     }
 
     @Override

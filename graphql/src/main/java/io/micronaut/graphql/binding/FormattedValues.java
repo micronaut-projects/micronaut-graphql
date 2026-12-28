@@ -16,12 +16,15 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLFormatLocale;
+import io.micronaut.graphql.annotation.GraphQLInputFormat;
+import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
@@ -35,7 +38,11 @@ import java.text.ParsePosition;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 /**
  * Formats the values of the fields, and parses those of the arguments and input fields, whose
@@ -91,8 +98,9 @@ public final class FormattedValues {
         if (value == null || value instanceof CharSequence) {
             return value;
         }
-        if (value instanceof Optional<?> optional) {
-            return format(optional.orElse(null), formatting, conversionService);
+        Object present = present(value);
+        if (present != value) {
+            return format(present, formatting, conversionService);
         }
         if (value instanceof Iterable<?> values) {
             List<Object> formatted = new ArrayList<>();
@@ -116,6 +124,19 @@ public final class FormattedValues {
         return conversionService.convert(value, ConversionContext.of(target, formatting.locale(), null))
             .orElseThrow(() -> new IllegalStateException("Cannot format " + value.getClass().getName()
                 + " with the pattern '" + formatting.pattern() + "'"));
+    }
+
+    /**
+     * @return the value that an optional holds, or {@code null}, or else the value itself
+     */
+    private static @Nullable Object present(Object value) {
+        return switch (value) {
+            case Optional<?> optional -> optional.orElse(null);
+            case OptionalInt optional -> optional.isPresent() ? (Object) optional.getAsInt() : null;
+            case OptionalLong optional -> optional.isPresent() ? (Object) optional.getAsLong() : null;
+            case OptionalDouble optional -> optional.isPresent() ? (Object) optional.getAsDouble() : null;
+            default -> value;
+        };
     }
 
     /**
@@ -183,6 +204,26 @@ public final class FormattedValues {
             throw new IllegalArgumentException("'" + text + "' has more than " + BuiltInScalars.MAX_DIGITS + " digits");
         }
         return number;
+    }
+
+    /**
+     * Returns an argument whose format annotations reflect {@link GraphQLInputFormat} when present,
+     * so an input setter with a different format than its getter parses with its own pattern and locale.
+     * The argument keeps its other annotations.
+     */
+    @SuppressWarnings("java:S1452")
+    static Argument<?> inputArgument(Argument<?> argument) {
+        AnnotationValue<GraphQLInputFormat> inputFormat = argument.getAnnotationMetadata().getAnnotation(GraphQLInputFormat.class);
+        if (inputFormat == null) {
+            return argument;
+        }
+        MutableAnnotationMetadata metadata = MutableAnnotationMetadata.of(argument.getAnnotationMetadata());
+        metadata.removeAnnotation(Format.class.getName());
+        metadata.removeAnnotation(GraphQLFormatLocale.class.getName());
+        metadata.addAnnotation(Format.class.getName(), Map.of(AnnotationMetadata.VALUE_MEMBER, inputFormat.stringValue().orElse("")));
+        inputFormat.stringValue("locale").filter(tag -> !tag.isEmpty())
+                .ifPresent(tag -> metadata.addAnnotation(GraphQLFormatLocale.class.getName(), Map.of(AnnotationMetadata.VALUE_MEMBER, tag)));
+        return Argument.of(argument.getType(), argument.getName(), metadata, argument.getTypeParameters());
     }
 
     /**

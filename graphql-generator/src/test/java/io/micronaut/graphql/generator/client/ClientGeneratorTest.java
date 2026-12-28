@@ -4,6 +4,9 @@ import io.micronaut.graphql.generator.Fixtures;
 import io.micronaut.graphql.generator.GraphQLSourceException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -133,7 +136,7 @@ class ClientGeneratorTest {
         assertEquals(List.of("The scalar Date has no Java type mapping and is generated as Object"), result.warnings());
         String getBook = Fixtures.read(dir.resolve("out/example/client/GetBookQuery.java"));
         assertFalse(getBook.contains("Serdeable"), getBook);
-        assertFalse(getBook.contains("JsonProperty"), getBook);
+        assertTrue(getBook.contains("JsonProperty"), getBook);
         assertTrue(Fixtures.read(dir.resolve("out/example/client/AddBookMutation.java")).contains("Object published"));
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
     }
@@ -693,6 +696,21 @@ class ClientGeneratorTest {
         assertFalse(Files.exists(dir.resolve("out/example/client")));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "java.util.Map<java.lang.String, ? extends java.util.List<String>>|java.util.Map< String,? extends  java.util.List< java.lang.String > >|@Nullable Map<String, ? extends List<String>>",
+        "Comparable<String>|java.lang.Comparable<java.lang.String>|@Nullable Comparable<String>",
+        "java.util.List<Number>|java.util.List<java.lang.Number>|@Nullable List<Number>",
+        "Thread.State|java.lang.Thread.State|Thread. @Nullable State"})
+    void fieldMappingsOfTheObjectsOfASelectionAgreeHoweverTheirTypeIsWritten(String type, String same, String component) {
+        writePublications("query Publication { publication { published } }");
+
+        ClientGenerator.generate(config(false, Map.of("Book.published", type, "Magazine.published", same)));
+
+        String source = Fixtures.read(dir.resolve("out/example/client/PublicationQuery.java"));
+        assertTrue(source.contains(component + " published"), source);
+    }
+
     @Test
     void fieldMappingsOfTheObjectsOfASelectionThatAgreeOrHaveAnAliasApply() {
         writePublications("""
@@ -1188,6 +1206,71 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"long", "Integer", "java.util.UUID", "byte[]", "java.util.List<java.lang.String[]>[][]",
+        "java.util.Map<java.lang.String, ?>", "java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>",
+        " java.util.Map < String , Object > "})
+    void aScalarMapsToAnyJavaType(String type) {
+        assertEquals(type.strip(), config(false, Map.of("JSON", type)).javaTypeOfScalar("JSON"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "java.util.List<java.lang.Long>|java.util.List<java.lang.Long>",
+        "java.util.Map<java.lang.String, ?>|java.util.Map<java.lang.String, ?>",
+        "java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>|java.util.Map<? super java.lang.Integer, java.util.List<? extends java.lang.Number>>",
+        "Comparable<String>|java.lang.Comparable<java.lang.String>",
+        "Number|java.lang.Number",
+        "Thread.State|java.lang.Thread$State",
+        "java.util.Map.Entry<String, int[]>|java.util.Map$Entry<java.lang.String, int[]>",
+        "java.util.List<java.lang.String[]>[][]|java.util.List<java.lang.String[]>[][]",
+        "byte[]|byte[]",
+        "java.time.Instant[]|java.time.Instant[]"})
+    void theTypeOfAScalarIsThatOfTheGeneratedComponent(String type, String expected) throws Exception {
+        Fixtures.write(dir, "schema.graphqls", "type Query { value: JSON, required: JSON!, many: [JSON!]! } scalar JSON");
+        Fixtures.write(dir, "ops/ops.graphql", "query Values { value required many }");
+
+        ClientGenerator.generate(config(false, Map.of("JSON", type)));
+
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")), Fixtures.read(dir.resolve("out/example/client/ValuesQuery.java")));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {dir.resolve("classes").toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals(List.of(expected, expected, "java.util.List<" + expected + ">"),
+                Arrays.stream(loader.loadClass("example.client.ValuesQuery").getRecordComponents())
+                    .map(component -> component.getGenericType().getTypeName()).toList());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a b", "java.util.", "class", "List<", "List<>", "List<String", "List<String>>", "Map<String,>", "String[",
+        "String) { } static { } record A(int", "String; int b", "List<?String>", "String/**/", "@Deprecated String",
+        "java.util.List<int>", "java.util.List<? extends int>", "java.util.List<? super boolean>", "int<String>"})
+    void aScalarMapsToNothingThatIsNotAJavaType(String type) throws Exception {
+        Map<String, String> scalars = Map.of("JSON", type);
+        assertThrows(IllegalArgumentException.class, () -> config(false, scalars));
+
+        Path resources = dir.resolve("cp");
+        Fixtures.write(resources, "META-INF/micronaut/graphql/scalars.properties", "# scalars\n" + type + "=JSON\n");
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, null)) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ClientGeneratorConfig.loadClasspathScalars(loader));
+            assertTrue(e.getMessage().startsWith("Invalid Java type in ") && e.getMessage().contains(" at line 2: "), e.getMessage());
+        }
+    }
+
+    @Test
+    void theFirstMappingOfAScalarOnTheClassPathWinsWhereverItsEntriesAre() throws Exception {
+        for (List<String> directories : List.of(List.of("a", "b"), List.of("z", "y"))) {
+            URL[] classPath = new URL[2];
+            for (int i = 0; i < 2; i++) {
+                Path resources = dir.resolve(directories.get(i));
+                Fixtures.write(resources, "META-INF/micronaut/graphql/scalars.properties", List.of("java.time.Instant", "java.util.Date").get(i) + "=Date\n");
+                classPath[i] = resources.toUri().toURL();
+            }
+            try (URLClassLoader loader = new URLClassLoader(classPath, null)) {
+                assertEquals(Map.of("Date", "java.time.Instant"), ClientGeneratorConfig.loadClasspathScalars(loader), directories.toString());
+            }
+        }
+    }
+
     @Test
     void uploadsAreRefusedInVariablesAndInputObjects() {
         Fixtures.write(dir, "schema.graphqls", """
@@ -1443,7 +1526,7 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
 
         ClientGenerator.generate(config(false, Map.of()));
-        assertFalse(Fixtures.read(pkg.resolve("BookBy.java")).contains("JsonInclude"));
+        assertTrue(Fixtures.read(pkg.resolve("BookBy.java")).contains("JsonInclude"));
     }
 
     public static final class StubEmitter implements ClientEmitter {

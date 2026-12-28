@@ -98,6 +98,13 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
     public abstract Property<String> getStyle();
 
     /**
+     * @return the compile classpath searched for {@code META-INF/micronaut/graphql/scalars.properties} descriptors
+     */
+    @InputFiles
+    @org.gradle.api.tasks.Classpath
+    public abstract ConfigurableFileCollection getScalarsClasspath();
+
+    /**
      * @return the directory of the generated sources
      */
     @OutputDirectory
@@ -145,6 +152,7 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
             parameters.getNullability().set(getNullability());
             parameters.getFailOnUnmappedScalars().set(getFailOnUnmappedScalars());
             parameters.getStyle().set(getStyle());
+            parameters.getScalarsClasspath().from(getScalarsClasspath());
             parameters.getBaseDirectory().set(getBaseDirectory());
         });
     }

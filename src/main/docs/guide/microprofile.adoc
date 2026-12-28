@@ -132,12 +132,12 @@ The table below summarizes what is supported and how it differs from a full CDI/
 |Mapped to `Long` and `LocalDateTime` scalars (rather than `BigInteger` and `DateTime`) by default; `micronaut.graphql.microprofile.scalars=microprofile` maps them as MicroProfile GraphQL does (see below)
 
 |Separate getter/setter nullability
-|Limited / differs
-|A getter and a setter cannot give a property a different nullability in the object type and the input type
+|Supported
+|A `@NonNull` on a getter applies to the object type only, and one on a setter or its parameter to the input type only; one on the field applies to both
 
 |Separate getter/setter formats
-|Limited / differs
-|A property has one format: a `@DateFormat` or `@NumberFormat` on its getter is that of the input type too, even if its setter has another
+|Supported
+|When a getter and a setter have a `@DateFormat` or `@NumberFormat` each, the getter's formats the field of the object type, and the setter's parses that of the input type and its `@DefaultValue`; a format on only one of them applies to both types
 
 |Arrays of primitives
 |Limited / differs

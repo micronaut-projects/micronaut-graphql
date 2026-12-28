@@ -17,6 +17,7 @@ package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
+import graphql.incremental.DeferPayload;
 import graphql.incremental.DelayedIncrementalPartialResult;
 import graphql.incremental.IncrementalExecutionResult;
 import graphql.incremental.IncrementalExecutionResultImpl;
@@ -58,6 +59,8 @@ final class Observations {
      * Whether the caller subscribed to the payloads, which then complete the observations.
      */
     private volatile boolean subscribed;
+    // guarded by payloadErrors: why the operation ended before its payloads did, if the final one says so
+    private @Nullable GraphQLRequestOutcome stopped;
     // guarded by this: the initial result, once there is one
     private @Nullable IncrementalExecutionResult initial;
     // guarded by this: what ended the payloads of each execution before there was an initial result
@@ -142,6 +145,7 @@ final class Observations {
             if (!payload.hasNext()) {
                 // the others are added once, and are not kept while the next is pending
                 added = payload;
+                stopped = stopped(payload);
             }
             if (payload.getIncremental() != null) {
                 for (IncrementalPayload item : payload.getIncremental()) {
@@ -153,12 +157,50 @@ final class Observations {
         }
     }
 
+    /**
+     * Reads from the final payload, as the caller gets it, whether it was made to end the operation:
+     * it then has an error for a deferred fragment as a whole, at the path of the fragment, and not
+     * the data of one. The error of a field, such as that of its own timeout, is at the path of the field.
+     *
+     * @return why the operation ended, or {@code null} if its fragments were all delivered
+     */
+    private static @Nullable GraphQLRequestOutcome stopped(DelayedIncrementalPartialResult last) {
+        if (last.getIncremental() != null) {
+            for (IncrementalPayload item : last.getIncremental()) {
+                GraphQLRequestOutcome outcome = stopped(item);
+                if (outcome != null) {
+                    return outcome;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable GraphQLRequestOutcome stopped(IncrementalPayload item) {
+        boolean delivered = item instanceof DeferPayload fragment && fragment.getData() != null;
+        if (delivered || item.getErrors() == null) {
+            return null;
+        }
+        for (GraphQLError error : item.getErrors()) {
+            boolean ofFragment = error.getPath() == null || error.getPath().equals(item.getPath());
+            if (ofFragment && error.getErrorType() == GraphQLErrorType.TIMEOUT) {
+                return GraphQLRequestOutcome.TIMEOUT;
+            }
+            if (ofFragment && error.getErrorType() == GraphQLErrorType.UNAVAILABLE) {
+                return GraphQLRequestOutcome.CANCELLED;
+            }
+        }
+        return null;
+    }
+
     private void completeWith(ExecutionResult first) {
         ExecutionResult whole;
+        GraphQLRequestOutcome ended;
         synchronized (payloadErrors) {
             whole = ExecutionResult.newExecutionResult().from(first).addErrors(payloadErrors).build();
+            ended = stopped;
         }
-        complete(GraphQLRequestOutcome.of(whole, null), whole, null);
+        complete(ended != null ? ended : GraphQLRequestOutcome.of(whole, null), whole, null);
     }
 
     /**

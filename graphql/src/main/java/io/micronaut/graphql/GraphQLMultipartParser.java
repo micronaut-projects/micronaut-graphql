@@ -23,6 +23,7 @@ import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -30,6 +31,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import static io.micronaut.http.HttpStatus.BAD_REQUEST;
 import static io.micronaut.http.HttpStatus.REQUEST_ENTITY_TOO_LARGE;
@@ -58,13 +61,23 @@ final class GraphQLMultipartParser {
         }
     }
 
-    static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body) {
+    /**
+     * Collects the parts of a request by name. The parts of a request that is rejected, or cancelled
+     * meanwhile, are released.
+     *
+     * @param body       the body of the request
+     * @param maxParts   the most parts that the request can have
+     * @param ioExecutor releases the parts, which blocks for a file on the disk: they arrive, and are
+     *                   cancelled, on threads that must not block
+     * @return the parts by name
+     */
+    static CompletableFuture<Map<String, CompletedPart>> collectParts(MultipartBody body, int maxParts, Executor ioExecutor) {
+        CollectedParts collected = new CollectedParts(maxParts, ioExecutor);
         return Flux.from(body)
-                .<Map<String, CompletedPart>>collect(LinkedHashMap::new, (map, part) -> {
-                    if (map.putIfAbsent(part.getName(), part) != null) {
-                        throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
-                    }
-                })
+                .doOnNext(collected::add)
+                .then(Mono.fromSupplier(() -> collected.parts))
+                .doOnError(e -> collected.release())
+                .doOnCancel(collected::release)
                 .onErrorMap(GraphQLMultipartParser::requestException)
                 .toFuture();
     }
@@ -203,6 +216,50 @@ final class GraphQLMultipartParser {
             return index;
         } catch (NumberFormatException _) {
             throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "Unknown multipart variable path: " + variablePath);
+        }
+    }
+
+    /**
+     * The parts of a request that have arrived.
+     */
+    private static final class CollectedParts {
+
+        private final Map<String, CompletedPart> parts = new LinkedHashMap<>();
+        private final int maxParts;
+        private final Executor ioExecutor;
+        private boolean released;
+
+        CollectedParts(int maxParts, Executor ioExecutor) {
+            this.maxParts = maxParts;
+            this.ioExecutor = ioExecutor;
+        }
+
+        synchronized void add(CompletedPart part) {
+            if (released) {
+                // it arrived as the request was cancelled
+                release(part);
+            } else if (parts.size() >= maxParts) {
+                release(part);
+                throw new GraphQLRequestException(BAD_REQUEST, "Multipart request has more than " + maxParts + " parts");
+            } else if (parts.putIfAbsent(part.getName(), part) != null) {
+                release(part);
+                throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
+            }
+        }
+
+        synchronized void release() {
+            released = true;
+            parts.values().forEach(this::release);
+            parts.clear();
+        }
+
+        private void release(CompletedPart part) {
+            try {
+                part.closeAsync(ioExecutor);
+            } catch (RejectedExecutionException _) {
+                // the server releases the part with the request. To close it here may block this
+                // thread, which Micronaut refuses with an exception
+            }
         }
     }
 }

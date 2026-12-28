@@ -109,26 +109,40 @@ final class GraphQLStreamWriter {
      */
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
         PropagatedContext context = PropagatedContext.getOrEmpty();
+        boolean streaming = result.getData() instanceof Publisher;
         Flux<Event<String>> events = results(result)
                 .map(next -> StreamErrors.signalled(context, () -> next(graphQLJsonSerializer.serialize(next))))
-                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))))
-                // the empty data field of a complete event is written as "data:", without which a
-                // client would not dispatch the event
-                .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
-        if (result.getData() instanceof Publisher) {
+                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))));
+        if (streaming) {
             // the server writes the status and the headers with the first element, and notices only
             // then that the client went away, so a source that is still quiet would not be cancelled
             events = events.startWith(keepAliveComment());
         }
-        if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
-            return events;
+        if (keepAlive != null && keepAlive.isPositive() && (streaming || hasPayloads(result))) {
+            events = keepAlive(events, keepAlive);
         }
-        Flux<Event<String>> stream = events;
+        // the empty data field of a complete event is written as "data:", without which a
+        // client would not dispatch the event; appended after keep-alive merge so no heartbeat
+        // can follow complete
+        return events.concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
+    }
+
+    /**
+     * @return whether more follows the initial result, such as fragments that are still fetched
+     */
+    private static boolean hasPayloads(ExecutionResult result) {
+        return result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null;
+    }
+
+    /**
+     * @return the events, with a comment at each interval until they end
+     */
+    private static Flux<Event<String>> keepAlive(Flux<Event<String>> events, Duration interval) {
         return Flux.defer(() -> {
             Sinks.Empty<Void> done = Sinks.empty();
-            return stream
+            return events
                     .doFinally(signal -> done.tryEmitEmpty())
-                    .mergeWith(Flux.interval(keepAlive, keepAlive)
+                    .mergeWith(Flux.interval(interval, interval)
                             // a client that reads slowly misses heartbeats rather than results
                             .onBackpressureDrop()
                             .map(tick -> keepAliveComment())

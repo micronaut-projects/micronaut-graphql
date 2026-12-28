@@ -11,5 +11,6 @@ public enum Genre {
    * Science books, 50% off
    */
   SCIENCE,
+  @com.fasterxml.jackson.annotation.JsonProperty("default")
   default_
 }

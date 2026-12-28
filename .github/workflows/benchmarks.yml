@@ -14,7 +14,9 @@ on:
     paths:
       - 'graphql/**'
       - 'graphql-annotations/**'
+      - 'graphql-client/**'
       - 'graphql-processor/**'
+      - 'graphql-scalars/**'
       - 'benchmarks/**'
       - 'buildSrc/**'
       - 'gradle/**'

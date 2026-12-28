@@ -254,16 +254,18 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         if (fetches != null && fetchState.hasDeferred() && fetchState.removeDeferred(parameters.getExecutionStepInfo().getPath())) {
             return environment -> fetchDeferred(dataFetcher, environment, fetches);
         }
-        boolean subscription = parameters.getExecutionContext().isSubscriptionOperation();
+        // the publisher of the root field gives the events. That of a field of an event gives its value
+        boolean source = fetches != null && parameters.getExecutionContext().isSubscriptionOperation()
+                && parameters.getExecutionStepInfo().getPath().getLevel() == 1;
         DataFetcher<?> fetcher = dataFetcher;
         if (fetches != null && !parameters.isTrivialDataFetcher()) {
-            fetcher = environment -> fetches.track(dataFetcher.get(environment), !subscription);
+            fetcher = environment -> fetch(dataFetcher, environment, fetches, !source);
         }
-        if (fetches != null && subscription && parameters.getExecutionStepInfo().getPath().getLevel() == 1) {
+        if (source) {
             // only the executor, which holds the fetches, reports the failure that is recorded
-            DataFetcher<?> source = fetcher;
+            DataFetcher<?> events = fetcher;
             GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
-            return environment -> recordingFailure(source.get(environment), context);
+            return environment -> recordingFailure(events.get(environment), context);
         }
         return fetcher;
     }
@@ -321,11 +323,28 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     private static CompletionStage<?> fetchDeferred(DataFetcher<?> dataFetcher, DataFetchingEnvironment environment,
                                                     InFlightFetches fetches) throws Exception {
         try {
-            Object value = fetches.track(dataFetcher.get(environment), true);
+            Object value = fetch(dataFetcher, environment, fetches, true);
             return value instanceof CompletionStage<?> stage ? stage : CompletableFuture.completedFuture(value);
         } catch (Error e) {
             return CompletableFuture.failedFuture(e);
         }
+    }
+
+    /**
+     * Calls a data fetcher and registers its pending value. The future that a publisher is turned
+     * into is the field's alone, so that a timeout of the field cancels the subscription.
+     */
+    private static @Nullable Object fetch(DataFetcher<?> dataFetcher, DataFetchingEnvironment environment,
+                                          InFlightFetches fetches, boolean convertPublishers) throws Exception {
+        Object value = dataFetcher.get(environment);
+        Object tracked = fetches.track(value, convertPublishers);
+        if (tracked != value && tracked instanceof CompletableFuture<?> converted) {
+            FieldFetch fetch = FieldFetch.current(environment);
+            if (fetch != null) {
+                fetch.own(converted);
+            }
+        }
+        return tracked;
     }
 
     /**

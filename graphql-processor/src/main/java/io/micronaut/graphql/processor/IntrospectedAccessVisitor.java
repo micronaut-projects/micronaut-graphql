@@ -22,6 +22,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
@@ -75,9 +76,11 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         }
         Map<String, Set<String>> methodAccess = new HashMap<>();
         Map<String, Set<String>> fieldAccess = new HashMap<>();
-        index(hierarchy, methodAccess, fieldAccess);
+        Map<String, Set<String>> ctorParamAccess = new HashMap<>();
+        index(hierarchy, methodAccess, fieldAccess, ctorParamAccess);
         for (PropertyElement property : element.getBeanProperties()) {
-            if (!access(property.getAnnotationMetadata()).containsAll(declaredAccess(methodAccess, fieldAccess, property.getName()))) {
+            if (!access(property.getAnnotationMetadata()).containsAll(
+                    declaredAccess(methodAccess, fieldAccess, ctorParamAccess, property.getName()))) {
                 return;
             }
         }
@@ -85,11 +88,12 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
     }
 
     /**
-     * Indexes, once for a type, the access annotations of the methods without parameters and of
-     * the fields declared in its hierarchy by their names.
+     * Indexes, once for a type, the access annotations of the methods without parameters, the
+     * fields, and the primary constructor parameters (for record components and Kotlin properties)
+     * declared in its hierarchy by their names.
      */
     private static void index(Set<ClassElement> hierarchy, Map<String, Set<String>> methodAccess,
-                              Map<String, Set<String>> fieldAccess) {
+                              Map<String, Set<String>> fieldAccess, Map<String, Set<String>> ctorParamAccess) {
         for (ClassElement current : hierarchy) {
             for (MethodElement method : current.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared())) {
                 if (method.getParameters().length == 0) {
@@ -100,16 +104,26 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
                 for (FieldElement field : current.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared())) {
                     fieldAccess.computeIfAbsent(field.getName(), name -> new HashSet<>()).addAll(access(field.getDeclaredMetadata()));
                 }
+                current.getPrimaryConstructor().ifPresent(constructor -> indexParameters(constructor, ctorParamAccess));
+            }
+        }
+    }
+
+    private static void indexParameters(MethodElement constructor, Map<String, Set<String>> ctorParamAccess) {
+        for (ParameterElement parameter : constructor.getParameters()) {
+            Set<String> found = access(parameter.getDeclaredMetadata());
+            if (!found.isEmpty()) {
+                ctorParamAccess.computeIfAbsent(parameter.getName(), name -> new HashSet<>()).addAll(found);
             }
         }
     }
 
     /**
-     * @return the access annotations of the getters, record accessors and fields of a property in
-     * a hierarchy, as the fetcher finds them by reflection
+     * @return the access annotations of the getters, record accessors, fields, and constructor
+     * parameters of a property in a hierarchy, as the fetcher finds them by reflection
      */
     private static Set<String> declaredAccess(Map<String, Set<String>> methodAccess, Map<String, Set<String>> fieldAccess,
-                                              String propertyName) {
+                                              Map<String, Set<String>> ctorParamAccess, String propertyName) {
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> found = new HashSet<>();
@@ -117,6 +131,7 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
             found.addAll(methodAccess.getOrDefault(accessor, Set.of()));
         }
         found.addAll(fieldAccess.getOrDefault(propertyName, Set.of()));
+        found.addAll(ctorParamAccess.getOrDefault(propertyName, Set.of()));
         return found;
     }
 

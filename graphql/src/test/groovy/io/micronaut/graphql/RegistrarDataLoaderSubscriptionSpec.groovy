@@ -159,9 +159,9 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         context.close()
     }
 
-    void "an event does not get the value that an earlier one loads after it has begun, with #mode dispatching"() {
+    void "an event does not get the value that an earlier one loads after it has begun, with #mode dispatching and #configuration"() {
         given:
-        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC] + configuration)
         Registrar registrar = context.getBean(Registrar)
         Api api = context.getBean(Api)
         BlockingQueue<ExecutionResult> received = new LinkedBlockingQueue<>()
@@ -203,8 +203,12 @@ class RegistrarDataLoaderSubscriptionSpec extends Specification {
         subscription?.dispose()
         context.close()
 
-        where:
-        mode << ["level", "chaining", "exhausted"]
+        where: "also with a field timeout, which wraps the data fetchers that see the loaders of the event"
+        mode        | configuration
+        "level"     | [:]
+        "chaining"  | [:]
+        "exhausted" | [:]
+        "level"     | ["graphql.execution.field-timeout": "30s"]
     }
 
     void "a load that its resolver does not wait for completes once its event ends, with #mode dispatching"() {

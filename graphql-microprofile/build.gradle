@@ -30,7 +30,7 @@ dependencies {
     // the access annotations of the APIs and the model classes
     testImplementation(mnSecurity.micronaut.security.annotations)
     // the Continuation of the stubs that kapt writes for suspend functions
-    testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
+    testImplementation(mn.kotlin.stdlib)
 }
 
 tasks.withType(Test).configureEach {

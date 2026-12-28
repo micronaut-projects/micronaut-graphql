@@ -138,7 +138,9 @@ def mergeJmhServices = tasks.register("mergeJmhServices") {
             }
         }
         File dir = mergedServices.get().dir("META-INF/services").asFile
-        project.delete(dir)
+        if (dir.exists()) {
+            dir.deleteDir()
+        }
         dir.mkdirs()
         services.each { name, lines -> new File(dir, name).text = lines.join("\n") + "\n" }
     }

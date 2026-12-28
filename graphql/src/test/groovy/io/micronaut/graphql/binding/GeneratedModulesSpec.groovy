@@ -109,6 +109,28 @@ class GeneratedModulesSpec extends Specification {
         registry.getTypeOrNull("Query").fieldDefinitions*.name == ["explicit"]
     }
 
+    void "a bean that is listed without a resolver is scanned, in case it has one by now"() {
+        given: "a module that was compiled before the bean had its first resolver method"
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
+        GraphQLModules module = module("app", [:], [
+                resolver(GeneratedApi, "books", ["java.lang.String"], "query", null, "books"),
+                resolver(GeneratedApi, "books", [], "query", null, "allBooks"),
+                resolver(GeneratedApi, "length", [String.name], null, "Book", "length"),
+                resolver(ProxiedApi, "proxied", [], "query", null, "proxied")],
+                [GeneratedApi.name, ProxiedApi.name, UnlistedApi.name])
+
+        when:
+        List scanned = binder(context, wiring).bind([module])
+
+        then:
+        scanned*.beanType == [UnlistedApi]
+        graphQL("type Query { unlisted: String } type Book { length: Int }", wiring).execute("{ unlisted }").data == [unlisted: "unlisted"]
+
+        cleanup:
+        context.close()
+    }
+
     void "the resolver methods that the generated classes list are bound without scanning their beans"() {
         given:
         ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
@@ -151,16 +173,18 @@ class GeneratedModulesSpec extends Specification {
         GraphQLModules module = module("app", [:], [
                 resolver(GeneratedApi, "books", ["java.lang.String"], "query", null, "books"),
                 resolver(GeneratedApi, "books", [], "query", null, "allBooks"),
-                resolver(ProxiedApi, "removed", [], "query", null, "removed")],
+                resolver(GeneratedApi, "length", [String.name], null, "Book", "length"),
+                resolver(ProxiedApi, "removed", [], "query", null, "removed"),
+                resolver(UnlistedApi, "unlisted", [], "query", null, "unlisted")],
                 [GeneratedApi.name, ProxiedApi.name, UnlistedApi.name])
 
         when:
         List scanned = binder(context, wiring).bind([module])
 
-        then: "the bean whose listed method is gone is scanned, and a listed bean with no resolver methods is not"
+        then: "only the bean whose listed method is gone is scanned"
         scanned.size() == 1
         ProxiedApi.isAssignableFrom(scanned[0].beanType)
-        wiring.build().dataFetchers["Query"].keySet() == ["books", "allBooks", "proxied"] as Set
+        wiring.build().dataFetchers["Query"].keySet() == ["books", "allBooks", "proxied", "unlisted"] as Set
 
         cleanup:
         context.close()
@@ -173,7 +197,9 @@ class GeneratedModulesSpec extends Specification {
         GraphQLModules module = module("app", [:], [
                 resolver(GeneratedApi, "books", ["java.lang.String"], "query", null, "books"),
                 resolver(GeneratedApi, "books", [], "query", null, "allBooks"),
-                resolver(ProxiedApi, "proxied", ["java.lang.String"], "query", null, "proxied")],
+                resolver(GeneratedApi, "length", [String.name], null, "Book", "length"),
+                resolver(ProxiedApi, "proxied", ["java.lang.String"], "query", null, "proxied"),
+                resolver(UnlistedApi, "unlisted", [], "query", null, "unlisted")],
                 [GeneratedApi.name, ProxiedApi.name, UnlistedApi.name])
 
         when:
@@ -182,7 +208,7 @@ class GeneratedModulesSpec extends Specification {
         then: "the method is bound as it is now, by the scan of its bean"
         scanned.size() == 1
         ProxiedApi.isAssignableFrom(scanned[0].beanType)
-        wiring.build().dataFetchers["Query"].keySet() == ["books", "allBooks", "proxied"] as Set
+        wiring.build().dataFetchers["Query"].keySet() == ["books", "allBooks", "proxied", "unlisted"] as Set
 
         cleanup:
         context.close()

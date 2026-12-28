@@ -46,6 +46,7 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import org.dataloader.BatchLoaderEnvironment
 import org.dataloader.DataLoader
+import reactor.core.publisher.Flux
 import spock.lang.Specification
 
 import java.util.concurrent.CompletionException
@@ -164,6 +165,81 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         GraphQLRequestOutcome.TIMEOUT      | StatusCode.ERROR
         GraphQLRequestOutcome.REJECTED     | StatusCode.ERROR
         GraphQLRequestOutcome.CANCELLED    | StatusCode.UNSET
+    }
+
+    void "the span of a field whose data fetcher still blocks ends with a request that is over: #outcome"() {
+        given:
+        def state = instrumentation.createState(null)
+        def observation = instrumentation.observe(GraphQLRequest.builder("{ ticks }").build())
+        instrumentation.beginExecution(executionParameters(observation), state)
+        def fetch = instrumentation.beginFieldFetching(parameters(), state)
+
+        when: "the request is over, and the data fetcher has not returned"
+        observation.complete(outcome, null, new RuntimeException())
+
+        then: "no span is left open, and that of the field ends first"
+        spans.finishedSpanItems.size() == 2
+        spans.finishedSpanItems[0].parentSpanId == spans.finishedSpanItems[1].spanId
+
+        when: "the data fetcher returns after all"
+        fetch.onCompleted("late", null)
+
+        then:
+        spans.finishedSpanItems.size() == 2
+
+        where:
+        outcome << [GraphQLRequestOutcome.TIMEOUT, GraphQLRequestOutcome.CANCELLED]
+    }
+
+    void "the span of a field that begins as its request ends is not left open"() {
+        given:
+        def state = instrumentation.createState(null)
+        def observation = instrumentation.observe(GraphQLRequest.builder("{ ticks }").build())
+        instrumentation.beginExecution(executionParameters(observation), state)
+        observation.complete(GraphQLRequestOutcome.TIMEOUT, null, new RuntimeException())
+
+        when:
+        instrumentation.beginFieldFetching(parameters(), state)
+
+        then:
+        spans.finishedSpanItems.size() == 2
+    }
+
+    void "the span of a field of an event ends once the field has a value, or else with the subscription"() {
+        given: "a subscription whose result, the stream of its events, is complete, and with it its request"
+        def state = instrumentation.createState(null)
+        def observation = instrumentation.observe(GraphQLRequest.builder("subscription { ticks }").build())
+        def execution = executionParameters(observation)
+        def result = ExecutionResult.newExecutionResult().data(Flux.never()).build()
+        instrumentation.beginExecution(execution, state).onCompleted(result, null)
+        result = instrumentation.instrumentExecutionResult(result, execution, state).join()
+        def events = Flux.from(result.getData()).subscribe()
+        observation.complete(GraphQLRequestOutcome.SUCCESS, result, null)
+
+        when:
+        def first = instrumentation.beginFieldFetching(parameters(), state)
+
+        then: "only the span of the request has ended"
+        spans.finishedSpanItems.size() == 1
+
+        when:
+        first.onCompleted("value", null)
+
+        then:
+        spans.finishedSpanItems.size() == 2
+
+        when: "the client goes away while a field of the next event is fetched"
+        instrumentation.beginFieldFetching(parameters(), state)
+        events.dispose()
+
+        then:
+        spans.finishedSpanItems.size() == 3
+
+        when: "a field begins as the client goes away"
+        instrumentation.beginFieldFetching(parameters(), state)
+
+        then:
+        spans.finishedSpanItems.size() == 4
     }
 
     void "a failed batch records the type of its exception, without its message"() {

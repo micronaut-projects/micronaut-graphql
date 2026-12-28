@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -149,7 +150,7 @@ final class ResolverMethodBinder {
         if (!checkAccess()) {
             return false;
         }
-        ClassElement returned = method.getGenericReturnType();
+        ClassElement returned = method.isSuspend() ? JavaTypes.unwrapSuspendResult(method) : method.getGenericReturnType();
         if (JavaTypes.isBlockingFuture(returned)) {
             reporter.fail("A resolver method cannot return a Future that is not a CompletionStage, as it cannot be awaited"
                     + " without blocking. Return a CompletionStage, or the value itself", method);
@@ -176,13 +177,16 @@ final class ResolverMethodBinder {
     private boolean checkAccess() {
         AnnotationMetadata declared = method.getDeclaredMetadata();
         AnnotationMetadata bean = method.getOwningType().getDeclaredMetadata();
-        if (AccessAnnotations.hasExpression(declared) || AccessAnnotations.hasExpression(bean)) {
+        // with what the bean inherits, if that decides. @DenyAll does before any other annotation is read
+        AnnotationMetadata deciding = AccessAnnotations.deciding(method);
+        List<AnnotationMetadata> read = deciding.hasStereotype(JavaTypes.DENY_ALL) ? List.of(declared, bean) : List.of(declared, bean, deciding);
+        if (read.stream().anyMatch(AccessAnnotations::hasExpression)) {
             // the rules of a resolver are checked for each field, against the roles of the user
             reporter.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
                     + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
             return false;
         }
-        if (AccessAnnotations.isMixed(declared) || AccessAnnotations.isMixed(bean)) {
+        if (read.stream().anyMatch(AccessAnnotations::isMixed)) {
             // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
             // A @Secured with other values, even only some of the roles, is declared of its own
             reporter.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
@@ -242,7 +246,7 @@ final class ResolverMethodBinder {
      * @param parameter a parameter that is not the {@code @Source}
      */
     private boolean checkParameter(ParameterElement parameter) {
-        if (batched && !JavaTypes.isBatchEnvironment(parameter.getGenericType())) {
+        if (batched && (parameter.hasAnnotation(Argument.class) || !JavaTypes.isBatchEnvironment(parameter.getGenericType()))) {
             reporter.fail("A @Batched method takes no field arguments. Its parameters are the @Source list and,"
                     + " optionally, a GraphQLRequest, Locale, HttpRequest, Authentication or other Principal, or BatchLoaderEnvironment", parameter);
             return false;
@@ -255,7 +259,13 @@ final class ResolverMethodBinder {
     }
 
     private boolean isArgument(ParameterElement parameter) {
-        return !batched && !parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType());
+        if (batched || parameter.hasAnnotation(ContextValue.class)) {
+            return false;
+        }
+        ClassElement type = parameter.getGenericType();
+        // as the runtime reads it: an explicit @Argument is an argument, except that of a DataLoader, which names the loader
+        return parameter.hasAnnotation(Argument.class) && !JavaTypes.isNamed(type, JavaTypes.DATA_LOADER)
+                || !JavaTypes.isEnvironment(type);
     }
 
     /**
@@ -307,7 +317,13 @@ final class ResolverMethodBinder {
         String explicitType = method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElse(null);
         String typeName = explicitType != null ? explicitType : JavaTypes.graphQLName(sourceType);
         if (explicitType == null) {
-            method.annotate(Field.class, builder -> builder.member("type", typeName));
+            AnnotationValue<Field> existing = method.getAnnotation(Field.class);
+            method.annotate(Field.class, builder -> {
+                if (existing != null) {
+                    existing.stringValue().ifPresent(builder::value);
+                }
+                builder.member("type", typeName);
+            });
         }
         return new ResolverBinding(kind, method.getOwningType(), method, typeName, fieldName, source, sourceType,
                 batched, parameters.arguments());

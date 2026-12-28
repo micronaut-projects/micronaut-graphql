@@ -173,6 +173,18 @@ class GraphQLApiBindingTest {
     }
 
     @Test
+    void constraintViolationPathsNameTheInputFieldOfAConstructorParameterAsItsPropertyDoes() {
+        Map<String, Object> response = execute("mutation { addNotice(notice: {message: \" \"}) }");
+
+        Map<?, ?> error = (Map<?, ?>) ((List<?>) response.get("errors")).get(0);
+        Map<?, ?> extensions = (Map<?, ?>) error.get("extensions");
+        assertEquals(List.of("notice.message"),
+                ((List<?>) extensions.get("violations")).stream().map(v -> ((Map<?, ?>) v).get("path")).toList(),
+                String.valueOf(error));
+        assertEquals(Map.of("addNotice", "Closed"), data("mutation { addNotice(notice: {message: \"Closed\"}) }"));
+    }
+
+    @Test
     void constraintViolationPathsFollowAnOptionalArgument() {
         Map<String, Object> response = execute("""
                 mutation {

@@ -109,7 +109,8 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                 complexity,
                 maxComplexity,
                 exceeds(complexity, maxComplexity),
-                observeOnlyComplexity);
+                observeOnlyComplexity,
+                ctx.getExecutionInput());
     }
 
     private static boolean exceeds(@Nullable Integer value, @Nullable Integer limit) {

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.ExecutionInput;
 import graphql.language.OperationDefinition;
 import org.jspecify.annotations.Nullable;
 
@@ -33,6 +34,15 @@ import java.util.Objects;
  * @param maxComplexity         the configured maximum complexity, or {@code null} if disabled
  * @param complexityExceeded    whether the measured complexity exceeded {@code maxComplexity}
  * @param complexityObserveOnly whether complexity enforcement is in observe-only mode
+ * @param executionInput        the input of the measured execution. Its {@code GraphQLContext} tells
+ *                              which request was measured: the default {@link GraphQLExecutor},
+ *                              which also serves HTTP and WebSocket, puts the {@link GraphQLRequest}
+ *                              into it and, for a request over HTTP or WebSocket, the
+ *                              {@code HttpRequest}. Both can be missing if the application calls the
+ *                              {@code GraphQL} bean itself, with an input of its own. A listener that
+ *                              keeps the measurement keeps the input too. {@link #toString()} leaves
+ *                              the input out, as its variables may hold what a log must not; code that
+ *                              writes the record out in another way has to leave it out itself.
  * @since 6.0.0
  */
 public record GraphQLProtectionMeasurement(
@@ -45,7 +55,8 @@ public record GraphQLProtectionMeasurement(
         @Nullable Integer complexity,
         @Nullable Integer maxComplexity,
         boolean complexityExceeded,
-        boolean complexityObserveOnly
+        boolean complexityObserveOnly,
+        ExecutionInput executionInput
 ) {
 
     /**
@@ -53,5 +64,20 @@ public record GraphQLProtectionMeasurement(
      */
     public GraphQLProtectionMeasurement {
         Objects.requireNonNull(operationType, "operationType");
+        Objects.requireNonNull(executionInput, "executionInput");
+    }
+
+    @Override
+    public String toString() {
+        return "GraphQLProtectionMeasurement[operationName=" + operationName
+                + ", operationType=" + operationType
+                + ", depth=" + depth
+                + ", maxDepth=" + maxDepth
+                + ", depthExceeded=" + depthExceeded
+                + ", depthObserveOnly=" + depthObserveOnly
+                + ", complexity=" + complexity
+                + ", maxComplexity=" + maxComplexity
+                + ", complexityExceeded=" + complexityExceeded
+                + ", complexityObserveOnly=" + complexityObserveOnly + ']';
     }
 }

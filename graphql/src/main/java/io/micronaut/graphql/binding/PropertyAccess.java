@@ -19,19 +19,29 @@ import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
+import java.lang.reflect.RecordComponent;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -87,25 +97,33 @@ public final class PropertyAccess {
 
     /**
      * Whether a property of a type has an access annotation that restricts it, as the class
-     * declares it: on its getter, its record accessor or its field, in the type, a superclass or
-     * an interface, or else on the type, a superclass or an interface, unless the property's own
-     * annotation permits everyone. It finds what the introspection of a type may not carry, such as one
-     * generated without annotation metadata, or that excludes the property.
+     * declares it: on its getter, its record accessor, its field or a constructor parameter of its
+     * name, in the type, a superclass or an interface, or else on the type, a superclass or an
+     * interface, unless the property's own annotation permits everyone. It finds what the
+     * introspection of a type may not carry, such as one generated without annotation metadata, or
+     * that excludes the property.
      *
-     * <p>It reads the declared methods and fields of the type, and their annotations, by
-     * reflection, which a native image may not allow for a type that is not registered for
-     * reflection: it then throws a {@link LinkageError}.</p>
+     * <p>It reads the declared methods, fields and constructors of the type and its superclasses,
+     * and their annotations, by reflection. In a native image, the {@link AccessAnnotationsFeature}
+     * registers those of the types with an access annotation. It throws a {@link LinkageError} if they
+     * cannot be read, as they name a missing class, or the image was built without the feature.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
-     * @param checked      a supertype whose access annotations, and those of its supertypes, are
-     *                     checked otherwise, so that only those that the type adds count, or
-     *                     {@code null} if there is none
+     * @param checked      the property of the introspection of a supertype whose access annotations,
+     *                     and those of its supertypes, are checked otherwise, so that only those that
+     *                     the type adds count, or {@code null} if there is none
      * @return whether an access annotation restricts the property
      */
-    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable Class<?> checked) {
-        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked);
-        Access own = Access.NONE;
+    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable BeanProperty<?, ?> checked) {
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            ImageAccessAnnotations.check();
+        }
+        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked.getDeclaringBean().getBeanType());
+        // the introspection of the supertype may have an annotation of the property that it does not
+        // declare, which takes precedence too, whatever it says
+        Access own = checked != null && AccessRule.ofProperty(checked.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA).isPresent()
+                ? Access.PERMITTED : Access.NONE;
         Access added = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
@@ -124,10 +142,21 @@ public final class PropertyAccess {
     }
 
     /**
-     * @return the access of the annotations on the getters, record accessor and field of a
-     * property that a class itself declares
+     * @return the access of the annotations on the getters, record accessor, field and constructor
+     * parameters of a property that a class itself declares
      */
     private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+        try {
+            return memberAccess(type, propertyName, accessors);
+        } catch (LinkageError e) {
+            if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
+                return Access.NONE;
+            }
+            throw e;
+        }
+    }
+
+    private static Access memberAccess(Class<?> type, String propertyName, Set<String> accessors) {
         Access declared = Access.NONE;
         for (Method method : type.getDeclaredMethods()) {
             if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
@@ -137,12 +166,69 @@ public final class PropertyAccess {
         if (type.isInterface()) {
             return declared;
         }
+        if (type.isRecord()) {
+            for (RecordComponent component : recordComponents(type)) {
+                if (component.getName().equals(propertyName)) {
+                    declared = declared.and(access(component));
+                }
+            }
+        }
         for (Field field : type.getDeclaredFields()) {
             if (field.getName().equals(propertyName)) {
                 declared = declared.and(access(field));
             }
         }
-        return declared;
+        return isRestrictedByConstructor(type, propertyName) ? Access.RESTRICTED : declared;
+    }
+
+    private static RecordComponent[] recordComponents(Class<?> type) {
+        try {
+            return type.getRecordComponents();
+        } catch (Error e) {
+            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof LinkageError || e instanceof VirtualMachineError)) {
+                // the error of its own that an image has for a record that is not registered, which has
+                // no access annotation then
+                return new RecordComponent[0];
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * @return whether an access annotation restricts a parameter of the name of the property in a
+     * constructor that a class itself declares: Kotlin gives an annotation of a property in the
+     * constructor to the parameter. A restricted parameter whose name is not known may set any
+     * property.
+     */
+    private static boolean isRestrictedByConstructor(Class<?> type, String propertyName) {
+        for (Constructor<?> constructor : type.getDeclaredConstructors()) {
+            Parameter[] parameters = constructor.getParameters();
+            for (int i = 0; i < parameters.length; i++) {
+                if (access(parameters[i]) == Access.RESTRICTED) {
+                    String name = parameterName(type, parameters, i);
+                    if (name == null || name.equals(propertyName)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the name of a restricted parameter of a constructor, which the class file has only if
+     * the compiler was told so, but the introspection of the class always has, or {@code null} if
+     * neither tells
+     */
+    private static @Nullable String parameterName(Class<?> type, Parameter[] parameters, int index) {
+        if (parameters[index].isNamePresent()) {
+            return parameters[index].getName();
+        }
+        Argument<?>[] arguments = BeanIntrospector.SHARED.findIntrospection(type)
+                .map(BeanIntrospection::getConstructorArguments).orElse(Argument.ZERO_ARGUMENTS);
+        return arguments.length == parameters.length
+                && of(arguments[index].getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null
+                ? arguments[index].getName() : null;
     }
 
     /**
@@ -167,14 +253,14 @@ public final class PropertyAccess {
     }
 
     /**
-     * @param element a type, a method or a field
+     * @param element a type, a method, a record component or a field
      * @return the access that its annotations set
      */
     static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
         // not those that a class inherits, which are those of its superclass
         for (Annotation annotation : element.getDeclaredAnnotations()) {
-            access = access.and(access(annotation.annotationType()));
+            access = access.and(access(annotation, new HashSet<>()));
         }
         return access;
     }
@@ -185,6 +271,30 @@ public final class PropertyAccess {
      */
     static Access access(Class<? extends Annotation> annotationType) {
         return access(annotationType, new HashSet<>());
+    }
+
+    private static Access access(Annotation annotation, Set<Class<?>> seen) {
+        Class<? extends Annotation> annotationType = annotation.annotationType();
+        if (annotationType.getName().equals(AccessRule.SECURED)) {
+            return securedAccess(annotation);
+        }
+        return access(annotationType, seen);
+    }
+
+    private static Access securedAccess(Annotation annotation) {
+        try {
+            Object raw = annotation.annotationType().getMethod("value").invoke(annotation);
+            if (raw instanceof String[] values) {
+                // may name a rule twice
+                List<String> rules = Arrays.asList(values);
+                if (!rules.contains(AccessRule.DENY_ALL_RULE) && rules.contains(AccessRule.IS_ANONYMOUS)) {
+                    return Access.PERMITTED;
+                }
+            }
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            // treat unreadable @Secured conservatively as restricted
+        }
+        return Access.RESTRICTED;
     }
 
     /**
@@ -203,7 +313,7 @@ public final class PropertyAccess {
         }
         Access access = Access.NONE;
         for (Annotation meta : annotationType.getAnnotations()) {
-            access = access.and(access(meta.annotationType(), seen));
+            access = access.and(access(meta, seen));
         }
         return access;
     }

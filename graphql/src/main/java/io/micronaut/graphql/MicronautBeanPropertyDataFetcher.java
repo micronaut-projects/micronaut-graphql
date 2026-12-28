@@ -20,7 +20,8 @@ import graphql.schema.DataFetcherFactory;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
-import graphql.schema.PropertyDataFetcher;
+import graphql.schema.SingletonPropertyDataFetcher;
+import io.micronaut.aop.Intercepted;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
@@ -80,7 +81,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     private static final ClassValue<IntrospectedFields> FIELDS = new ClassValue<>() {
         @Override
         protected IntrospectedFields computeValue(Class<?> type) {
-            return BeanIntrospector.SHARED.findIntrospection(type)
+            return BeanIntrospector.SHARED.findIntrospection(unwrapProxy(type))
                     .map(MicronautBeanPropertyDataFetcher::fields)
                     .orElseGet(() -> new IntrospectedFields(Map.of(), Set.of(), Set.of(), false, new ConcurrentHashMap<>()));
         }
@@ -172,7 +173,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         if (propertyValue != UNRESOLVED) {
             return (T) unwrap(propertyValue);
         }
-        return (T) unwrap(PropertyDataFetcher.fetching(propertyName).get(fieldDefinition, source, environmentSupplier));
+        return (T) unwrap(SingletonPropertyDataFetcher.singleton().get(fieldDefinition, source, environmentSupplier));
     }
 
     @Override
@@ -235,6 +236,18 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     /**
+     * @return the class that a proxy of Micronaut extends, whose introspection is that of the type
+     */
+    private static Class<?> unwrapProxy(Class<?> type) {
+        Class<?> current = type;
+        while (Intercepted.class.isAssignableFrom(current) && current.getSuperclass() != null
+                && current.getSuperclass() != Object.class) {
+            current = current.getSuperclass();
+        }
+        return current;
+    }
+
+    /**
      * The properties that the fields of a class are bound to, each by the nearest class of the
      * index that binds it: the class itself, else its superclasses, nearest first, else its
      * interfaces, breadth first. A property is read through the introspection of the class, or,
@@ -283,7 +296,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         if (introspected != type) {
             // the introspection of a supertype does not tell what the class adds, such as an
             // access annotation on a getter that it overrides
-            PropertyAccess added = restricted(type, property.getName(), introspected,
+            PropertyAccess added = restricted(type, property.getName(), property,
                     "the property is read through the introspection of " + introspected.getName());
             if (added != null) {
                 return added;
@@ -302,7 +315,11 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         // the introspection decides it, by a rule that permits everyone, or as the annotation
         // processor checked, so nothing is to be looked for by reflection
         if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
-            access = restricted(introspection.getBeanType(), property.getName(), null, "its introspection does not carry the annotation");
+            Class<?> type = introspection.getBeanType();
+            String reason = "its introspection does not carry the annotation";
+            // Kotlin gives an annotation of a property in the constructor to the parameter
+            access = PropertyAccess.of(argument(property), AnnotationMetadata.EMPTY_METADATA) != null
+                    ? denied(type, property.getName(), reason) : restricted(type, property.getName(), null, reason);
         }
         return access;
     }
@@ -311,7 +328,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * @return the annotation metadata of the primary constructor's argument of the same name as a
      * property, where Kotlin puts the annotations of a {@code val} of a data class, or none
      */
-    private static AnnotationMetadata argument(BeanProperty<Object, Object> property) {
+    private static AnnotationMetadata argument(BeanProperty<?, ?> property) {
         for (Argument<?> argument : property.getDeclaringBean().getConstructorArguments()) {
             if (argument.getName().equals(property.getName())) {
                 return argument.getAnnotationMetadata();
@@ -449,8 +466,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         Map<String, AnnotationMetadata> arguments = new HashMap<>();
         for (Argument<?> argument : introspection.getConstructorArguments()) {
             AnnotationMetadata metadata = argument.getAnnotationMetadata();
-            if (metadata.hasAnnotation(GraphQLName.class) || FormattedValues.isFormatted(metadata)
-                    || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
+            if (metadata.hasAnnotation(GraphQLIgnore.class) || metadata.hasAnnotation(GraphQLName.class)
+                    || FormattedValues.isFormatted(metadata) || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
                 arguments.put(argument.getName(), metadata);
             }
         }
@@ -458,19 +475,21 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     /**
-     * @param checked the supertype whose access annotations are checked otherwise, if any
+     * @param checked the property of the introspection of a supertype, whose access annotations are
+     *                checked otherwise, if any
      * @return the rule that denies the property to every user if an access annotation that the
      * introspection may not carry restricts it, which is looked for by reflection, or if that
      * cannot be told, as the reflection metadata of the type is missing; otherwise {@code null}
      */
-    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName, @Nullable Class<?> checked, String reason) {
+    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName,
+                                                       @Nullable BeanProperty<?, ?> checked, String reason) {
         try {
             return PropertyAccess.isRestricted(type, propertyName, checked) ? denied(type, propertyName, reason) : null;
         } catch (LinkageError e) {
             LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
-                    + " looked for as {} is not registered for reflection: it is denied to every user. Compile the type with"
-                    + " micronaut-graphql-processor, which checks the annotations at compile time, or register it for reflection",
-                    propertyName, type.getName(), type.getName());
+                    + " looked for by reflection ({}): it is denied to every user. Compile the type with micronaut-graphql-processor,"
+                    + " which checks the annotations at compile time",
+                    propertyName, type.getName(), e.toString());
             return PropertyAccess.denyAll();
         }
     }

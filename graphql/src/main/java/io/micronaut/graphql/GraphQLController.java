@@ -53,6 +53,7 @@ import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
 import java.nio.channels.ClosedChannelException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -266,7 +267,7 @@ public class GraphQLController {
                 // a body that no stream of events takes, such as an application/graphql one, is
                 // answered as a client that accepts multipart/mixed too is answered without the stream
             }
-            if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED) && json) {
+            if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED && incremental) && json) {
                 // a stream for a subscription, if the client accepts it as much as JSON, or for
                 // incremental results, which the operation that executes tells
                 return streamedResponse(httpRequest,
@@ -394,8 +395,8 @@ public class GraphQLController {
      * request reports to interceptors: the operation that executes decides the response.
      */
     private boolean isSubscription(Map<?, ?> map) {
-        // the keyword cannot be escaped, so most documents need no second parse
-        if (!(map.get(QUERY) instanceof String document) || !document.contains("subscription")
+        // most documents have no subscription, and need no second parse
+        if (!(map.get(QUERY) instanceof String document) || !SubscriptionScanner.mayHaveSubscription(document)
                 || maxDocumentLength != null && document.length() > maxDocumentLength) {
             return false;
         }
@@ -451,9 +452,7 @@ public class GraphQLController {
         // request could be one that a browser sends cross-origin, with cookies, without a CORS
         // preflight: a form post, a text/plain body, or a POST with no body at all.
         if (!json && !(httpConfiguration.isLegacyContentTypes() && APPLICATION_GRAPHQL_TYPE.equals(contentType))) {
-            return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
-                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + CONTENT_TYPE
-                    : "GraphQL POST requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
+            return CompletableFuture.completedFuture(unsupportedContentType());
         }
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return GraphQLController.<byte[], MutableHttpResponse<?>>composeCancellable(readBody(httpRequest), body -> {
@@ -462,7 +461,10 @@ public class GraphQLController {
                     return executeJson(decodeBody(body), httpRequest, responseType, executed);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-                String document = query != null ? query : new String(body, StandardCharsets.UTF_8);
+                String document = query != null ? query : new String(body, bodyCharset(httpRequest));
+                if (query == null && document.isBlank()) {
+                    throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The GraphQL request body is required", true);
+                }
                 GraphQLRequest request = graphQLRequest(document, emptyToNull(operationName),
                         decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
                         POST_OPERATIONS, httpRequest, httpResponse);
@@ -471,6 +473,12 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
         }, null);
+    }
+
+    private MutableHttpResponse<byte[]> unsupportedContentType() {
+        return statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
+                ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + CONTENT_TYPE
+                : "GraphQL POST requests must use the " + APPLICATION_JSON + CONTENT_TYPE);
     }
 
     /**
@@ -589,26 +597,7 @@ public class GraphQLController {
         // request itself: unless it sets a body, the bytes received are still the body
         ServerHttpRequest<?> serverRequest = setsBody(httpRequest) ? null : serverRequest(httpRequest);
         if (serverRequest != null) {
-            // the body is decoded from the buffer it arrived in, without converting it to a String
-            CompletableFuture<byte[]> bytes = new CompletableFuture<>();
-            serverRequest.byteBody().buffer().whenComplete((body, e) -> {
-                if (e != null) {
-                    bytes.completeExceptionally(e);
-                } else if (bytes.isDone()) {
-                    // the response was cancelled while the body was buffered: release it unread
-                    body.close();
-                } else {
-                    byte[] data;
-                    try {
-                        data = body.toByteArray();
-                    } catch (Throwable ex) {
-                        bytes.completeExceptionally(ex);
-                        return;
-                    }
-                    bytes.complete(data);
-                }
-            });
-            return bytes;
+            return readReceivedBody(serverRequest);
         }
         // the body that a filter set, which replaces the bytes received, or the body of a request
         // that is not a server request
@@ -618,7 +607,7 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(data);
             }
             if (body instanceof CharSequence text) {
-                return CompletableFuture.completedFuture(text.toString().getBytes(httpRequest.getCharacterEncoding()));
+                return CompletableFuture.completedFuture(text.toString().getBytes(bodyCharset(httpRequest)));
             }
             if (body != null) {
                 // e.g. a Map: the JSON request it stands for
@@ -627,6 +616,54 @@ public class GraphQLController {
             return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * Reads the body from the buffer it arrived in, without converting it to a String.
+     */
+    private static CompletionStage<byte[]> readReceivedBody(ServerHttpRequest<?> serverRequest) {
+        CompletableFuture<byte[]> bytes = new CompletableFuture<>();
+        serverRequest.byteBody().buffer().whenComplete((body, e) -> {
+            if (e != null) {
+                bytes.completeExceptionally(e);
+            } else if (bytes.isDone()) {
+                // the response was cancelled while the body was buffered: release it unread
+                body.close();
+            } else {
+                byte[] data;
+                try {
+                    data = body.toByteArray();
+                } catch (Throwable ex) {
+                    try {
+                        body.close();
+                    } catch (Throwable closeEx) {
+                        ex.addSuppressed(closeEx);
+                    }
+                    bytes.completeExceptionally(ex);
+                    return;
+                }
+                bytes.complete(data);
+            }
+        });
+        return bytes;
+    }
+
+    /**
+     * @return the charset of the body of a request, which its {@code Content-Type} names, or UTF-8,
+     * which JSON always has. {@link HttpRequest#getCharacterEncoding()} falls back to the
+     * {@code Accept-Charset} header, which is about the response
+     */
+    private static Charset bodyCharset(HttpRequest<?> httpRequest) {
+        MediaType contentType = httpRequest.getContentType().orElse(null);
+        if (contentType == null || APPLICATION_JSON_TYPE.equals(contentType)) {
+            return StandardCharsets.UTF_8;
+        }
+        try {
+            return contentType.getCharset().orElse(StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException _) {
+            // the name of no charset that is known here
+            return StandardCharsets.UTF_8;
         }
     }
 
@@ -685,7 +722,7 @@ public class GraphQLController {
         // cancelling the response cancels the collection of the parts, an operation that has not
         // started on the blocking executor yet, or the execution once it has started
         CompletableFuture<MutableHttpResponse<?>> execution = GraphQLController.<Map<String, CompletedPart>, MutableHttpResponse<?>>composeCancellable(
-                GraphQLMultipartParser.collectParts(body), parts -> {
+                GraphQLMultipartParser.collectParts(body, httpConfiguration.getMultipart().getMaxParts(), blockingExecutor), parts -> {
             try {
                 return executeMultipartRequest(parts, httpRequest, responseType, executed);
             } catch (GraphQLRequestException e) {

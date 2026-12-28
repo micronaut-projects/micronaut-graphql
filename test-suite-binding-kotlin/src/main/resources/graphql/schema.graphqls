@@ -8,6 +8,7 @@ type Query {
     postmarks(letters: [LetterInput!]!): [String!]!
     shelf: [Book!]!
     slowGreeting: String!
+    sharedGreeting: String
     search(filter: SearchFilter!): TaggedItem!
     price: Price!
     opposite(marked: MarkedInput!): Marked!

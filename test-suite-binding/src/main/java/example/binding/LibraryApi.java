@@ -112,6 +112,11 @@ public class LibraryApi {
     }
 
     @Mutation
+    public String addNotice(@Valid NoticeInput notice) {
+        return notice.getText();
+    }
+
+    @Mutation
     public int addSection(Optional<@Valid SectionInput> section) {
         return section.isPresent() ? 1 : 0;
     }

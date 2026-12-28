@@ -101,6 +101,7 @@ class GraphQLTesterSpec extends Specification {
         response.path("books[0].isbn").pathDoesNotExist()
         response.path("books[0]").hasValue()
         response.path("books").entity(Argument.listOf(Book)).get().size() == 2
+        response.path("books").entityList(Argument.mapOf(String, Object)).contains([title: "Excession", pages: 451])
 
         where:
         transport   | tester
@@ -392,6 +393,11 @@ class GraphQLTesterSpec extends Specification {
         e.message == "No response within PT0.05S"
     }
 
+    void "a request can have a timeout of any length"() {
+        expect:
+        inProcess.withTimeout(Duration.ofSeconds(Long.MAX_VALUE)).document("{ books { title } }").execute().path("books").hasValue()
+    }
+
     void "a request runs in the propagated context of its caller"() {
         when:
         String value
@@ -609,6 +615,12 @@ class GraphQLTesterSpec extends Specification {
 
         then:
         response == [data: [books: [[title: "Excession"], [title: "The Dispossessed"]]]]
+
+        when: "with a tester"
+        def named = GraphQLTester.create(transport, jsonMapper).documentId("books").execute()
+
+        then:
+        named.path("books[1].title").entity(String).isEqualTo("The Dispossessed")
 
         when: "as a stream of server-sent events"
         def events = Flux.from(transport.executeSubscription(GraphQLRequest.builder("").documentId("ticks").build()))
@@ -999,6 +1011,50 @@ class GraphQLTesterSpec extends Specification {
         requests.lastHeaders["X-Sub-Header"] == "gamma"
     }
 
+    void "a tester sends its headers with each request, which can replace them, whatever their case"() {
+        given:
+        def requests = server.applicationContext.getBean(RequestCounter)
+        requests.lastHeaders.clear()
+        def tester = overHttp.withHeader("X-Test-Header", "alpha").withHeaders(["X-Second-Header": "beta"])
+
+        when:
+        tester.document("{ books { title } }").executeAndVerify()
+
+        then:
+        requests.lastHeaders["X-Test-Header"] == "alpha"
+        requests.lastHeaders["X-Second-Header"] == "beta"
+
+        when: "a request has one of them"
+        requests.allHeaders.clear()
+        tester.document("{ books { title } }").header("x-test-header", "gamma").executeAndVerify()
+
+        then: "it is sent once"
+        requests.allHeaders.findAll { it.key.equalsIgnoreCase("X-Test-Header") }*.value == [["gamma"]]
+        requests.allHeaders.findAll { it.key.equalsIgnoreCase("X-Second-Header") }*.value == [["beta"]]
+
+        when: "in process, and with a tester made from this one"
+        def response = inProcess.withHeader("X-Tenant", "acme").withHeader("x-tenant", "umbrella").withTimeout(Duration.ofSeconds(5))
+                .document("{ tenant }").execute()
+
+        then:
+        response.path("tenant").entity(String).isEqualTo("umbrella")
+
+        and: "the tester that it was made from is left as it was"
+        inProcess.document("{ tenant }").execute().path("tenant").entity(String).isEqualTo("none")
+    }
+
+    void "a timeout must be positive: #timeout"() {
+        when:
+        inProcess.withTimeout(timeout)
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message == "timeout must be positive: " + timeout
+
+        where:
+        timeout << [Duration.ZERO, Duration.ofSeconds(-1)]
+    }
+
     void "headers are carried in process, on an HTTP request that interceptors and resolvers read"() {
         when:
         def response = inProcess.document("{ tenant header(name: \"X-Test-Header\") }")
@@ -1271,11 +1327,13 @@ class GraphQLTesterSpec extends Specification {
     static class RequestCounter {
         final AtomicInteger count = new AtomicInteger()
         final Map<String, String> lastHeaders = new java.util.concurrent.ConcurrentHashMap<>()
+        final Map<String, List<String>> allHeaders = new java.util.concurrent.ConcurrentHashMap<>()
 
         @RequestFilter
         void count(io.micronaut.http.HttpRequest<?> request) {
             count.incrementAndGet()
             request.headers.forEach { name, values ->
+                allHeaders.put(name, values.toList())
                 if (!values.isEmpty()) {
                     lastHeaders.put(name, values.get(0))
                 }

@@ -25,6 +25,7 @@ import graphql.schema.CoercingParseValueException;
 import graphql.schema.CoercingSerializeException;
 import graphql.schema.GraphQLScalarType;
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 
 import java.time.DateTimeException;
 import java.util.Locale;
@@ -41,6 +42,7 @@ import java.util.function.Function;
  *              for a number that overflows, for one that is not valid
  * @param print writes the string
  * @param <T>   the Java type
+ * @since 6.0.0
  */
 @Internal
 record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
@@ -120,9 +122,20 @@ record IsoCoercing<T>(String name, Class<T> type, Function<String, T> parse,
         }
     }
 
-    private String expected(Object actual) {
-        String text = String.valueOf(actual);
+    private String expected(@Nullable Object actual) {
+        String text = described(actual);
         return "Expected an ISO-8601 " + name + " but was "
                 + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+    }
+
+    /**
+     * @return a string, a number or a boolean as it is, and another value by its type
+     */
+    private static String described(@Nullable Object value) {
+        if (value == null || value instanceof CharSequence || value instanceof Number || value instanceof Boolean) {
+            return String.valueOf(value);
+        }
+        String type = value.getClass().getSimpleName();
+        return type.isEmpty() ? value.getClass().getName() : type;
     }
 }

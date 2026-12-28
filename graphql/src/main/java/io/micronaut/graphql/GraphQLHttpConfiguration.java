@@ -401,6 +401,11 @@ public class GraphQLHttpConfiguration {
         public static final boolean DEFAULT_REQUIRE_PREFLIGHT_HEADER = true;
 
         /**
+         * The default maximum number of parts accepted in a multipart request.
+         */
+        public static final int DEFAULT_MAX_PARTS = 100;
+
+        /**
          * The headers that, by default, mark a multipart request as one that a browser sent only
          * after a CORS preflight.
          */
@@ -412,6 +417,7 @@ public class GraphQLHttpConfiguration {
 
         private boolean enabled = DEFAULT_ENABLED;
         private boolean requirePreflightHeader = DEFAULT_REQUIRE_PREFLIGHT_HEADER;
+        private int maxParts = DEFAULT_MAX_PARTS;
         private List<String> preflightHeaders = DEFAULT_PREFLIGHT_HEADERS;
 
         /**
@@ -454,6 +460,30 @@ public class GraphQLHttpConfiguration {
          */
         public void setRequirePreflightHeader(boolean requirePreflightHeader) {
             this.requirePreflightHeader = requirePreflightHeader;
+        }
+
+        /**
+         * Returns the maximum number of parts accepted in a multipart request.
+         *
+         * @return the maximum number of parts
+         * @since 6.0.0
+         */
+        public int getMaxParts() {
+            return maxParts;
+        }
+
+        /**
+         * Sets the maximum number of parts accepted in a multipart request. Default
+         * {@value #DEFAULT_MAX_PARTS}.
+         *
+         * @param maxParts the maximum number of parts, at least 1
+         * @since 6.0.0
+         */
+        public void setMaxParts(int maxParts) {
+            if (maxParts < 1) {
+                throw new ConfigurationException("graphql.http.multipart.max-parts must be at least 1");
+            }
+            this.maxParts = maxParts;
         }
 
         /**

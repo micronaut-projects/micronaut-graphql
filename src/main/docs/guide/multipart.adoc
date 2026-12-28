@@ -70,7 +70,7 @@ curl "$MICRONAUT_URL/graphql" \
   -F '0=@upload.txt;type=text/plain'
 ----
 
-A file can be mapped to several variables by listing their paths in the `map`. A request larger than `micronaut.server.max-request-size` is rejected with `413`.
+A file can be mapped to several variables by listing their paths in the `map`. A request larger than `micronaut.server.max-request-size` is rejected with `413`, and one with more parts than `graphql.http.multipart.max-parts` with `400`.
 
 [[multipart-preflight]]
 == Preflight headers
@@ -88,12 +88,15 @@ graphql:
   http:
     multipart:
       enabled: true
+      max-parts: 100
       require-preflight-header: true
       preflight-headers:
         - GraphQL-Require-Preflight
         - Apollo-Require-Preflight
         - X-Apollo-Operation-Name
 ----
+
+`max-parts` counts the parts named `operations` and `map` too: with the default of `100`, a request can have 98 files.
 
 `preflight-headers` can be narrowed to a subset of these three headers, but no other header is accepted, because browsers or proxies may send unpreflighted headers. With another header name the application starts, but every request to the GraphQL endpoint is answered with `500 Internal Server Error`, also when multipart requests are off, and the log names the property. Only set `require-preflight-header: false` if your endpoint is unreachable with ambient browser credentials such as cookies.
 

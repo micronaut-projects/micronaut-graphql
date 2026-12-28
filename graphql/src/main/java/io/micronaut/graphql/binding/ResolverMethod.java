@@ -22,6 +22,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
+import io.micronaut.graphql.FieldFetch;
 import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
@@ -139,18 +140,35 @@ final class ResolverMethod {
      * @return the result, or a {@link CompletionStage} of it
      */
     @Nullable Object invoke(Object[] arguments, ResultAdapter adapter, @Nullable PropagatedContext propagatedContext) {
+        return invoke(arguments, adapter, propagatedContext, null);
+    }
+
+    /**
+     * Invokes the method as {@link #invoke(Object[], ResultAdapter, PropagatedContext)} does, for a
+     * field that may have a timeout.
+     *
+     * @param arguments         the arguments
+     * @param adapter           adapts a result that is neither {@code null} nor a {@link CompletionStage}
+     * @param propagatedContext the context the operation started in, or {@code null} to use the
+     *                          current one
+     * @param fetch             the fetch of the field, which gets what is started for the field
+     *                          alone, or {@code null} if the field has no timeout
+     * @return the result, or a {@link CompletionStage} of it
+     */
+    @Nullable Object invoke(Object[] arguments, ResultAdapter adapter, @Nullable PropagatedContext propagatedContext,
+                            @Nullable FieldFetch fetch) {
         propagatedContext = OperationPropagatedContext.withCurrent(propagatedContext);
         if (executor == null) {
             if (propagatedContext == null) {
-                return adaptInvocation(call(arguments), adapter);
+                return adaptInvocation(call(arguments), adapter, fetch);
             }
-            return propagatedContext.propagate(() -> adaptInvocation(call(arguments), adapter));
+            return propagatedContext.propagate(() -> adaptInvocation(call(arguments), adapter, fetch));
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();
         FutureTask<@Nullable Void> task = new FutureTask<>(() -> {
             try {
-                context.propagate(() -> completeWith(future, adaptInvocation(call(arguments), adapter)));
+                context.propagate(() -> completeWith(future, adaptInvocation(call(arguments), adapter, fetch), fetch));
             } catch (Throwable e) {
                 // of the method, or of restoring the context
                 future.completeExceptionally(e);
@@ -163,15 +181,23 @@ final class ResolverMethod {
                 task.cancel(true);
             }
         });
+        if (fetch != null) {
+            fetch.onCancel(() -> {
+                // the method first: completing the future runs what others added to it
+                task.cancel(true);
+                future.cancel(true);
+            });
+        }
         executor.execute(task);
         return future;
     }
 
     @SuppressWarnings("unchecked")
-    private @Nullable Object adaptInvocation(@Nullable Object raw, ResultAdapter adapter) {
+    private @Nullable Object adaptInvocation(@Nullable Object raw, ResultAdapter adapter, @Nullable FieldFetch fetch) {
         if (method.isSuspend() && raw instanceof CompletionStage<?> suspendStage) {
+            own(fetch, suspendStage.toCompletableFuture());
             CompletableFuture<Object> adapted = suspendStage.thenCompose(value -> {
-                Object res = adapter.adapt(value);
+                Object res = adapter.adapt(value, fetch);
                 if (res instanceof CompletionStage<?> nextStage) {
                     return (CompletionStage<Object>) nextStage;
                 }
@@ -184,7 +210,7 @@ final class ResolverMethod {
             });
             return adapted;
         }
-        return adapter.adapt(raw);
+        return adapter.adapt(raw, fetch);
     }
 
     private @Nullable Object call(Object[] arguments) {
@@ -198,12 +224,22 @@ final class ResolverMethod {
     }
 
     /**
-     * Completes a future with a result, or as the stage does that the result is.
+     * Registers a future that was made for the field alone, if the field has a timeout.
      */
-    private static void completeWith(CompletableFuture<Object> future, @Nullable Object result) {
+    private static <T> CompletableFuture<T> own(@Nullable FieldFetch fetch, CompletableFuture<T> future) {
+        return fetch == null ? future : fetch.own(future);
+    }
+
+    /**
+     * Completes a future with a result, or as the stage does that the result is. Cancelling the
+     * future cancels the stage when the operation is cancelled, but not when only the field timed
+     * out: a stage that the method returned may be shared with other fields, and one that was
+     * made for the field is registered with its fetch.
+     */
+    private static void completeWith(CompletableFuture<Object> future, @Nullable Object result, @Nullable FieldFetch fetch) {
         if (result instanceof CompletionStage<?> stage) {
             future.whenComplete((r, cancelErr) -> {
-                if (cancelErr instanceof CancellationException) {
+                if (cancelErr instanceof CancellationException && (fetch == null || !fetch.isCancelled())) {
                     stage.toCompletableFuture().cancel(false);
                 }
             });
@@ -227,23 +263,24 @@ final class ResolverMethod {
     @FunctionalInterface
     interface ResultAdapter {
 
-        ResultAdapter FIELD_SINGLE = result -> adaptField(result, false);
-        ResultAdapter FIELD_COLLECT = result -> adaptField(result, true);
-        ResultAdapter SUBSCRIPTION_PUBLISHER = result -> {
+        ResultAdapter FIELD_SINGLE = (result, fetch) -> adaptField(result, false, fetch);
+        ResultAdapter FIELD_COLLECT = (result, fetch) -> adaptField(result, true, fetch);
+        ResultAdapter SUBSCRIPTION_PUBLISHER = (result, fetch) -> {
             Publisher<?> publisher = publisher(result);
             if (publisher == null && result != null) {
                 throw new IllegalStateException("A subscription method must return a Publisher, not " + result.getClass().getName());
             }
             return publisher;
         };
-        ResultAdapter BATCH_SINGLE = result -> adaptBatch(result, true);
-        ResultAdapter BATCH_COLLECT = result -> adaptBatch(result, false);
+        ResultAdapter BATCH_SINGLE = (result, fetch) -> adaptBatch(result, true);
+        ResultAdapter BATCH_COLLECT = (result, fetch) -> adaptBatch(result, false);
 
         /**
          * @param result the result
+         * @param fetch  the fetch of the field, if it has a timeout
          * @return the adapted result
          */
-        @Nullable Object adapt(@Nullable Object result);
+        @Nullable Object adapt(@Nullable Object result, @Nullable FieldFetch fetch);
 
         /**
          * @param list         whether the field is a list
@@ -273,7 +310,7 @@ final class ResolverMethod {
             return singleValued ? BATCH_SINGLE : BATCH_COLLECT;
         }
 
-        private static @Nullable Object adaptField(@Nullable Object result, boolean collect) {
+        private static @Nullable Object adaptField(@Nullable Object result, boolean collect, @Nullable FieldFetch fetch) {
             if (result == null) {
                 return null;
             }
@@ -290,11 +327,14 @@ final class ResolverMethod {
                 return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
             }
             if (KOTLIN_DEFERRED.get(result.getClass())) {
+                // runs already, or may be shared, as a future does: a timeout of the field leaves it alone
                 return KotlinSupport.deferred(result);
             }
             Publisher<?> publisher = publisher(result);
             if (publisher != null) {
-                return collect ? Flux.from(publisher).collectList().toFuture() : Mono.from(publisher).toFuture();
+                return collect
+                        ? own(fetch, Flux.from(publisher).collectList().toFuture())
+                        : own(fetch, Mono.from(publisher).toFuture());
             }
             return result;
         }

@@ -27,6 +27,7 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.BeanProvider
 import io.micronaut.core.propagation.PropagatedContextConfiguration
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
@@ -63,6 +64,26 @@ class PersistedDocumentInterceptorSpec extends Specification {
 
         then:
         execution.isCancelled()
+    }
+
+    void "a request with both a documentId and a persistedQuery extension is refused, without a lookup or an execution"() {
+        given:
+        List<String> lookups = []
+        def interceptor = interceptor([{ String id ->
+            lookups << id
+            CompletableFuture.completedFuture(HELLO)
+        } as PersistedDocumentStore])
+        def request = GraphQLRequest.builder("").documentId("hello")
+                .extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when:
+        def result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors*.errorType == [GraphQLErrorType.BAD_REQUEST]
+        result.errors[0].message == "A request cannot have both a documentId and a persistedQuery extension"
+        lookups.isEmpty()
+        proceeded.isEmpty()
     }
 
     void "cancelling the stage while a store looks up the document cancels the lookup, and the execution never starts"() {

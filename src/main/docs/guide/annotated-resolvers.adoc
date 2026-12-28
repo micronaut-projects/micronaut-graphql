@@ -142,6 +142,21 @@ tasks.named("compileGroovy") {
 }
 ----
 
+== Reviewing resolver changes
+
+The processor lists the resolver methods of each module, schema-first or code-first, in `META-INF/micronaut/graphql/generated/<module>/resolvers.txt`, one sorted line for each field that a method resolves. Compare the file of two builds to see a change that the schema does not show, such as another access rule, or a method that moved to another class. Set the `micronaut.graphql.module` option: without it, the directory changes with the names of the `@GraphQLApi` classes.
+
+[source,diff]
+----
+ Book.author = example.BookApi#author(java.util.List) @Batched(50) @ExecuteOn("io")
+-Query.book = example.BookApi#book(java.lang.String) @Secured["ROLE_ADMIN"]
++Query.book = example.BookApi#book(java.lang.String) @Secured["ROLE_USER"]
+-Query.count = example.BookApi#count()
++Query.count = example.CountApi#count()
+----
+
+A line shows the access rule that applies to the method, its own or else that of its class, and the executor of `@ExecuteOn`. Their values are in quotes, with the escapes of a Java string for a quote, a backslash, a line break and any other character that is not visible. A placeholder, such as `${app.role}`, is not resolved. The file lists the annotated resolver methods of the module, and not how the application resolves each field. A field without a line is read from a property, resolved by a dependency, whose own file lists it, or resolved by a data fetcher that a `RuntimeWiringConfigurer` registers, which also replaces the method of a field that has a line. The application does not read the file.
+
 [[recompiling-sdl]]
 == Recompiling when an SDL file changes
 
@@ -205,7 +220,7 @@ An added file is found by scanning the classpath directory that holds the module
 For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the schema is built, the application merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans and finding each listed signature among their executable methods. That skips the discovery of the resolver methods from their annotations: which methods resolve which fields is read from the generated class, rather than worked out from the annotations of every method of every `@GraphQLApi` bean. A large schema is split over several methods and classes, so that a schema of any size compiles.
 
 [[schema-errors]]
-The schema is built when the `GraphQL` bean is first used, which is for the first request, not when the application starts. When it cannot be built, for example because an SDL file changed since its module compiled or a directive has no wiring, the application starts, but every GraphQL request is answered with `500 Internal Server Error`, and the log has the reason. A test that gets the `GraphQL` bean from the application context finds such an error before the application is deployed.
+The schema is built when the `GraphQL` bean is first used, which is for the first request, not when the application starts. When it cannot be built, for example because an SDL file changed since its module compiled or a directive has no wiring, the application starts, but every GraphQL request is answered with `500 Internal Server Error`, and the log has the reason. A test that gets the `GraphQL` bean from the application context finds such an error before the application is deployed. With <<field-timeouts, `graphql.execution.field-timeouts`>> set, the schema is built at startup, to check the names, and the start fails instead.
 
 The application parses SDL files only when:
 
@@ -214,19 +229,9 @@ The application parses SDL files only when:
 
 The processor writes no other resource for the runtime: the classes of a module are all that the application reads of it.
 
-A `@GraphQLApi` bean that no module's class lists, such as one compiled without the processor, has its methods found by scanning them, as does a bean one of whose listed resolver methods it no longer has, or has with other parameter types, since its module compiled. A bean that still has every method its module's class lists is bound from that list alone: a resolver method added since the module compiled is bound only once the module is compiled again. `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer` and `ExecutableSchemaFactory` beans apply on every path. The definitions that the generated classes build have no source location: `getSourceLocation()` returns `null` for their types and fields, in a `TypeDefinitionRegistryConfigurer` too, as no file was parsed. An application that needs the line and column of a definition in its SDL file, for example to report it, sets `graphql.schema.locations` so that the files are parsed.
+A `@GraphQLApi` bean that no module's class lists, such as one compiled without the processor, has its methods found by scanning them, as does a bean one of whose listed resolver methods it no longer has, or has with other parameter types, since its module compiled, or that has a resolver method that was added since. `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer` and `ExecutableSchemaFactory` beans apply on every path. The definitions that the generated classes build have no source location: `getSourceLocation()` returns `null` for their types and fields, in a `TypeDefinitionRegistryConfigurer` too, as no file was parsed. An application that needs the line and column of a definition in its SDL file, for example to report it, sets `graphql.schema.locations` so that the files are parsed.
 
-Building the definitions from the generated class takes a fraction of the time that parsing the files takes. GraphQL Java then builds the executable schema from the definitions, which is the same work on every path, and which is now most of the time it takes to create the `GraphQL` bean. The medians of runs in a fresh JVM:
-
-[cols="2,1,1"]
-|===
-| | Parsed | Generated
-
-| Definitions of the binding test suite's schema (13 types) | 115 ms | 20 ms
-| Definitions of a schema of 300 types and 3,000 fields | 124 ms | 20 ms
-| Executable schema of the 300 types (the same work on both paths) | 280–580 ms | 250–280 ms
-| The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
-|===
+Building the definitions from the generated class avoids parsing the SDL files at runtime, leaving GraphQL Java's executable schema assembly as the main schema-creation cost.
 
 == Modules
 
@@ -271,6 +276,8 @@ Alongside GraphQL field arguments, resolver methods can inject context and reque
 |===
 
 Use `@Argument` to map a parameter to a differently named GraphQL argument (or to set a schema default value with `@Argument(defaultValue = "...")` in <<code-first, code-first schemas>>).
+
+A parameter with `@Argument` is an argument of the field, also if its type is one of the table: `@Argument Locale language` is the argument `language`, and a `Locale` without the annotation is the locale of the request. The exception is a `DataLoader`, whose `@Argument` names the loader. A `@Batched` method takes no `@Argument`, except on its `@Source` parameter: there it names the argument of the root field of a method that is also a `@Query` or a `@Mutation`.
 
 Wrap partial-update arguments or input fields in api:graphql.InputValue[] to distinguish between an omitted field and an explicit `null`:
 
@@ -376,7 +383,7 @@ To register named `DataLoader` instances explicitly per request instead of using
 
 snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-examples/guide", tags="imports,clazz"]
 
-By default (`graphql.schema.check-data-loaders=true`), startup fails if a resolver declares a `DataLoader` parameter when no `DataLoaderRegistrar` or `DataLoaderRegistry` bean exists. Override `DataLoaderRegistrar#getDataLoaderNames()` to declare static loader names so startup also catches renamed or missing loaders (if any registrar leaves `getDataLoaderNames()` empty, the name check is skipped for dynamic registrars).
+By default (`graphql.schema.check-data-loaders=true`), schema initialization fails if a resolver declares a `DataLoader` parameter when no `DataLoaderRegistrar` or `DataLoaderRegistry` bean exists (because the `GraphQL` bean is built lazily on first use unless an eager bean such as `ManifestDocumentStore` triggers it at startup). Override `DataLoaderRegistrar#getDataLoaderNames()` to declare static loader names so initialization also catches renamed or missing loaders (if any registrar leaves `getDataLoaderNames()` empty, the name check is skipped for dynamic registrars).
 
 See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry` options.
 

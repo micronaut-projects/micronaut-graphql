@@ -10,7 +10,7 @@ import { DocumentRepository } from "./DocumentRepository";
 @Requires({ property: "spec.name", value: "DatabaseDocumentStoreTest" })
 // tag::clazz[]
 @Singleton
-export class DatabaseDocumentStore implements PersistedDocumentStore {
+export class DatabaseDocumentStore implements PersistedDocumentStore.Required {
 
     constructor(private readonly repository: DocumentRepository) {
     }

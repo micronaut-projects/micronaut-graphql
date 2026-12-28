@@ -486,6 +486,11 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param params  the payload
      */
     private record ConnectionKey(Map<String, String> headers, Map<String, Object> params) {
+        ConnectionKey {
+            Map<String, String> normalized = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            headers.forEach((k, v) -> normalized.put(k.toLowerCase(java.util.Locale.ROOT), v));
+            headers = Collections.unmodifiableMap(normalized);
+        }
     }
 
     @SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock

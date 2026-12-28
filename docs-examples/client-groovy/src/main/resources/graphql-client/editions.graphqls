@@ -1,0 +1,5 @@
+scalar DateTime
+
+type Query {
+    nextEdition(after: DateTime!): DateTime!
+}

@@ -630,6 +630,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         // exception resolvers for nothing
         if (result.isDone() || threads != null && threads.isEnded()) {
             inFlight.remove(executionInput);
+            ExecutionResults.discard(executionResult);
+            InFlightFetches.cancel(executionInput);
+            release.run();
             return;
         }
         try {

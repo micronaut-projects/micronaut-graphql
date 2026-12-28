@@ -22,6 +22,7 @@ import graphql.execution.ResultPath
 import graphql.incremental.DeferPayload
 import graphql.incremental.DelayedIncrementalPartialResult
 import graphql.incremental.DelayedIncrementalPartialResultImpl
+import graphql.execution.incremental.IncrementalExecutionContextKeys
 import graphql.incremental.IncrementalExecutionResult
 import graphql.incremental.StreamPayload
 import graphql.language.SourceLocation
@@ -267,6 +268,54 @@ class IncrementalDeliverySpec extends Specification {
                 [event: "complete", data: null],
         ]
         eventually { state.registries[0].closed }
+    }
+
+    void "a stream of server-sent events is sent keep-alive comments while a deferred fragment is fetched"() {
+        given:
+        start(true, ["graphql.http.sse.keep-alive": "50ms"])
+        state.release = new CountDownLatch(1)
+        // the client of Micronaut leaves out the line breaks of an event stream
+        HttpURLConnection connection = new URI("$embeddedServer.URL/graphql").toURL().openConnection() as HttpURLConnection
+        connection.readTimeout = 10_000
+        connection.doOutput = true
+        connection.setRequestProperty(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON)
+        connection.setRequestProperty(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM)
+        connection.outputStream.withCloseable { it.write(embeddedServer.applicationContext.getBean(JsonMapper).writeValueAsBytes([query: DEFERRED])) }
+
+        when:
+        BufferedReader reader = connection.inputStream.newReader("UTF-8")
+        StringBuilder received = new StringBuilder()
+        int comments = 0
+        while (comments < 2) {
+            String line = reader.readLine()
+            assert line != null: "the stream ended after: " + received
+            received.append(line).append('\n')
+            if (line == ": keep-alive") {
+                comments++
+                // the empty line that ends the comment
+                received.append(reader.readLine()).append('\n')
+            }
+        }
+
+        then: "comments follow the initial result, while the fragment is held"
+        events(received.toString()).findAll { it.event } == [[event: "next", data: [data: [book: [title: "Title 1"]], hasNext: true]]]
+
+        when:
+        state.release.countDown()
+        // one deadline for the whole of it, as a comment would start the read timeout again
+        List<Map> rest = events(CompletableFuture.supplyAsync { reader.text }.get(10, TimeUnit.SECONDS))
+
+        then: "the fragment and the end of the stream follow, and no comment after it"
+        rest.findAll { it.event } == [
+                [event: "next", data: [incremental: [[path: ["book"], label: "later", data: [slow: "slow 1", author: [name: "Author a1"]]]], hasNext: false]],
+                [event: "complete", data: null],
+        ]
+        rest.last().event == "complete"
+        eventually { state.registries[0].closed }
+
+        cleanup:
+        state?.release?.countDown()
+        connection?.disconnect()
     }
 
     void "a client that accepts server-sent events as much as JSON gets events for an operation that defers a fragment, and JSON for another"() {
@@ -697,6 +746,47 @@ class IncrementalDeliverySpec extends Specification {
         slow.parentSpanId == operation.spanId
         slow.traceId == operation.traceId
         operation.endEpochNanos >= slow.endEpochNanos
+    }
+
+    void "the span of a deferred field that starts before the initial result lasts longer than that: until it is #end"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+
+        GraphQLRequest request = GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build()
+        request.configureExecutionInput { it.graphQLContext([(IncrementalExecutionContextKeys.ENABLE_EAGER_DEFER_START): true]) }
+
+        when: "the initial result is given while the deferred field is fetched"
+        IncrementalExecutionResult result = executor.execute(request).toCompletableFuture().join() as IncrementalExecutionResult
+
+        then:
+        state.slowCalls.get() == 1
+        !spans.finishedSpanItems.any { it.name == "Book.slow" }
+
+        when:
+        def subscriber = new BaseSubscriber<DelayedIncrementalPartialResult>() { }
+        result.incrementalItemPublisher.subscribe(subscriber)
+
+        then:
+        !spans.finishedSpanItems.any { it.name == "Book.slow" }
+
+        when:
+        if (end == "cancelled") {
+            subscriber.dispose()
+        } else {
+            state.release.countDown()
+        }
+
+        then:
+        eventually { spans.finishedSpanItems.count { it.name == "Book.slow" } == 1 }
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        end << ["fetched", "cancelled"]
     }
 
     void "deferred stream enforces graphql.execution.timeout and emits a masked timeout error"() {
@@ -1398,6 +1488,7 @@ class IncrementalDeliverySpec extends Specification {
         then:
         state.registries[0].closed
         meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "CANCELLED").timer().count() == 1
         spans.finishedSpanItems.count { it.name == "query" } == 1
 
         cleanup:
@@ -1580,6 +1671,43 @@ class IncrementalDeliverySpec extends Specification {
         document                                             | properties                              | outcome
         '{ book(id: "1") { title ... @defer { failing } } }' | [:]                                     | "INTERNAL_ERROR"
         DEFERRED                                             | ["graphql.execution.timeout": "200ms"]  | "TIMEOUT"
+        DEFERRED                                             | ["graphql.execution.field-timeouts.Book.slow": "200ms"] | "REQUEST_ERROR"
+    }
+
+    void "the last payload that the caller gets gives the request its outcome, when #end and an interceptor makes it a #change"() {
+        given:
+        start(true, ["spec.incremental-last-payload": change, "spec.incremental-tracing": "true", "spec.incremental-metrics": "true",
+                "graphql.execution.timeout": timeout])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        state.release = new CountDownLatch(1)
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        CompletableFuture<List<DelayedIncrementalPartialResult>> payloads = Flux.from(result.incrementalItemPublisher).collectList().toFuture()
+        if (end == "the executor closes") {
+            assert eventually { state.slowCalls.get() == 1 }
+            executor.close()
+        }
+
+        then:
+        payloads.get(20, TimeUnit.SECONDS)*.hasNext() == [false]
+        payloads.get()[0].incremental[0].errors*.message == messages
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, outcome).timer()?.count() == 1
+        spans.finishedSpanItems.findAll { it.name == "query" }*.attributes*.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == [outcome]
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        end                   | timeout | change       || messages      | outcome
+        "the deadline passes" | "2s"    | "fallback"   || []            | "SUCCESS"
+        "the deadline passes" | "2s"    | "rewording"  || ["Try again"] | "TIMEOUT"
+        "the executor closes" | "30s"   | "fallback"   || []            | "SUCCESS"
+        "the executor closes" | "30s"   | "rewording"  || ["Try again"] | "CANCELLED"
     }
 
     void "cancelling the payloads of an operation that defers fragments ends its request as cancelled"() {

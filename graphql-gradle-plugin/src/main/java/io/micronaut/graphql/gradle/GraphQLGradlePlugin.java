@@ -21,8 +21,10 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.Dependency;
 import org.gradle.api.artifacts.FileCollectionDependency;
 import org.gradle.api.artifacts.ProjectDependency;
+import org.gradle.api.attributes.LibraryElements;
 import org.gradle.api.file.ConfigurableFileTree;
 import org.gradle.api.file.Directory;
+import org.gradle.api.file.FileCollection;
 import org.gradle.api.file.ProjectLayout;
 import org.gradle.api.plugins.GroovyPlugin;
 import org.gradle.api.plugins.JavaPlugin;
@@ -32,6 +34,7 @@ import org.gradle.api.tasks.TaskProvider;
 import org.gradle.api.tasks.compile.GroovyCompile;
 import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.language.base.plugins.LifecycleBasePlugin;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -131,7 +134,7 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
         GraphQLClientExtension client = extension.getClient();
         client.getSchemaFiles().from(extension.getSchemaFiles());
         client.getPackageName().convention(DEFAULT_PACKAGE);
-        client.getSerdeable().convention(false);
+        client.getSerdeable().convention(true);
         client.getScalars().convention(Map.of());
         client.getNullability().convention("JSPECIFY");
         client.getFailOnUnmappedScalars().convention(false);
@@ -188,7 +191,11 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             extension.getClassesDirectories().from(compileJava.flatMap(JavaCompile::getDestinationDirectory));
             extension.getModuleId().convention(project.getProviders().provider(() -> moduleOption(compileJava.get().getOptions().getCompilerArgs())));
             SourceSetContainer sourceSets = project.getExtensions().getByType(SourceSetContainer.class);
-            sourceSets.named("main", main -> main.getJava().srcDir(generateClient.flatMap(GraphQLGenerateClientTask::getOutputDirectory)));
+            sourceSets.named("main", main -> {
+                main.getJava().srcDir(generateClient.flatMap(GraphQLGenerateClientTask::getOutputDirectory));
+                generateClient.configure(task -> task.getScalarsClasspath()
+                    .from(withResources(project, main.getCompileClasspathConfigurationName())));
+            });
         });
         project.getPlugins().withType(GroovyPlugin.class, ignored -> extension.getClassesDirectories()
             .from(tasks.named("compileGroovy", GroovyCompile.class).flatMap(GroovyCompile::getDestinationDirectory)));
@@ -201,6 +208,17 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
     }
 
     /**
+     * @return the files of a compile class path with the JAR file of each project that it depends on: the
+     * compilation takes the directory of its classes, which its resources are not in
+     */
+    private static FileCollection withResources(Project project, String classpath) {
+        return project.getConfigurations().getByName(classpath).getIncoming()
+            .artifactView(view -> view.getAttributes().attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                project.getObjects().named(LibraryElements.class, LibraryElements.JAR)))
+            .getFiles();
+    }
+
+    /**
      * @return whether a dependency of the generator configuration replaces the default generator: the generator
      * module itself, or files and projects, which may hold it
      */
@@ -210,7 +228,7 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             || GENERATOR_GROUP.equals(dependency.getGroup()) && GENERATOR_MODULE.equals(dependency.getName());
     }
 
-    private static String moduleOption(List<String> compilerArgs) {
+    private static @Nullable String moduleOption(List<String> compilerArgs) {
         for (String arg : compilerArgs) {
             if (arg.startsWith(MODULE_OPTION) && arg.length() > MODULE_OPTION.length()) {
                 return arg.substring(MODULE_OPTION.length());

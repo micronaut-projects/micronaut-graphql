@@ -2351,6 +2351,242 @@ enum Genre {
         sdl.contains('type Badge {\n  code: String\n}')
     }
 
+    void "a property has the nullability of its accessor, and of its field where the accessor says nothing, for its list and its elements"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+
+            @Introspected
+            class Shelf {
+                private List<@NonNull String> tags;
+                private List<@NonNull List<@NonNull String>> rows;
+                private @NonNull List<String> labels;
+
+                public @Nullable List<String> getTags() { return tags; }
+                public void setTags(@NonNull List<String> tags) { this.tags = tags; }
+
+                public @NonNull List<List<@Nullable String>> getRows() { return rows; }
+                public void setRows(List<List<String>> rows) { this.rows = rows; }
+
+                public List<@NonNull String> getLabels() { return labels; }
+                public void setLabels(@Nullable List<@NonNull String> labels) { this.labels = labels; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf save(Shelf shelf) { return shelf; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Shelf {\n  tags: [String!]\n  rows: [[String]!]!\n  labels: [String!]!\n}')
+        sdl.contains('input ShelfInput {\n  tags: [String!]!\n  rows: [[String!]!]\n  labels: [String!]\n}')
+    }
+
+    void "a property has the annotations of its accessor's type, and of its field's where that has none, for each list and array"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import java.util.Optional;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+
+            @Introspected
+            class Shelf {
+                private List<@NonNull String> bookIds;
+                private List<@NonNull List<String>>[] rows;
+                private @NonNull String[] names;
+                private String @NonNull [] labels;
+                private List<@GraphQLId @NonNull Long> readerIds;
+                private List<@GraphQLScalar("Isbn") @NonNull String> isbns;
+                private Optional<List<@NonNull String>> tags;
+
+                public @Nullable List<@GraphQLId String> getBookIds() { return bookIds; }
+                public void setBookIds(List<@GraphQLId String> bookIds) { this.bookIds = bookIds; }
+
+                public List<List<@Nullable String>>[] getRows() { return rows; }
+                public void setRows(List<List<@NonNull String>> @NonNull [] rows) { this.rows = rows; }
+
+                public String @Nullable [] getNames() { return names; }
+                public void setNames(String[] names) { this.names = names; }
+
+                public @Nullable String[] getLabels() { return labels; }
+                public void setLabels(@NonNull String[] labels) { this.labels = labels; }
+
+                public @Nullable List<Long> getReaderIds() { return readerIds; }
+                public void setReaderIds(List<Long> readerIds) { this.readerIds = readerIds; }
+
+                public @Nullable List<String> getIsbns() { return isbns; }
+                public void setIsbns(List<String> isbns) { this.isbns = isbns; }
+
+                public Optional<List<String>> getTags() { return tags; }
+                public void setTags(Optional<List<String>> tags) { this.tags = tags; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf save(Shelf shelf) { return shelf; }
+            }
+            ''')
+
+        then:
+        sdl.contains("""\
+            type Shelf {
+              bookIds: [ID!]
+              rows: [[[String]!]]
+              names: [String!]
+              labels: [String]!
+              readerIds: [ID!]
+              isbns: [Isbn!]
+              tags: [String!]
+            }""".stripIndent())
+        sdl.contains("""\
+            input ShelfInput {
+              bookIds: [ID!]
+              rows: [[[String!]!]]!
+              names: [String!]
+              labels: [String!]!
+              readerIds: [ID!]
+              isbns: [Isbn!]
+              tags: [String!]
+            }""".stripIndent())
+    }
+
+    void "the elements that a wildcard bounds are the scalar that the field's type tells"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import org.jspecify.annotations.NonNull;
+
+            final class BookKey {
+                private final String value;
+                BookKey(String value) { this.value = value; }
+                @Override public String toString() { return value; }
+            }
+
+            @Introspected
+            class Shelf {
+                private List<@GraphQLId @NonNull BookKey> books;
+
+                public List<? extends BookKey> getBooks() { return books; }
+                public void setBooks(List<? extends BookKey> books) { this.books = (List<BookKey>) books; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf save(Shelf shelf) { return shelf; }
+            }
+            ''')
+
+        then:
+        sdl.contains("""\
+            type Shelf {
+              books: [ID!]
+            }""".stripIndent())
+        sdl.contains("""\
+            input ShelfInput {
+              books: [ID!]
+            }""".stripIndent())
+    }
+
+    void "a wildcard with a lower bound stands for any value, whatever the scalar of the field's type: #annotation"() {
+        when:
+        generate("""
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            @Introspected
+            class Shelf {
+                private List<$annotation Long> books;
+
+                public List<? super Long> getBooks() { return books; }
+                public void setBooks(List<Long> books) { this.books = books; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Shelf shelf() { return null; }
+            }
+            """)
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The field Shelf.books element has the type ? super java.lang.Long, which stands for any value."
+                + " Declare java.lang.Long or ? extends java.lang.Long")
+
+        where:
+        annotation << ['@GraphQLScalar("Isbn")', '@GraphQLId']
+    }
+
+    void "a property has the type of its accessor, also where the field, which has a nullability, has another"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+
+            sealed interface Animal permits Dog { String getName(); }
+
+            @Introspected
+            record Dog(String name) implements Animal { public String getName() { return name; } }
+
+            @Introspected
+            class Owner {
+                private List<@NonNull Dog> pets;
+                private List<@NonNull Dog> dogs;
+                private @NonNull String tags;
+                private @NonNull String names;
+
+                public @Nullable List<Animal> getPets() { return new ArrayList<>(pets); }
+                public void setPets(List<Dog> pets) { this.pets = pets; }
+
+                public List<Animal> getDogs() { return new ArrayList<>(dogs); }
+                public void setDogs(List<Dog> dogs) { this.dogs = dogs; }
+
+                public List<String> getTags() { return List.of(tags.split(",")); }
+                public void setTags(List<String> tags) { this.tags = String.join(",", tags); }
+
+                public String[] getNames() { return names.split(","); }
+                public void setNames(String[] names) { this.names = String.join(",", names); }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Owner owner() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Owner {\n  pets: [Animal]\n  dogs: [Animal]\n  tags: [String]\n  names: [String]\n}')
+    }
+
     void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
         given:
         options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Path=Route"

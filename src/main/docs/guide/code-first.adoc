@@ -145,7 +145,7 @@ snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples
 
 To rename or disable built-in scalars (for example, to expose `LocalDate` as `LocalDate` and `OffsetDateTime` as `DateTime` or `OffsetDateTime` to match an existing schema), configure `graphql.schema.scalars`:
 
-[source,yaml]
+[configuration]
 ----
 graphql:
   schema:
@@ -188,7 +188,7 @@ In a class or package annotated with JSpecify `@NullMarked`, and in the classes 
 Language notes:
 
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop the nullability of type arguments, so under kapt `List<Book>` generates `[Book]!` with nullable elements, and a subscription that returns `Flow<Book>` generates `Book`. They also do not show that a Kotlin interface is `sealed`, so a union of the types that implement one needs KSP. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
-* *Scala*: annotate the elements of a list after their type, as in `java.util.List[Book @NonNull]`. Declare lists as `java.util.List`, and values that may be absent as `java.util.Optional` or `@Nullable`: `Option` fails the build, and a resolver method that returns a Scala collection such as `Seq` compiles, but each query of its field fails. Declare an enum as a Java enum, as in `enum Genre extends java.lang.Enum[Genre]`: a field that returns any other Scala `enum` fails in the same way. The processor does not see that a Scala `sealed trait` is sealed, and fails the build, so declare an interface or union of Scala classes in a schema-first module.
+* *Scala*: annotate the elements of a list after their type, as in `java.util.List[Book @NonNull]`. Declare lists as `java.util.List`, and values that may be absent as `java.util.Optional` or `@Nullable`: `Option` fails the build, and a resolver method that returns a Scala collection such as `Seq` compiles, but each query of its field fails. Declare an enum as a Java enum, as in `enum Genre extends java.lang.Enum[Genre]`: a field that returns any other Scala `enum` fails in the same way. A `sealed trait` becomes an interface or union as above. Declare its properties with `val`: one declared as `def name` is not a field of it. Give a `case object` that extends it a name, as in `@GraphQLName("Lost") case object Lost`, as the name of its class ends with `$`.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 * *TypeScript*: `| null` makes a value nullable, as `@Nullable` does. Annotate the class with `@NullMarked` to make the others non-null, the elements of lists included. The `int` and `long` types of `"micronaut"` map to `Int` and `Long`, and `number` maps to `Float`.
 

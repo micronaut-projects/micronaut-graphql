@@ -183,6 +183,75 @@ class MicroProfileFormatSpec extends CompilingSpec {
         query('mutation { plan(mission: {day: "2021/06/07", name: "Mars"}) }', api) == [plan: "2021-06-07 Mars"]
     }
 
+    void "a property whose getter and setter have formats of their own is given in one, and parsed, as is its default value, with the other"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.time.LocalDate;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Trip {
+                private LocalDate start;
+                private LocalDate end;
+                private Integer price;
+                private LocalDate booked;
+
+                @Description("The first day")
+                @DateFormat(value = "dd MMM yyyy", locale = "en-GB")
+                public LocalDate getStart() { return start; }
+
+                @DateFormat("yyyy/MM/dd")
+                public void setStart(LocalDate start) { this.start = start; }
+
+                @DateFormat(value = "dd MMM yyyy", locale = "en-GB")
+                public LocalDate getEnd() { return end; }
+
+                @DefaultValue("31. Dezember 2020")
+                public void setEnd(@DateFormat(value = "d. MMMM yyyy", locale = "de-DE") LocalDate end) { this.end = end; }
+
+                @NumberFormat(value = "0 GBP", locale = "en-GB")
+                public Integer getPrice() { return price; }
+
+                @NumberFormat(value = "0 pounds", locale = "en-GB")
+                public void setPrice(@NonNull Integer price) { this.price = price; }
+
+                @DateFormat("yyyy/MM/dd")
+                public LocalDate getBooked() { return booked; }
+
+                @jakarta.json.bind.annotation.JsonbDateFormat("dd-MM-yyyy")
+                public void setBooked(LocalDate booked) { this.booked = booked; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public Trip plan(Trip trip) { return trip; }
+
+                @Query
+                public Trip planned(@DefaultValue("{\\"start\\": \\"2021/01/02\\", \\"end\\": \\"3. Januar 2021\\", \\"price\\": \\"5 pounds\\", \\"booked\\": \\"31-12-2020\\"}") Trip trip) { return trip; }
+            }
+            ''')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        type(registry, "Trip", "price") == "String"
+        type(registry, "TripInput", "price") == "String!"
+        type(registry, "TripInput", "end") == "String"
+        description(registry, "Trip", "start") == "The first day (dd MMM yyyy en-GB)"
+        description(registry, "TripInput", "start") == "The first day (yyyy/MM/dd)"
+        description(registry, "Trip", "end") == "dd MMM yyyy en-GB"
+        description(registry, "TripInput", "end") == "d. MMMM yyyy de-DE"
+
+        expect:
+        query('{ plan(trip: {start: "2020/08/16", end: "17. August 2020", price: "3 pounds"}) { start end price } }', api) ==
+            [plan: [start: "16 Aug 2020", end: "17 Aug 2020", price: "3 GBP"]]
+        query('{ plan(trip: {start: "2020/08/16", price: "3 pounds"}) { end } }', api) == [plan: [end: "31 Dec 2020"]]
+        query('{ planned { start end price booked } }', api) ==
+            [planned: [start: "02 Jan 2021", end: "03 Jan 2021", price: "5 GBP", booked: "2020/12/31"]]
+    }
+
     void "the values of a source resolver that loads a batch are formatted one by one"() {
         given:
         Path api = compile("test.Api", '''
