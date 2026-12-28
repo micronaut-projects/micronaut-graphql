@@ -17,8 +17,6 @@ package io.micronaut.graphql.binding;
 
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
-import io.micronaut.aop.Intercepted;
-import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
@@ -56,7 +54,6 @@ import java.util.Set;
 public final class PropertyAccess {
 
     private static final PropertyAccess DENY_ALL = new PropertyAccess(AccessRule.DENY);
-    private static final Set<Class<?>> PROXY_INTERFACES = hierarchy(InterceptedProxy.class);
 
     private final AccessRule rule;
 
@@ -107,8 +104,9 @@ public final class PropertyAccess {
      * that excludes the property.
      *
      * <p>It reads the declared methods, fields and constructors of the type and its superclasses,
-     * and their annotations, by reflection, which a native image may not allow for a class that is
-     * not registered for reflection: it then throws a {@link LinkageError}.</p>
+     * and their annotations, by reflection. In a native image, the {@link AccessAnnotationsFeature}
+     * registers those of the types with an access annotation. It throws a {@link LinkageError} if they
+     * cannot be read, as they name a missing class, or the image was built without the feature.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
@@ -118,9 +116,12 @@ public final class PropertyAccess {
      * @return whether an access annotation restricts the property
      */
     public static boolean isRestricted(Class<?> type, String propertyName, @Nullable BeanProperty<?, ?> checked) {
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            ImageAccessAnnotations.check();
+        }
         Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked.getDeclaringBean().getBeanType());
-        // the supertype need not be registered for reflection, so its introspection tells whether the
-        // property has an annotation of its own there, whatever it says
+        // the introspection of the supertype may have an annotation of the property that it does not
+        // declare, which takes precedence too, whatever it says
         Access own = checked != null && AccessRule.ofProperty(checked.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA).isPresent()
                 ? Access.PERMITTED : Access.NONE;
         Access added = Access.NONE;
@@ -132,7 +133,6 @@ public final class PropertyAccess {
             Access declared = declaredAccess(current, propertyName, accessors);
             own = own.and(declared);
             if (!checkedTypes.contains(current)) {
-                checkReflection(current, hierarchy);
                 added = added.and(declared);
             }
         }
@@ -142,46 +142,21 @@ public final class PropertyAccess {
     }
 
     /**
-     * A native image gives a type that is not registered for reflection no members, or not all of
-     * them, as if it did not declare them. A proxy that Micronaut generates has no annotations to look
-     * for.
-     *
-     * @throws LinkageError if the members of the type cannot be read
-     */
-    private static void checkReflection(Class<?> type, Set<Class<?>> hierarchy) {
-        if (NativeImageUtils.inImageRuntimeCode() && !type.getName().startsWith("java.") && !isProxy(type)
-                && !isRegistered(type, hierarchy)) {
-            throw new LinkageError(type.getName() + " is not registered for reflection");
-        }
-    }
-
-    /**
-     * A class has a constructor at least, and an image has those of a class that is registered in
-     * any way, with all its other members. Of a superclass of such a class that is not registered
-     * itself, it has the methods only; of its interfaces too, which have nothing else to look at. An
-     * interface without such a class, as one that only a proxy implements, may be missing itself.
-     */
-    private static boolean isRegistered(Class<?> type, Set<Class<?>> hierarchy) {
-        if (!type.isInterface()) {
-            return type.getDeclaredConstructors().length > 0;
-        }
-        return hierarchy.stream().anyMatch(other -> !isProxy(other)
-                && (other.isInterface() ? other.getDeclaredMethods().length > 0 : type.isAssignableFrom(other)));
-    }
-
-    /**
-     * @return whether the type is a proxy that Micronaut generates, or an interface of Micronaut that
-     * only the proxy implements
-     */
-    private static boolean isProxy(Class<?> type) {
-        return Intercepted.class.isAssignableFrom(type) || PROXY_INTERFACES.contains(type);
-    }
-
-    /**
      * @return the access of the annotations on the getters, record accessor, field and constructor
      * parameters of a property that a class itself declares
      */
     private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+        try {
+            return memberAccess(type, propertyName, accessors);
+        } catch (LinkageError e) {
+            if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
+                return Access.NONE;
+            }
+            throw e;
+        }
+    }
+
+    private static Access memberAccess(Class<?> type, String propertyName, Set<String> accessors) {
         Access declared = Access.NONE;
         for (Method method : type.getDeclaredMethods()) {
             if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
@@ -204,6 +179,19 @@ public final class PropertyAccess {
             }
         }
         return isRestrictedByConstructor(type, propertyName) ? Access.RESTRICTED : declared;
+    }
+
+    private static RecordComponent[] recordComponents(Class<?> type) {
+        try {
+            return type.getRecordComponents();
+        } catch (Error e) {
+            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof LinkageError || e instanceof VirtualMachineError)) {
+                // the error of its own that an image has for a record that is not registered, which has
+                // no access annotation then
+                return new RecordComponent[0];
+            }
+            throw e;
+        }
     }
 
     /**
@@ -241,18 +229,6 @@ public final class PropertyAccess {
         return arguments.length == parameters.length
                 && of(arguments[index].getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null
                 ? arguments[index].getName() : null;
-    }
-
-    private static RecordComponent[] recordComponents(Class<?> type) {
-        try {
-            return type.getRecordComponents();
-        } catch (Error e) {
-            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof VirtualMachineError)) {
-                // an error of its own for a record that is not registered for reflection
-                throw new LinkageError("The components of the record " + type.getName() + " are not registered for reflection", e);
-            }
-            throw e;
-        }
     }
 
     /**

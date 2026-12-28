@@ -19,96 +19,82 @@ import io.micronaut.aop.Intercepted;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanProperty;
-import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.binding.PropertyAccess;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The access annotations of types that the GraphQL annotation processor did not check, as those of
- * the tests, which are looked for by reflection. In a native image, reflect-config.json registers
- * those that are named "Registered".
+ * the tests, which are looked for by reflection. A native image finds them too, though the types are
+ * not registered for reflection here.
  */
 class ReflectedAccessTest {
 
     @Test
     void theAnnotationOfAnInterfaceRestrictsAProperty() {
-        assertTrue(PropertyAccess.isRestricted(RegisteredSafe.class, "content", null));
-        // registering a class registers the methods that it overrides, too
-        assertTrue(PropertyAccess.isRestricted(SoleRegisteredSafe.class, "content", null));
-        assertFalse(PropertyAccess.isRestricted(RegisteredSafe.class, "label", null));
-        // and those that it inherits
-        assertTrue(PropertyAccess.isRestricted(RegisteredHeir.class, "content", null));
-    }
-
-    @Test
-    void aClassWithSomeMembersRegisteredHasAllOfThem() {
-        assertTrue(PropertyAccess.isRestricted(RegisteredByConstructors.class, "content", null));
-        assertEquals("gold", new RegisteredByConstructors().getContent());
+        assertEquals("gold", new Safe().getContent());
+        assertTrue(PropertyAccess.isRestricted(Safe.class, "content", null));
+        assertFalse(PropertyAccess.isRestricted(Safe.class, "label", null));
+        assertEquals("gold", new Heir().getContent());
+        assertTrue(PropertyAccess.isRestricted(Heir.class, "content", null));
     }
 
     @Test
     void theAnnotationOfAConstructorParameterOfASuperclassRestrictsAProperty() {
-        assertTrue(PropertyAccess.isRestricted(RegisteredBoxSubtype.class, "content", null));
-        assertFalse(PropertyAccess.isRestricted(RegisteredBoxSubtype.class, "label", null));
+        assertEquals("gold", new SmallBox("box", "gold").getContent());
+        assertTrue(PropertyAccess.isRestricted(SmallBox.class, "content", null));
+        assertFalse(PropertyAccess.isRestricted(SmallBox.class, "label", null));
     }
 
     @Test
-    void anAnnotationThatCannotBeLookedForIsNotTakenForMissing() {
-        if (NativeImageUtils.inImageRuntimeCode()) {
-            assertThrows(LinkageError.class, () -> PropertyAccess.isRestricted(Safe.class, "content", null));
-        } else {
-            assertTrue(PropertyAccess.isRestricted(Safe.class, "content", null));
-        }
-        assertEquals("gold", new Safe().getContent());
-        assertEquals("gold", new SoleRegisteredSafe().getContent());
-        assertEquals("gold", new RegisteredHeir().getContent());
-        assertEquals("gold", new RegisteredBoxSubtype("box", "gold").getContent());
+    void theAnnotationOfAFieldOfASuperclassRestrictsAProperty() {
+        assertEquals("gold", new DeepDrawer("gold").getContent());
+        assertTrue(PropertyAccess.isRestricted(DeepDrawer.class, "content", null));
     }
 
     @Test
-    void aSuperclassThatIsNotRegisteredIsNotTakenForOneWithoutAnnotations() {
-        assertEquals("gold", new RegisteredDrawerSubtype("gold").getContent());
-        if (NativeImageUtils.inImageRuntimeCode()) {
-            // the methods of the superclass are there, but neither its fields nor its constructors
-            assertThrows(LinkageError.class, () -> PropertyAccess.isRestricted(RegisteredDrawerSubtype.class, "content", null));
-        } else {
-            assertTrue(PropertyAccess.isRestricted(RegisteredDrawerSubtype.class, "content", null));
-        }
+    void theAnnotationOfASuperclassRestrictsAProperty() {
+        assertEquals("gold", new BankVault().getContent());
+        assertTrue(PropertyAccess.isRestricted(BankVault.class, "content", null));
     }
 
     @Test
-    void aSupertypeWhoseAnnotationsAreCheckedOtherwiseIsNotLookedInto() {
-        assertFalse(PropertyAccess.isRestricted(RegisteredSubtype.class, "content", content(UnregisteredSafe.class)));
-        assertEquals("gold", new RegisteredSubtype().getContent());
+    void theAnnotationOfARecordComponentRestrictsAProperty() {
+        assertEquals("gold", new Purse("gold", "purse").content());
+        assertTrue(PropertyAccess.isRestricted(Purse.class, "content", null));
+        assertFalse(PropertyAccess.isRestricted(Purse.class, "label", null));
+    }
+
+    @Test
+    void aTypeWithoutAnnotationsHasNoRestrictedProperty() {
+        assertEquals("straw", new Crate().getContent());
+        assertFalse(PropertyAccess.isRestricted(Crate.class, "content", null));
+        assertEquals("books", new Parcel("books").content());
+        assertFalse(PropertyAccess.isRestricted(Parcel.class, "content", null));
+    }
+
+    @Test
+    void theAnnotationsThatAreCheckedWithThePropertyOfTheSupertypeDoNotCount() {
+        assertEquals("gold", new PlainSubtype().getContent());
+        assertFalse(PropertyAccess.isRestricted(PlainSubtype.class, "content", content(PlainSafe.class)));
     }
 
     @Test
     void theAnnotationOfThePropertyOfTheSupertypeTakesPrecedenceOverThatOfAType() {
-        assertFalse(PropertyAccess.isRestricted(RegisteredLockedSubtype.class, "content", content(UnregisteredOpenSafe.class)));
-        assertTrue(PropertyAccess.isRestricted(RegisteredLockedSafe.class, "content", content(UnregisteredSafe.class)));
-        assertEquals("gold", new RegisteredLockedSubtype().getContent());
-        assertEquals("gold", new RegisteredLockedSafe().getContent());
+        assertEquals("gold", new LockedOpenSafe().getContent());
+        assertFalse(PropertyAccess.isRestricted(LockedOpenSafe.class, "content", content(OpenSafe.class)));
+        assertEquals("gold", new LockedSafe().getContent());
+        assertTrue(PropertyAccess.isRestricted(LockedSafe.class, "content", content(PlainSafe.class)));
     }
 
     @Test
     void theAnnotationOfAConstructorParameterOfASubtypeRestrictsAPropertyOfItsSupertype() {
-        assertTrue(PropertyAccess.isRestricted(RegisteredChest.class, "content", content(UnregisteredSafe.class)));
-        assertEquals("gold", new RegisteredChest("gold").getContent());
-    }
-
-    @Test
-    void anInterfaceWithoutARegisteredClassIsNotTakenForOneWithoutAnnotations() {
-        if (NativeImageUtils.inImageRuntimeCode()) {
-            assertThrows(LinkageError.class, () -> PropertyAccess.isRestricted(Vault.class, "content", null));
-        } else {
-            assertTrue(PropertyAccess.isRestricted(Vault.class, "content", null));
-        }
+        assertEquals("gold", new Chest("gold").getContent());
+        assertTrue(PropertyAccess.isRestricted(Chest.class, "content", content(PlainSafe.class)));
     }
 
     @Test
