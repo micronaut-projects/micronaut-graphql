@@ -21,6 +21,7 @@ import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.SingletonPropertyDataFetcher;
+import io.micronaut.aop.Intercepted;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
@@ -234,9 +235,12 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         return formatting != null ? FormattedValues.format(value, formatting, ConversionService.SHARED) : value;
     }
 
+    /**
+     * @return the class that a proxy of Micronaut extends, whose introspection is that of the type
+     */
     private static Class<?> unwrapProxy(Class<?> type) {
         Class<?> current = type;
-        while (current.getName().contains("$Intercepted") && current.getSuperclass() != null
+        while (Intercepted.class.isAssignableFrom(current) && current.getSuperclass() != null
                 && current.getSuperclass() != Object.class) {
             current = current.getSuperclass();
         }
@@ -311,7 +315,11 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         // the introspection decides it, by a rule that permits everyone, or as the annotation
         // processor checked, so nothing is to be looked for by reflection
         if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
-            access = restricted(introspection.getBeanType(), property.getName(), null, "its introspection does not carry the annotation");
+            Class<?> type = introspection.getBeanType();
+            String reason = "its introspection does not carry the annotation";
+            // Kotlin gives an annotation of a property in the constructor to the parameter
+            access = PropertyAccess.of(argument(property), AnnotationMetadata.EMPTY_METADATA) != null
+                    ? denied(type, property.getName(), reason) : restricted(type, property.getName(), null, reason);
         }
         return access;
     }
@@ -320,7 +328,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * @return the annotation metadata of the primary constructor's argument of the same name as a
      * property, where Kotlin puts the annotations of a {@code val} of a data class, or none
      */
-    private static AnnotationMetadata argument(BeanProperty<Object, Object> property) {
+    private static AnnotationMetadata argument(BeanProperty<?, ?> property) {
         for (Argument<?> argument : property.getDeclaringBean().getConstructorArguments()) {
             if (argument.getName().equals(property.getName())) {
                 return argument.getAnnotationMetadata();

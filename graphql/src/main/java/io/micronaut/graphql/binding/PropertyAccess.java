@@ -17,8 +17,10 @@ package io.micronaut.graphql.binding;
 
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
+import io.micronaut.aop.Intercepted;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
@@ -118,12 +120,37 @@ public final class PropertyAccess {
             Access declared = declaredAccess(current, propertyName, accessors);
             own = own.and(declared);
             if (!checkedTypes.contains(current)) {
+                checkReflection(current);
                 added = added.and(declared);
             }
         }
         // the annotation of a property takes precedence over an annotation of the type
         return own != Access.NONE ? added == Access.RESTRICTED
                 : hierarchy.stream().anyMatch(current -> !checkedTypes.contains(current) && access(current) == Access.RESTRICTED);
+    }
+
+    /**
+     * A native image gives a type that is not registered for reflection no methods or fields, as if
+     * it declared none. A proxy that Micronaut generates has no annotations to look for.
+     *
+     * @throws LinkageError if the members of the type cannot be read
+     */
+    private static void checkReflection(Class<?> type) {
+        if (NativeImageUtils.inImageRuntimeCode() && !type.getName().startsWith("java.")
+                && !Intercepted.class.isAssignableFrom(type) && !isRegistered(type)) {
+            throw new LinkageError(type.getName() + " is not registered for reflection");
+        }
+    }
+
+    private static boolean isRegistered(Class<?> type) {
+        try {
+            Class.forName(type.getName(), false, type.getClassLoader());
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+        // a class has a constructor at least, but an interface may declare nothing
+        return type.isInterface() || type.getDeclaredConstructors().length > 0 || type.getDeclaredMethods().length > 0
+                || type.getDeclaredFields().length > 0;
     }
 
     /**
@@ -158,11 +185,9 @@ public final class PropertyAccess {
     private static RecordComponent[] recordComponents(Class<?> type) {
         try {
             return type.getRecordComponents();
-        } catch (LinkageError e) {
-            throw e;
         } catch (Error e) {
-            if (e.getClass().getSimpleName().equals("UnsupportedFeatureError")) {
-                // what a native image throws for a record that is not registered for reflection
+            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof VirtualMachineError)) {
+                // an error of its own for a record that is not registered for reflection
                 throw new LinkageError("The components of the record " + type.getName() + " are not registered for reflection", e);
             }
             throw e;
