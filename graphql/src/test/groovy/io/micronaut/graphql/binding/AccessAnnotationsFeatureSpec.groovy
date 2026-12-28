@@ -79,6 +79,19 @@ class AccessAnnotationsFeatureSpec extends Specification {
         "is invalid" | [1, 2, 3] as byte[]
     }
 
+    void "the members of a type are kept if its annotation is #description: #expected"() {
+        given:
+        Class<?> type = new AnnotationLoader(loaded).define(ByOtherAnnotation)
+
+        expect:
+        new AccessAnnotationsFeature().hasAccessAnnotation(type) == expected
+
+        where:
+        description                       | loaded | expected
+        "there, though not its class file" | true   | true
+        "missing, as the JVM leaves it out" | false  | false
+    }
+
     void "every type that the image can reach is looked at"() {
         given:
         Feature.BeforeAnalysisAccess access = Mock()
@@ -113,6 +126,39 @@ class AccessAnnotationsFeatureSpec extends Specification {
         @Override
         InputStream getResourceAsStream(String name) {
             found == null ? null : new ByteArrayInputStream(found)
+        }
+    }
+
+    /**
+     * Has no class file of the annotation {@link Circular}, nor its class if it is not to be loaded.
+     */
+    static class AnnotationLoader extends ClassLoader {
+        private final boolean loaded
+
+        AnnotationLoader(boolean loaded) {
+            super(AccessAnnotationsFeatureSpec.classLoader)
+            this.loaded = loaded
+        }
+
+        Class<?> define(Class<?> type) {
+            byte[] bytes = classFile(type)
+            defineClass(type.name, bytes, 0, bytes.length)
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) {
+            if (name != Circular.name) {
+                return super.loadClass(name, resolve)
+            }
+            if (!loaded) {
+                throw new ClassNotFoundException(name)
+            }
+            findLoadedClass(name) ?: define(Circular)
+        }
+
+        @Override
+        InputStream getResourceAsStream(String name) {
+            name == Circular.name.replace('.', '/') + ".class" ? null : super.getResourceAsStream(name)
         }
     }
 
