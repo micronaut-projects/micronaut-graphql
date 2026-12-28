@@ -131,9 +131,31 @@ class SecuredPropertySpec extends Specification {
                  ["does not exist", new PlainAccount("alice", 1)],
                  ["inherits it from an interface", new InheritingAccount("alice", 1)],
                  ["inherits it, and formats it", new FormattedInheritingAccount("alice", 1)],
-                 ["has it on the constructor", new ConstructedAccount("alice", 1)]],
+                 ["has it on the constructor", new ConstructedAccount("alice", 1)],
+                 ["has it on a superclass's constructor", new ConstructedSubAccount("alice", 1)]],
                 [false, true]
         ].combinations { it[0] + [it[1]] }
+    }
+
+    void "a restricted constructor parameter whose name is not known restricts every property, indexed: #indexed"() {
+        given: "a class that is not introspected, whose class file has no names of parameters: a superclass, or that of the object"
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [account], indexed)
+
+        expect:
+        !constructed.declaredConstructors[0].parameters[1].namePresent
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: null, balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN] * 2
+
+        where:
+        account                                            | constructed                        | indexed
+        new UnnamedSubAccount("alice", 1)                  | UnnamedAccount                     | null
+        new UnnamedSubAccount("alice", 1)                  | UnnamedAccount                     | UnnamedSubAccount
+        new UnintrospectedAccounts.Constructed("alice", 1) | UnintrospectedAccounts.Constructed | OpenAccount
     }
 
     void "a type is not taken for a proxy by its name, indexed: #indexed"() {
@@ -464,6 +486,30 @@ class SecuredPropertySpec extends Specification {
 
         Integer getBalance() {
             return balance
+        }
+    }
+
+    @Introspected
+    static class ConstructedSubAccount extends ConstructedAccount {
+        ConstructedSubAccount(String owner, Integer balance) {
+            super(owner, balance)
+        }
+    }
+
+    static class UnnamedAccount {
+        final String owner
+        final Integer balance
+
+        UnnamedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+    }
+
+    @Introspected
+    static class UnnamedSubAccount extends UnnamedAccount {
+        UnnamedSubAccount(String owner, Integer balance) {
+            super(owner, balance)
         }
     }
 
