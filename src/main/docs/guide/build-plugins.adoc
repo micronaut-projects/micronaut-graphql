@@ -388,7 +388,7 @@ snippet::io.micronaut.graphql.docs.EpochSeconds[project-base="docs-examples/clie
 <1> Makes the value from the number in the JSON.
 <2> Gives the number that is written.
 
-Write it in Java if the other classes of the project are in Groovy, Scala or Python: the generated records are Java sources, and `compileJava` does not see the Groovy, Scala or Python classes of the same project. Name the type in the build of the client of that service:
+Write it in Java if the other classes of the project are in Groovy, Scala, Python or TypeScript: the generated records are Java sources, and `compileJava` does not see the Groovy, Scala, Python or TypeScript classes of the same project. Name the type in the build of the client of that service:
 
 [source,groovy]
 .build.gradle
