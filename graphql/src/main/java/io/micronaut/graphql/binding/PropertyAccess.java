@@ -35,6 +35,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayDeque;
@@ -44,6 +45,8 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The access rule of a property that the default property fetcher reads, from the access
@@ -226,13 +229,53 @@ public final class PropertyAccess {
     }
 
     /**
-     * @return whether an introspection describes this constructor, rather than another one, or a
-     * static method that creates the type, which one that was compiled with a version of Micronaut
-     * before 5.2.2 takes for the constructor with the same parameters
+     * Whether an introspection describes this constructor, rather than another one, or a method that
+     * creates the type. An introspection takes such a method for the constructor with the same
+     * parameters if it was compiled with a version of Micronaut before 5.2.2, or if the method is one
+     * of a Kotlin companion object. It has the annotation of a creator then, as a constructor may
+     * have, so that a constructor with it is only known to be the one if there is no such method.
+     *
+     * @param described   what the introspection describes
+     * @param constructor the constructor
+     * @return whether it is known to be this constructor
      */
     static boolean describes(BeanConstructor<?> described, Constructor<?> constructor) {
         return constructor.equals(described.getTargetConstructor())
-                && (!described.getAnnotationMetadata().hasStereotype(Creator.class) || constructor.isAnnotationPresent(Creator.class));
+                && !(described.getAnnotationMetadata().hasStereotype(Creator.class) && hasMethodLike(constructor));
+    }
+
+    private static boolean hasMethodLike(Constructor<?> constructor) {
+        Class<?> type = constructor.getDeclaringClass();
+        return Stream.concat(
+                Arrays.stream(type.getDeclaredMethods()).filter(method -> Modifier.isStatic(method.getModifiers())),
+                companions(type).flatMap(companion -> Arrays.stream(companion.getDeclaredMethods()))
+        ).anyMatch(method -> isLike(method, constructor));
+    }
+
+    /**
+     * @return whether a method may create the type of a constructor from the same arguments, also a
+     * generic one that a companion object inherits
+     */
+    private static boolean isLike(Method method, Constructor<?> constructor) {
+        Class<?> type = constructor.getDeclaringClass();
+        Class<?> returned = method.getReturnType();
+        Class<?>[] accepted = method.getParameterTypes();
+        Class<?>[] parameters = constructor.getParameterTypes();
+        return !Modifier.isPrivate(method.getModifiers())
+                && (type.isAssignableFrom(returned) || !Modifier.isStatic(method.getModifiers()) && returned.isAssignableFrom(type))
+                && accepted.length == parameters.length
+                && IntStream.range(0, accepted.length).allMatch(i -> accepted[i].isAssignableFrom(parameters[i]));
+    }
+
+    /**
+     * @param type a type
+     * @return the classes and interfaces of the Kotlin companion object of the type, which is in a
+     * static field whose type is nested in it
+     */
+    static Stream<Class<?>> companions(Class<?> type) {
+        return Arrays.stream(type.getDeclaredFields())
+                .filter(field -> Modifier.isStatic(field.getModifiers()) && field.getType().getName().startsWith(type.getName() + "$"))
+                .flatMap(field -> hierarchy(field.getType()).stream());
     }
 
     /**

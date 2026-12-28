@@ -192,6 +192,11 @@ public final class AccessAnnotationsFeature implements Feature {
                     RuntimeReflection.register(method);
                 }
             }
+            // it may have the method that the introspection of the type creates it with
+            PropertyAccess.companions(type).forEach(companion -> {
+                RuntimeReflection.register(companion);
+                RuntimeReflection.registerAllDeclaredMethods(companion);
+            });
         } catch (LinkageError e) {
             // a class that the type names is missing: the lookup in the image fails too, which denies
             // the property
