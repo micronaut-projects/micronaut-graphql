@@ -89,7 +89,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLConfigu
 
 When you use <<annotated-resolvers, annotated resolvers>>, Micronaut GraphQL builds the `graphql.GraphQL` bean for you. Without them, declare a `graphql.GraphQL` bean manually (see <<graphql-bean, Configuring the GraphQL Bean>>).
 
-When GraphQL Java resolves object fields through its default property fetcher, Micronaut GraphQL first checks Micronaut bean introspection before falling back to reflection. Annotating returned types with `@Introspected` or `@Serdeable` keeps property lookup reflection-free in GraalVM native images while preserving any custom default `DataFetcher` you configure.
+When GraphQL Java resolves object fields through its default property fetcher, Micronaut GraphQL first checks Micronaut bean introspection before falling back to reflection. Annotating returned types with `@Introspected` or `@Serdeable`, and compiling them with `micronaut-graphql-processor`, keeps property lookup reflection-free in GraalVM native images while preserving any custom default `DataFetcher` you configure.
 
 [[jackson]]
 == Using Jackson serialization
