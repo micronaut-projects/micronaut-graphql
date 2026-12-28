@@ -15,7 +15,6 @@
  */
 package example.security;
 
-import io.micronaut.core.annotation.Introspected;
 import jakarta.annotation.security.RolesAllowed;
 
 import java.lang.annotation.Retention;
@@ -30,9 +29,12 @@ final class ReflectedTypes {
     }
 }
 
-interface RegisteredContract {
-    @RolesAllowed("ADMIN")
-    String getContent();
+/**
+ * An access annotation of an application, which can be given to a parameter or a field.
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@RolesAllowed("ADMIN")
+@interface OnlyAdmins {
 }
 
 interface Contract {
@@ -40,13 +42,7 @@ interface Contract {
     String getContent();
 }
 
-interface SoleContract {
-    @RolesAllowed("ADMIN")
-    String getContent();
-}
-
-@Introspected
-class RegisteredSafe implements RegisteredContract {
+class Safe implements Contract {
     @Override
     public String getContent() {
         return "gold";
@@ -57,23 +53,6 @@ class RegisteredSafe implements RegisteredContract {
     }
 }
 
-@Introspected
-class Safe implements Contract {
-    @Override
-    public String getContent() {
-        return "gold";
-    }
-}
-
-// its interface is not registered
-@Introspected
-class SoleRegisteredSafe implements SoleContract {
-    @Override
-    public String getContent() {
-        return "gold";
-    }
-}
-
 interface DefaultContract {
     @RolesAllowed("ADMIN")
     default String getContent() {
@@ -81,24 +60,14 @@ interface DefaultContract {
     }
 }
 
-// its interface is not registered
-@Introspected
-class RegisteredHeir implements DefaultContract {
+class Heir implements DefaultContract {
 }
 
-/**
- * An access annotation of an application, which can be given to a parameter or a field.
- */
-@Retention(RetentionPolicy.RUNTIME)
-@RolesAllowed("ADMIN")
-@interface AdminOnly {
-}
-
-class RegisteredBox {
+class Box {
     private final String label;
     private final String content;
 
-    RegisteredBox(String label, @AdminOnly String content) {
+    Box(String label, @OnlyAdmins String content) {
         this.label = label;
         this.content = content;
     }
@@ -112,15 +81,14 @@ class RegisteredBox {
     }
 }
 
-@Introspected
-class RegisteredBoxSubtype extends RegisteredBox {
-    RegisteredBoxSubtype(String label, String content) {
+class SmallBox extends Box {
+    SmallBox(String label, String content) {
         super(label, content);
     }
 }
 
 class Drawer {
-    @AdminOnly
+    @OnlyAdmins
     private final String content;
 
     Drawer(String content) {
@@ -132,21 +100,32 @@ class Drawer {
     }
 }
 
-// its superclass is not registered
-@Introspected
-class RegisteredDrawerSubtype extends Drawer {
-    RegisteredDrawerSubtype(String content) {
+class DeepDrawer extends Drawer {
+    DeepDrawer(String content) {
         super(content);
     }
 }
 
-// only its constructors are registered
-@Introspected
-class RegisteredByConstructors {
-    @AdminOnly
-    private final String content = "gold";
+@OnlyAdmins
+class Vault {
+    public String getContent() {
+        return "gold";
+    }
+}
+
+class BankVault extends Vault {
+}
+
+record Purse(@OnlyAdmins String content, String label) {
+}
+
+class Crate {
+    private final String content = "straw";
 
     public String getContent() {
         return content;
     }
+}
+
+record Parcel(String content) {
 }

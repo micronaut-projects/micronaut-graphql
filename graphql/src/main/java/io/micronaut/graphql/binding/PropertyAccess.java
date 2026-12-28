@@ -101,22 +101,26 @@ public final class PropertyAccess {
      * interface, unless the property's own annotation permits everyone. It finds what the
      * introspection of a type may not carry, such as one generated without annotation metadata, or
      * that excludes the property.
+     *
      * <p>It reads the declared methods, fields and constructors of the type and its superclasses,
-     * and their annotations, by reflection, which a native image may not allow for a class that is
-     * not registered for reflection: it then throws a {@link LinkageError}.</p>
+     * and their annotations, by reflection. In a native image, the {@link AccessAnnotationsFeature}
+     * registers those of the types with an access annotation. It throws a {@link LinkageError} if they
+     * cannot be read, as they name a missing class, or the image was built without the feature.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
      * @return whether an access annotation restricts the property
      */
     public static boolean isRestricted(Class<?> type, String propertyName) {
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            ImageAccessAnnotations.check();
+        }
         Access own = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
         Set<Class<?>> hierarchy = hierarchy(type);
         for (Class<?> current : hierarchy) {
-            checkReflection(current);
             own = own.and(declaredAccess(current, propertyName, accessors));
         }
         // the annotation of a property takes precedence over an annotation of the type
@@ -125,29 +129,21 @@ public final class PropertyAccess {
     }
 
     /**
-     * A native image gives a type that is not registered for reflection no members, or not all of
-     * them, as if it did not declare them.
-     *
-     * @throws LinkageError if the members of the type cannot be read
-     */
-    private static void checkReflection(Class<?> type) {
-        if (NativeImageUtils.inImageRuntimeCode() && !type.getName().startsWith("java.") && !isRegistered(type)) {
-            throw new LinkageError(type.getName() + " is not registered for reflection");
-        }
-    }
-
-    private static boolean isRegistered(Class<?> type) {
-        // a class has a constructor at least, and an image has those of a class that is registered in
-        // any way, with all its other members. Of a superclass of such a class that is not registered
-        // itself, it has the methods only; of its interfaces too, which have nothing else to look at
-        return type.isInterface() || type.getDeclaredConstructors().length > 0;
-    }
-
-    /**
      * @return the access of the annotations on the getters, record accessor, field and constructor
      * parameters of a property that a class itself declares
      */
     private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+        try {
+            return memberAccess(type, propertyName, accessors);
+        } catch (LinkageError e) {
+            if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
+                return Access.NONE;
+            }
+            throw e;
+        }
+    }
+
+    private static Access memberAccess(Class<?> type, String propertyName, Set<String> accessors) {
         Access declared = Access.NONE;
         for (Method method : type.getDeclaredMethods()) {
             if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
@@ -170,6 +166,19 @@ public final class PropertyAccess {
             }
         }
         return isRestrictedByConstructor(type, propertyName) ? Access.RESTRICTED : declared;
+    }
+
+    private static RecordComponent[] recordComponents(Class<?> type) {
+        try {
+            return type.getRecordComponents();
+        } catch (Error e) {
+            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof LinkageError || e instanceof VirtualMachineError)) {
+                // the error of its own that an image has for a record that is not registered, which has
+                // no access annotation then
+                return new RecordComponent[0];
+            }
+            throw e;
+        }
     }
 
     /**
@@ -207,18 +216,6 @@ public final class PropertyAccess {
         return arguments.length == parameters.length
                 && of(arguments[index].getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null
                 ? arguments[index].getName() : null;
-    }
-
-    private static RecordComponent[] recordComponents(Class<?> type) {
-        try {
-            return type.getRecordComponents();
-        } catch (Error e) {
-            if (NativeImageUtils.inImageRuntimeCode() && !(e instanceof VirtualMachineError)) {
-                // an error of its own for a record that is not registered for reflection
-                throw new LinkageError("The components of the record " + type.getName() + " are not registered for reflection", e);
-            }
-            throw e;
-        }
     }
 
     /**

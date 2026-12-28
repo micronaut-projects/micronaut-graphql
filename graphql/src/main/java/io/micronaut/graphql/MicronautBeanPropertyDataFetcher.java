@@ -208,7 +208,7 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         } catch (LinkageError e) {
             LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
                     + " looked for by reflection ({}): it is denied to every user. Compile the type with micronaut-graphql-processor,"
-                    + " which checks the annotations at compile time, or register it and its superclasses for reflection",
+                    + " which checks the annotations at compile time",
                     propertyName, type.getName(), e.toString());
             return new DeniedProperty(PropertyAccess.denyAll());
         }
