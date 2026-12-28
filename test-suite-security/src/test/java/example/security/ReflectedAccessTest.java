@@ -37,6 +37,20 @@ class ReflectedAccessTest {
         // registering a class registers the methods that it overrides, too
         assertTrue(PropertyAccess.isRestricted(SoleRegisteredSafe.class, "content"));
         assertFalse(PropertyAccess.isRestricted(RegisteredSafe.class, "label"));
+        // and those that it inherits
+        assertTrue(PropertyAccess.isRestricted(RegisteredHeir.class, "content"));
+    }
+
+    @Test
+    void aClassWithSomeMembersRegisteredHasAllOfThem() {
+        assertTrue(PropertyAccess.isRestricted(RegisteredByConstructors.class, "content"));
+        assertEquals("gold", new RegisteredByConstructors().getContent());
+    }
+
+    @Test
+    void theAnnotationOfAConstructorParameterOfASuperclassRestrictsAProperty() {
+        assertTrue(PropertyAccess.isRestricted(RegisteredBoxSubtype.class, "content"));
+        assertFalse(PropertyAccess.isRestricted(RegisteredBoxSubtype.class, "label"));
     }
 
     @Test
@@ -48,5 +62,18 @@ class ReflectedAccessTest {
         }
         assertEquals("gold", new Safe().getContent());
         assertEquals("gold", new SoleRegisteredSafe().getContent());
+        assertEquals("gold", new RegisteredHeir().getContent());
+        assertEquals("gold", new RegisteredBoxSubtype("box", "gold").getContent());
+    }
+
+    @Test
+    void aSuperclassThatIsNotRegisteredIsNotTakenForOneWithoutAnnotations() {
+        assertEquals("gold", new RegisteredDrawerSubtype("gold").getContent());
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            // the methods of the superclass are there, but neither its fields nor its constructors
+            assertThrows(LinkageError.class, () -> PropertyAccess.isRestricted(RegisteredDrawerSubtype.class, "content"));
+        } else {
+            assertTrue(PropertyAccess.isRestricted(RegisteredDrawerSubtype.class, "content"));
+        }
     }
 }
