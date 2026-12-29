@@ -33,6 +33,7 @@ import io.micronaut.runtime.context.scope.refresh.RefreshEvent
 import reactor.core.publisher.Mono
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicInteger
 
 class DefaultGraphQLInvocationSpec extends Specification {
@@ -76,6 +77,56 @@ class DefaultGraphQLInvocationSpec extends Specification {
 
         expect:
         execute(invocation).data.foo == "direct"
+    }
+
+    void "query-only data from the public constructor is checked even when the customizer leaves it unchanged: #description"() {
+        given:
+        GraphQL graphQL = Mock()
+        DefaultGraphQLInvocation invocation = new DefaultGraphQLInvocation(graphQL, passthroughCustomizer(), null)
+        GraphQLInvocationData data = new GraphQLInvocationData(query, operationName, [:], true)
+
+        when:
+        Mono.from(invocation.invoke(data, HttpRequest.GET("/graphql"), null)).block()
+
+        then:
+        thrown(GetOperations.NotAllowedException)
+        0 * graphQL.executeAsync(_)
+
+        where:
+        description                     | query                                       | operationName
+        "a mutation"                    | "mutation { foo }"                          | null
+        "a subscription"                | "subscription { foo }"                      | null
+        "a mutation by operation name"  | "query read { foo } mutation write { foo }" | "write"
+    }
+
+    void "query-only data from the public constructor executes a query"() {
+        given:
+        GraphQL graphQL = Mock()
+        DefaultGraphQLInvocation invocation = new DefaultGraphQLInvocation(graphQL, passthroughCustomizer(), null)
+        GraphQLInvocationData data = new GraphQLInvocationData("query read { foo } mutation write { foo }", "read", [:], true)
+        ExecutionResult result = ExecutionResult.newExecutionResult().data([foo: "checked"]).build()
+
+        when:
+        ExecutionResult executed = Mono.from(invocation.invoke(data, HttpRequest.GET("/graphql"), null)).block()
+
+        then:
+        1 * graphQL.executeAsync({ ExecutionInput input -> input.operationName == "read" }) >> CompletableFuture.completedFuture(result)
+        executed.data.foo == "checked"
+    }
+
+    void "data that is not query-only executes a mutation"() {
+        given:
+        GraphQL graphQL = Mock()
+        DefaultGraphQLInvocation invocation = new DefaultGraphQLInvocation(graphQL, passthroughCustomizer(), null)
+        GraphQLInvocationData data = new GraphQLInvocationData("mutation { foo }", null, [:])
+        ExecutionResult result = ExecutionResult.newExecutionResult().data([foo: "changed"]).build()
+
+        when:
+        ExecutionResult executed = Mono.from(invocation.invoke(data, HttpRequest.GET("/graphql"), null)).block()
+
+        then:
+        1 * graphQL.executeAsync(_ as ExecutionInput) >> CompletableFuture.completedFuture(result)
+        executed.data.foo == "changed"
     }
 
     private ExecutionResult execute(DefaultGraphQLInvocation invocation) {

@@ -77,6 +77,7 @@ public class GraphQLHttpConfiguration {
 
     /**
      * Configuration of requests whose JSON body is an array of operations.
+     * @since 5.2.0
      */
     @ConfigurationProperties(BatchingConfiguration.PREFIX)
     public static class BatchingConfiguration implements Toggleable {
@@ -103,6 +104,7 @@ public class GraphQLHttpConfiguration {
          * Returns whether batched requests are accepted.
          *
          * @return whether batched requests are accepted
+         * @since 5.2.0
          */
         @Override
         public boolean isEnabled() {
@@ -113,6 +115,7 @@ public class GraphQLHttpConfiguration {
          * Sets whether batched requests are accepted. Default {@value #DEFAULT_ENABLED}.
          *
          * @param enabled whether batched requests are accepted
+         * @since 5.2.0
          */
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
@@ -122,6 +125,7 @@ public class GraphQLHttpConfiguration {
          * Returns the maximum number of operations in a batch.
          *
          * @return the maximum number of operations
+         * @since 5.2.0
          */
         public int getMaxSize() {
             return maxSize;
@@ -131,6 +135,7 @@ public class GraphQLHttpConfiguration {
          * Sets the maximum number of operations in a batch. Default {@value #DEFAULT_MAX_SIZE}.
          *
          * @param maxSize the maximum number of operations
+         * @since 5.2.0
          */
         public void setMaxSize(int maxSize) {
             this.maxSize = maxSize;
@@ -140,6 +145,7 @@ public class GraphQLHttpConfiguration {
     /**
      * Configuration of {@code multipart/form-data} requests that follow the GraphQL multipart
      * request specification.
+     * @since 5.2.0
      */
     @ConfigurationProperties(MultipartConfiguration.PREFIX)
     public static class MultipartConfiguration implements Toggleable {
@@ -177,6 +183,7 @@ public class GraphQLHttpConfiguration {
          * Returns whether multipart requests are accepted.
          *
          * @return whether multipart requests are accepted
+         * @since 5.2.0
          */
         @Override
         public boolean isEnabled() {
@@ -187,6 +194,7 @@ public class GraphQLHttpConfiguration {
          * Sets whether multipart requests are accepted. Default {@value #DEFAULT_ENABLED}.
          *
          * @param enabled whether multipart requests are accepted
+         * @since 5.2.0
          */
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
@@ -196,6 +204,7 @@ public class GraphQLHttpConfiguration {
          * Returns whether a multipart request must carry one of the preflight headers.
          *
          * @return whether a preflight header is required
+         * @since 5.2.0
          */
         public boolean isRequirePreflightHeader() {
             return requirePreflightHeader;
@@ -210,6 +219,7 @@ public class GraphQLHttpConfiguration {
          * Default {@value #DEFAULT_REQUIRE_PREFLIGHT_HEADER}.
          *
          * @param requirePreflightHeader whether a preflight header is required
+         * @since 5.2.0
          */
         public void setRequirePreflightHeader(boolean requirePreflightHeader) {
             this.requirePreflightHeader = requirePreflightHeader;
@@ -219,6 +229,7 @@ public class GraphQLHttpConfiguration {
          * Returns the headers, any one of which satisfies the preflight requirement.
          *
          * @return the preflight header names
+         * @since 5.2.0
          */
         public List<String> getPreflightHeaders() {
             return preflightHeaders;
@@ -238,6 +249,7 @@ public class GraphQLHttpConfiguration {
          * @param preflightHeaders the preflight header names
          * @throws ConfigurationException if the list is empty or names a header other than the
          * three above
+         * @since 5.2.0
          */
         public void setPreflightHeaders(List<String> preflightHeaders) {
             if (preflightHeaders == null || preflightHeaders.isEmpty()) {
