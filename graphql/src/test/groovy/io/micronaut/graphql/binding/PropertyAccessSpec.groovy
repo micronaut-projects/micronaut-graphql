@@ -20,6 +20,8 @@ import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.BeanConstructor
 import io.micronaut.core.beans.BeanIntrospection
+import jakarta.json.bind.annotation.JsonbCreator
+import org.bson.codecs.pojo.annotations.BsonCreator
 import spock.lang.Specification
 
 import java.lang.annotation.Retention
@@ -28,12 +30,12 @@ import java.lang.reflect.Constructor
 
 class PropertyAccessSpec extends Specification {
 
-    void "an introspection that takes a method for the constructor with the same parameters does not describe it: #type.simpleName"() {
-        given: "what such an introspection has: the annotations of the method, and the constructor of the same parameters"
+    void "an introspection that takes a method for the constructor with the same parameters does not describe it: #type.simpleName, #recorded.simpleName"() {
+        given: "what such an introspection has: the annotations of the method, with those of its class if it is static, and the constructor of the same parameters"
         Constructor<?> constructor = type.getDeclaredConstructor(String)
         BeanConstructor<?> described = Stub() {
             getTargetConstructor() >> constructor
-            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(ByMethod).constructor.annotationMetadata
+            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(recorded).constructor.annotationMetadata
         }
 
         expect:
@@ -41,7 +43,10 @@ class PropertyAccessSpec extends Specification {
         !PropertyAccess.describes(described, constructor)
 
         where:
-        type << [ByMethod, ByMethodOrConstructor, ByCompanion, ByInheritedCompanion]
+        [type, recorded] << [
+                [ByMethod, ByMethodOrConstructor, ByCompanion, ByInheritedCompanion, ByJsonbMethod, ByBsonCompanion],
+                [ByMethod, WithHelper]
+        ].combinations()
     }
 
     void "an introspection describes the constructor it creates the type with, and no other: #type.simpleName"() {
@@ -65,7 +70,32 @@ class PropertyAccessSpec extends Specification {
         PropertyAccess.describes(described, type.getDeclaredConstructor(String))
 
         where:
-        type << [WithHelper, WithComposedAnnotationAndHelper, WithJacksonAnnotationAndHelper, WithCompanionHelper]
+        type << [WithHelper, WithComposedAnnotationAndHelper, WithJacksonAnnotationAndHelper, WithCompanionHelper,
+                 WithAuditedHelper, WithComposedAnnotationAndAuditedHelper, WithNestedAnnotationAndAuditedHelper]
+    }
+
+    void "a method that is no creator does not hide a constructor whose annotation the processor replaces"() {
+        given:
+        Constructor<?> constructor = WithJsonbAnnotationAndHelper.getDeclaredConstructor(String)
+        BeanConstructor<?> described = Stub() {
+            getTargetConstructor() >> constructor
+            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(WithHelper).constructor.annotationMetadata
+        }
+
+        expect:
+        PropertyAccess.describes(described, constructor)
+    }
+
+    void "a method with an annotation of the introspection that the constructor lacks may be the creator"() {
+        given: "an annotation that a processor of an application takes for the one of a creator"
+        Constructor<?> constructor = ByAuditedMethod.getDeclaredConstructor(String)
+        BeanConstructor<?> described = Stub() {
+            getTargetConstructor() >> constructor
+            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(WithAuditedHelper).constructor.annotationMetadata
+        }
+
+        expect:
+        !PropertyAccess.describes(described, constructor)
     }
 
     void "a constructor is not described by annotations that it does not have, if a method could have them"() {
@@ -193,6 +223,104 @@ class PropertyAccessSpec extends Specification {
 
         @JsonCreator
         ByJacksonAnnotation(String content) {
+        }
+    }
+
+    /**
+     * An annotation that has nothing to do with creators.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface Audit {
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Maker
+    static @interface Workshop {
+    }
+
+    static class ByJsonbMethod {
+        @Creator
+        ByJsonbMethod(String content) {
+        }
+
+        @JsonbCreator
+        static ByJsonbMethod of(String label) {
+            new ByJsonbMethod(label)
+        }
+    }
+
+    static class ByBsonCompanion {
+        public static final Companion Companion = new Companion()
+
+        @Creator
+        ByBsonCompanion(String content) {
+        }
+
+        static class Companion {
+            @BsonCreator
+            ByBsonCompanion of(String label) {
+                new ByBsonCompanion(label)
+            }
+        }
+    }
+
+    static class ByAuditedMethod {
+        @Creator
+        ByAuditedMethod(String content) {
+        }
+
+        @Audit
+        static ByAuditedMethod of(String label) {
+            new ByAuditedMethod(label)
+        }
+    }
+
+    @Introspected
+    static class WithAuditedHelper {
+        @Creator
+        @Audit
+        WithAuditedHelper(String content) {
+        }
+
+        @Audit
+        static WithAuditedHelper of(String label) {
+            new WithAuditedHelper(label)
+        }
+    }
+
+    @Introspected
+    static class WithComposedAnnotationAndAuditedHelper {
+        @Maker
+        @Audit
+        WithComposedAnnotationAndAuditedHelper(String content) {
+        }
+
+        @Audit
+        static WithComposedAnnotationAndAuditedHelper of(String label) {
+            new WithComposedAnnotationAndAuditedHelper(label)
+        }
+    }
+
+    @Introspected
+    static class WithNestedAnnotationAndAuditedHelper {
+        @Workshop
+        @Audit
+        WithNestedAnnotationAndAuditedHelper(String content) {
+        }
+
+        @Audit
+        static WithNestedAnnotationAndAuditedHelper of(String label) {
+            new WithNestedAnnotationAndAuditedHelper(label)
+        }
+    }
+
+    static class WithJsonbAnnotationAndHelper {
+        @JsonbCreator
+        WithJsonbAnnotationAndHelper(String content) {
+        }
+
+        static WithJsonbAnnotationAndHelper of(String label) {
+            new WithJsonbAnnotationAndHelper(label)
         }
     }
 

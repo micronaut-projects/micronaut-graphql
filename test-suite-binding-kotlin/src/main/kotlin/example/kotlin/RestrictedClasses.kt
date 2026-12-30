@@ -17,6 +17,7 @@ package example.kotlin
 
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
+import jakarta.annotation.Nonnull
 import jakarta.annotation.security.RolesAllowed
 
 /**
@@ -25,6 +26,11 @@ import jakarta.annotation.security.RolesAllowed
 @RolesAllowed("ADMIN")
 annotation class OnlyAdmins
 
+/**
+ * An annotation that has nothing to do with creators.
+ */
+annotation class Audited
+
 @Introspected
 class Chest @Creator constructor(val label: String, @param:OnlyAdmins val content: String)
 
@@ -32,8 +38,10 @@ class Chest @Creator constructor(val label: String, @param:OnlyAdmins val conten
  * Created by its constructor: the method of its companion object is no creator.
  */
 @Introspected
-class Crate @Creator constructor(val label: String, @param:OnlyAdmins val content: String) {
+class Crate @Creator @Audited constructor(val label: String, @param:OnlyAdmins val content: String) {
     companion object {
+        @Audited
+        @Nonnull
         fun of(name: String, code: String) = Crate(name, code)
     }
 }
