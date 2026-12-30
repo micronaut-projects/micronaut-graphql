@@ -591,17 +591,26 @@ class SecuredPropertySpec extends Specification {
     static @interface Maker {
     }
 
+    /**
+     * An annotation that has nothing to do with creators.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface Audit {
+    }
+
     @Introspected
     static class MadeAccount {
         final String owner
         final Integer balance
 
         @Maker
+        @Audit
         MadeAccount(String owner, @AdminOnly Integer balance) {
             this.owner = owner
             this.balance = balance
         }
 
+        @Audit
         static MadeAccount of(String name, Integer amount) {
             new MadeAccount(name, amount)
         }

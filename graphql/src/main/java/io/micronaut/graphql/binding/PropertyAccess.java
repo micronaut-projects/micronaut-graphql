@@ -62,11 +62,26 @@ public final class PropertyAccess {
 
     private static final PropertyAccess DENY_ALL = new PropertyAccess(AccessRule.DENY);
 
+    private static final String CREATOR = Creator.class.getName();
+
     /**
-     * Annotations that never make a creator. An introspection has those of null safety for a Kotlin
-     * constructor without them.
+     * The annotations that a processor of Micronaut replaces with the one of a creator.
      */
-    private static final Set<String> NO_CREATORS = Set.of(AnnotationUtil.NON_NULL, AnnotationUtil.NULLABLE, Deprecated.class.getName());
+    private static final Set<String> REPLACED_CREATORS = Set.of(
+            "jakarta.json.bind.annotation.JsonbCreator",
+            "org.bson.codecs.pojo.annotations.BsonCreator");
+
+    /**
+     * The annotations that a processor of Micronaut adds the one of a creator to.
+     */
+    private static final Set<String> MAPPED_CREATORS = Set.of(
+            "com.fasterxml.jackson.annotation.JsonCreator",
+            "org.springframework.data.annotation.PersistenceConstructor");
+
+    /**
+     * What an introspection has for a Kotlin constructor or method without these annotations.
+     */
+    private static final Set<String> NULL_SAFETY = Set.of(AnnotationUtil.NON_NULL, AnnotationUtil.NULLABLE);
 
     private final AccessRule rule;
 
@@ -254,8 +269,9 @@ public final class PropertyAccess {
      * creates the type. An introspection takes such a method for the constructor with the same
      * parameters if it was compiled with a version of Micronaut before 5.2.2, or if the method is one
      * of a Kotlin companion object. It has the annotations of the method then, one of which makes it a
-     * creator. If there are methods like the constructor, it is only known to be the one if it has the
-     * annotations of the introspection that may make a creator, and none of the methods has any of them.
+     * creator. If there are methods like the constructor, it is only known to be the one if its
+     * annotations are those that the introspection has of a creator, and if none of the methods has an
+     * annotation that makes a creator, or one of the introspection that the constructor lacks.
      *
      * @param described   what the introspection describes
      * @param constructor the constructor
@@ -270,9 +286,38 @@ public final class PropertyAccess {
             return true;
         }
         List<Method> methods = methodsLike(constructor);
-        Set<String> names = metadata.getAnnotationNames().stream().filter(name -> !NO_CREATORS.contains(name)).collect(Collectors.toSet());
-        return methods.isEmpty()
-                || hasAll(constructor, names) && methods.stream().noneMatch(method -> hasAny(method, names));
+        if (methods.isEmpty()) {
+            return true;
+        }
+        Set<String> recorded = metadata.getAnnotationNames();
+        Set<String> creators = creators(metadata);
+        Set<String> own = annotationNames(constructor).collect(Collectors.toSet());
+        return own.stream().anyMatch(name -> creators.contains(name) && recorded.contains(REPLACED_CREATORS.contains(name) ? CREATOR : name))
+                && recorded.stream().allMatch(name -> !creators.contains(name) || name.equals(CREATOR) || own.contains(name))
+                && methods.stream().flatMap(PropertyAccess::annotationNames).noneMatch(name -> creators.contains(name)
+                        || recorded.contains(name) && !own.contains(name) && !NULL_SAFETY.contains(name));
+    }
+
+    /**
+     * @return the names of the annotations that make a creator, with those that the introspection has
+     * and that are annotated with one, directly or not
+     */
+    private static Set<String> creators(AnnotationMetadata metadata) {
+        Set<String> creators = new HashSet<>();
+        Deque<String> pending = new ArrayDeque<>(REPLACED_CREATORS);
+        pending.addAll(MAPPED_CREATORS);
+        pending.add(CREATOR);
+        while (!pending.isEmpty()) {
+            String name = pending.poll();
+            if (creators.add(name)) {
+                pending.addAll(metadata.getAnnotationNamesByStereotype(name));
+            }
+        }
+        return creators;
+    }
+
+    private static Stream<String> annotationNames(AnnotatedElement element) {
+        return Arrays.stream(element.getAnnotations()).map(annotation -> annotation.annotationType().getName());
     }
 
     private static List<Method> methodsLike(Constructor<?> constructor) {
@@ -281,19 +326,6 @@ public final class PropertyAccess {
                 Arrays.stream(type.getDeclaredMethods()).filter(method -> Modifier.isStatic(method.getModifiers())),
                 companions(type).flatMap(companion -> Arrays.stream(companion.getDeclaredMethods()))
         ).filter(method -> isLike(method, constructor)).toList();
-    }
-
-    /**
-     * @return whether the constructor has the annotations, except for the one that Micronaut adds to
-     * another that makes a creator, as that of Jackson
-     */
-    private static boolean hasAll(Constructor<?> constructor, Set<String> names) {
-        return hasAny(constructor, names)
-                && names.stream().allMatch(name -> name.equals(Creator.class.getName()) || hasAny(constructor, Set.of(name)));
-    }
-
-    private static boolean hasAny(AnnotatedElement element, Set<String> names) {
-        return Arrays.stream(element.getAnnotations()).anyMatch(annotation -> names.contains(annotation.annotationType().getName()));
     }
 
     /**
