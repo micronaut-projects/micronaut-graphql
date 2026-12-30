@@ -601,6 +601,10 @@ class SecuredPropertySpec extends Specification {
             this.owner = owner
             this.balance = balance
         }
+
+        static MadeAccount of(String name, Integer amount) {
+            new MadeAccount(name, amount)
+        }
     }
 
     @Introspected
@@ -612,6 +616,10 @@ class SecuredPropertySpec extends Specification {
         JacksonAccount(String owner, @AdminOnly Integer balance) {
             this.owner = owner
             this.balance = balance
+        }
+
+        static JacksonAccount of(String name, Integer amount) {
+            new JacksonAccount(name, amount)
         }
     }
 
