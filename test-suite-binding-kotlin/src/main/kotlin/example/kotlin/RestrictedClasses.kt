@@ -29,6 +29,16 @@ annotation class OnlyAdmins
 class Chest @Creator constructor(val label: String, @param:OnlyAdmins val content: String)
 
 /**
+ * Created by its constructor: the method of its companion object is no creator.
+ */
+@Introspected
+class Crate @Creator constructor(val label: String, @param:OnlyAdmins val content: String) {
+    companion object {
+        fun of(name: String, code: String) = Crate(name, code)
+    }
+}
+
+/**
  * Created by the method of its companion object, which names the parameters otherwise.
  */
 @Introspected
