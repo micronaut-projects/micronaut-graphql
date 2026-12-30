@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql
 
+import com.fasterxml.jackson.annotation.JsonCreator
 import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
@@ -175,6 +176,8 @@ class SecuredPropertySpec extends Specification {
         new TwoConstructorsAccount("alice", 1L) | null    | [GraphQLErrorType.FORBIDDEN] * 2
         new DescribedAccount("alice", 1L)      | "alice" | [GraphQLErrorType.FORBIDDEN]
         new CreatorAccount("alice", 1)         | null    | [GraphQLErrorType.FORBIDDEN] * 2
+        new MadeAccount("alice", 1)            | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new JacksonAccount("alice", 1)         | "alice" | [GraphQLErrorType.FORBIDDEN]
     }
 
     void "a type is not taken for a proxy by its name, indexed: #indexed"() {
@@ -577,6 +580,38 @@ class SecuredPropertySpec extends Specification {
         @Creator
         static CreatorAccount of(String owner, @AdminOnly Integer limit) {
             new CreatorAccount(owner, 0)
+        }
+    }
+
+    /**
+     * A creator annotation of an application.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @Creator
+    static @interface Maker {
+    }
+
+    @Introspected
+    static class MadeAccount {
+        final String owner
+        final Integer balance
+
+        @Maker
+        MadeAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+    }
+
+    @Introspected
+    static class JacksonAccount {
+        final String owner
+        final Integer balance
+
+        @JsonCreator
+        JacksonAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
         }
     }
 
