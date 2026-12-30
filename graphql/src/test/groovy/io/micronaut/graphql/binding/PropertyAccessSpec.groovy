@@ -56,6 +56,34 @@ class PropertyAccessSpec extends Specification {
         type << [ByConstructor, ByAnnotatedConstructor, ByComposedAnnotation, ByJacksonAnnotation]
     }
 
+    void "a method that is no creator does not hide the constructor with the same parameters: #type.simpleName"() {
+        given:
+        BeanConstructor<?> described = BeanIntrospection.getIntrospection(type).constructor
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        PropertyAccess.describes(described, type.getDeclaredConstructor(String))
+
+        where:
+        type << [WithHelper, WithComposedAnnotationAndHelper, WithJacksonAnnotationAndHelper, WithCompanionHelper]
+    }
+
+    void "a constructor is not described by annotations that it does not have, if a method could have them"() {
+        given: "a method whose annotation reflection does not show, as that of a class that is missing"
+        Constructor<?> constructor = WithHelper.getDeclaredConstructor(String)
+        BeanConstructor<?> described = Stub() {
+            getTargetConstructor() >> constructor
+            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(other).constructor.annotationMetadata
+        }
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        !PropertyAccess.describes(described, constructor)
+
+        where:
+        other << [ByComposedAnnotation, ByJacksonAnnotation]
+    }
+
     @Introspected
     static class ByMethod {
         ByMethod(String content) {
@@ -165,6 +193,56 @@ class PropertyAccessSpec extends Specification {
 
         @JsonCreator
         ByJacksonAnnotation(String content) {
+        }
+    }
+
+    @Introspected
+    static class WithHelper {
+        @Creator
+        WithHelper(String content) {
+        }
+
+        static WithHelper of(String label) {
+            new WithHelper(label)
+        }
+    }
+
+    @Introspected
+    static class WithComposedAnnotationAndHelper {
+        @Maker
+        @Deprecated
+        WithComposedAnnotationAndHelper(String content) {
+        }
+
+        @Deprecated
+        static WithComposedAnnotationAndHelper of(String label) {
+            new WithComposedAnnotationAndHelper(label)
+        }
+    }
+
+    @Introspected
+    static class WithJacksonAnnotationAndHelper {
+        @JsonCreator
+        WithJacksonAnnotationAndHelper(String content) {
+        }
+
+        static WithJacksonAnnotationAndHelper of(String label) {
+            new WithJacksonAnnotationAndHelper(label)
+        }
+    }
+
+    @Introspected
+    static class WithCompanionHelper {
+        public static final Companion Companion = new Companion()
+
+        @Creator
+        WithCompanionHelper(String content) {
+        }
+
+        static class Companion {
+            WithCompanionHelper of(String label) {
+                new WithCompanionHelper(label)
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ package io.micronaut.graphql.binding;
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Creator;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanConstructor;
@@ -45,6 +46,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -58,6 +60,12 @@ import java.util.stream.Stream;
 public final class PropertyAccess {
 
     private static final PropertyAccess DENY_ALL = new PropertyAccess(AccessRule.DENY);
+
+    /**
+     * Annotations that never make a creator. An introspection has those of null safety for a Kotlin
+     * constructor without them.
+     */
+    private static final Set<String> NO_CREATORS = Set.of(AnnotationUtil.NON_NULL, AnnotationUtil.NULLABLE, Deprecated.class.getName());
 
     private final AccessRule rule;
 
@@ -232,24 +240,47 @@ public final class PropertyAccess {
      * Whether an introspection describes this constructor, rather than another one, or a method that
      * creates the type. An introspection takes such a method for the constructor with the same
      * parameters if it was compiled with a version of Micronaut before 5.2.2, or if the method is one
-     * of a Kotlin companion object. It has the annotation of a creator then, as a constructor may
-     * have, so that a constructor with it is only known to be the one if there is no such method.
+     * of a Kotlin companion object. It has the annotations of the method then, one of which makes it a
+     * creator. If there are methods like the constructor, it is only known to be the one if it has the
+     * annotations of the introspection that may make a creator, and none of the methods has any of them.
      *
      * @param described   what the introspection describes
      * @param constructor the constructor
      * @return whether it is known to be this constructor
      */
     static boolean describes(BeanConstructor<?> described, Constructor<?> constructor) {
-        return constructor.equals(described.getTargetConstructor())
-                && !(described.getAnnotationMetadata().hasStereotype(Creator.class) && hasMethodLike(constructor));
+        if (!constructor.equals(described.getTargetConstructor())) {
+            return false;
+        }
+        AnnotationMetadata metadata = described.getAnnotationMetadata();
+        if (!metadata.hasStereotype(Creator.class)) {
+            return true;
+        }
+        List<Method> methods = methodsLike(constructor);
+        Set<String> names = metadata.getAnnotationNames().stream().filter(name -> !NO_CREATORS.contains(name)).collect(Collectors.toSet());
+        return methods.isEmpty()
+                || hasAll(constructor, names) && methods.stream().noneMatch(method -> hasAny(method, names));
     }
 
-    private static boolean hasMethodLike(Constructor<?> constructor) {
+    private static List<Method> methodsLike(Constructor<?> constructor) {
         Class<?> type = constructor.getDeclaringClass();
         return Stream.concat(
                 Arrays.stream(type.getDeclaredMethods()).filter(method -> Modifier.isStatic(method.getModifiers())),
                 companions(type).flatMap(companion -> Arrays.stream(companion.getDeclaredMethods()))
-        ).anyMatch(method -> isLike(method, constructor));
+        ).filter(method -> isLike(method, constructor)).toList();
+    }
+
+    /**
+     * @return whether the constructor has the annotations, except for the one that Micronaut adds to
+     * another that makes a creator, as that of Jackson
+     */
+    private static boolean hasAll(Constructor<?> constructor, Set<String> names) {
+        return hasAny(constructor, names)
+                && names.stream().allMatch(name -> name.equals(Creator.class.getName()) || hasAny(constructor, Set.of(name)));
+    }
+
+    private static boolean hasAny(AnnotatedElement element, Set<String> names) {
+        return Arrays.stream(element.getAnnotations()).anyMatch(annotation -> names.contains(annotation.annotationType().getName()));
     }
 
     /**
