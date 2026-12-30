@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding
 
 import example.kotlin.Chest
+import example.kotlin.Crate
 import example.kotlin.Locker
 import example.kotlin.ShelfFilter
 import io.micronaut.graphql.InputValue
@@ -38,6 +39,13 @@ class KotlinClassesTest {
         assertFalse(Chest::class.java.declaredConstructors.single().parameters[1].isNamePresent)
         assertTrue(PropertyAccess.isRestricted(Chest::class.java, "content", null))
         assertFalse(PropertyAccess.isRestricted(Chest::class.java, "label", null))
+    }
+
+    @Test
+    fun aMethodOfTheCompanionObjectThatIsNoCreatorDoesNotHideTheConstructor() {
+        assertEquals("gold", Crate.of("crate", "gold").content)
+        assertTrue(PropertyAccess.isRestricted(Crate::class.java, "content", null))
+        assertFalse(PropertyAccess.isRestricted(Crate::class.java, "label", null))
     }
 
     @Test
