@@ -219,14 +219,28 @@ class PropertyAccessSpec extends Specification {
         // the container of an annotation given twice, also of one on an annotation
         WithRepeated         | "content"
         WithRepeatedMeta     | "content"
+        // geteMail() reads eMail
+        WithSecondCapital    | "eMail"
+        // the name that a property has in Java
+        WithDollar           | 'price$usd'
+        // Groovy gives the annotation to the field only, and the field another name
+        WithLazy             | "content"
+        WithTrait            | "content"
     }
 
     void "a method that takes another argument, or that a property only starts with the name of, restricts nothing: #property"() {
         expect:
-        !PropertyAccess.isRestricted(WithOtherMethods, property, null)
+        !PropertyAccess.isRestricted(type, property, null)
 
         where:
-        property << ["content", "active", "label"]
+        type             | property
+        WithOtherMethods | "content"
+        WithOtherMethods | "active"
+        WithOtherMethods | "label"
+        // isLand is no getter of land
+        WithOtherMethods | "island"
+        // only Kotlin adds something to the name of a method
+        WithDollar       | "price"
     }
 
     void "an annotation whose value is an array of others that it is not the container of restricts nothing"() {
@@ -900,7 +914,38 @@ class PropertyAccessSpec extends Specification {
         String getContent() { "gold" }
     }
 
+    static class WithSecondCapital {
+        String getLabel() { "label" }
+
+        @RolesAllowed("ADMIN")
+        String geteMail() { "gold" }
+    }
+
+    static class WithDollar {
+        String getLabel() { "label" }
+
+        @RolesAllowed("ADMIN")
+        String 'getPrice$usd'() { "gold" }
+    }
+
+    static class WithLazy {
+        String label = "label"
+
+        @AdminOnly
+        @Lazy
+        String content = "gold"
+    }
+
+    static class WithTrait implements Contained {
+        String label = "label"
+    }
+
     static class WithOtherMethods {
+        @AdminOnly
+        private String land
+
+        String getIsland() { "island" }
+
         @RolesAllowed("ADMIN")
         String getContent(String key) { key }
 
@@ -979,4 +1024,9 @@ class PropertyAccessSpec extends Specification {
             loaded
         }
     }
+}
+
+trait Contained {
+    @PropertyAccessSpec.AdminOnly
+    String content = "gold"
 }

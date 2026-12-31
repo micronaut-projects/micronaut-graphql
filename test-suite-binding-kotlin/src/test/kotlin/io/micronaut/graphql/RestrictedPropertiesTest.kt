@@ -22,25 +22,34 @@ import example.kotlin.Bin
 import example.kotlin.Binder
 import example.kotlin.Box
 import example.kotlin.Bucket
+import example.kotlin.Can
 import example.kotlin.Capsule
 import example.kotlin.Carton
+import example.kotlin.Cask
 import example.kotlin.Code
 import example.kotlin.Compartment
+import example.kotlin.Crock
 import example.kotlin.Drawer
 import example.kotlin.Envelope
+import example.kotlin.Flagon
 import example.kotlin.Flask
 import example.kotlin.Folder
 import example.kotlin.Jar
+import example.kotlin.Jug
+import example.kotlin.Keg
 import example.kotlin.Lamp
 import example.kotlin.Letter
 import example.kotlin.Locker
 import example.kotlin.Packet
+import example.kotlin.Pan
 import example.kotlin.Parcel
+import example.kotlin.Pitcher
 import example.kotlin.Pot
 import example.kotlin.Pouch
 import example.kotlin.Safe
 import example.kotlin.Scale
 import example.kotlin.Switch
+import example.kotlin.Tin
 import example.kotlin.Trunk
 import example.kotlin.Vial
 import example.kotlin.Warehouse
@@ -67,7 +76,8 @@ class RestrictedPropertiesTest {
         // it is on the property, its getter or its field
         Bag("label"), Basket("label"), Bucket("label", GOLD), Bin("label"), Box("label", GOLD), Carton("label", GOLD), Safe("label", GOLD),
         Vial("label", Code(GOLD)), Flask("label", GOLD), Drawer("label"), Jar("label", GOLD), Pot("label", GOLD),
-        Switch("label", true), Lamp("label", true)
+        Switch("label", true), Lamp("label", true), Flagon("label"), Pitcher("label"), Cask("label"), Crock("label", GOLD),
+        Jug("label", GOLD), Keg("label", GOLD)
     )
 
     @Test
@@ -79,7 +89,8 @@ class RestrictedPropertiesTest {
     fun anotherPropertyOfTheTypeIsRead() {
         val annotated = listOf(Bag("label"), Basket("label"), Bucket("label", GOLD), Bin("label"), Box("label", GOLD), Carton("label", GOLD),
             Safe("label", GOLD), Vial("label", Code(GOLD)), Flask("label", GOLD), Drawer("label"), Jar("label", GOLD), Pot("label", GOLD),
-            Switch("label", true), Lamp("label", true),
+            Switch("label", true), Lamp("label", true), Flagon("label"), Pitcher("label"), Cask("label"), Crock("label", GOLD),
+            Jug("label", GOLD), Keg("label", GOLD), Tin("label", GOLD), Can("label", GOLD), Pan("label"),
             // the introspection describes every constructor, so it has the names of their parameters
             Pouch("label", GOLD))
 
@@ -91,6 +102,13 @@ class RestrictedPropertiesTest {
         assertNull(read(Switch("label", true), "isContent"))
         assertNull(read(Bag("label"), "getContent"))
         assertNull(read(Pot("label", GOLD), "getContent"))
+    }
+
+    @Test
+    fun aRestrictedPropertyIsNotReadByAnotherNameThatItHasInTheSchema() {
+        assertNull(read(Tin("label", GOLD), "body"))
+        assertNull(read(Can("label", GOLD), "body"))
+        assertNull(read(Pan("label"), "body"))
     }
 
     /**
@@ -105,7 +123,7 @@ class RestrictedPropertiesTest {
         val type = if (source is Switch || source is Lamp) "Boolean" else "String"
         val definitions = SchemaParser().parse("""
             type Query { item: Item }
-            type Item { label: String content: $type getContent: $type isContent: $type }
+            type Item { label: String body: String content: $type getContent: $type isContent: $type }
         """)
         val schema = SchemaGenerator().makeExecutableSchema(definitions, wiring)
         val result = GraphQL.newGraphQL(schema).build().execute("{ item { $field } }")
