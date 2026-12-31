@@ -50,6 +50,16 @@ final class GroovyClasses {
     }
 
     /**
+     * @param nativeType the native type of a class element
+     * @return whether it has a lazy property with an annotation, which is on a field that its class element
+     * does not have, whose name starts with {@code $}
+     */
+    static boolean hasLazyProperty(Object nativeType) {
+        return nativeType instanceof GroovyNativeElement element && element.annotatedNode() instanceof ClassNode node
+                && node.getFields().stream().anyMatch(field -> field.getName().startsWith("$") && !field.getAnnotations().isEmpty());
+    }
+
+    /**
      * @param nativeType the native type of a class element or of a parameter element
      * @return whether the class, or the one that has the parameter, is known to be compiled from its source
      */
