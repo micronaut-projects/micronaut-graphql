@@ -31,6 +31,12 @@ import java.util.Arrays;
 final class KotlinClasses {
 
     /**
+     * The class that Kotlin nests in an interface for the methods with a body, and for those that have
+     * the annotations of its properties.
+     */
+    static final String DEFAULT_IMPLS = "$DefaultImpls";
+
+    /**
      * The annotation that the Kotlin compiler puts on every class, or {@code null} without Kotlin.
      */
     private static final @Nullable Class<? extends Annotation> METADATA = metadata();
@@ -39,12 +45,6 @@ final class KotlinClasses {
      * The annotation of a value class, or {@code null} without Kotlin.
      */
     private static final @Nullable Class<? extends Annotation> VALUE = value();
-
-    /**
-     * The class that Kotlin nests in an interface for the methods with a body, and for those that have
-     * the annotations of its properties.
-     */
-    static final String DEFAULT_IMPLS = "$DefaultImpls";
 
     private KotlinClasses() {
     }

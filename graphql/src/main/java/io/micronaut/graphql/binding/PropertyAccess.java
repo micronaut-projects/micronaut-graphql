@@ -160,10 +160,9 @@ public final class PropertyAccess {
         Access own = checked != null && AccessRule.ofProperty(checked.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA).isPresent()
                 ? Access.PERMITTED : Access.NONE;
         Access added = Access.NONE;
-        Set<String> getters = getters(propertyName);
         Set<Class<?>> hierarchy = hierarchy(type);
         for (Class<?> current : hierarchy) {
-            Access declared = declaredAccess(current, getters);
+            Access declared = declaredAccess(current, propertyName);
             own = own.and(declared);
             if (!checkedTypes.contains(current)) {
                 added = added.and(declared);
@@ -180,7 +179,53 @@ public final class PropertyAccess {
      */
     private static Set<String> getters(String name) {
         String capitalized = name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        if (name.length() > 1 && Character.isLowerCase(name.charAt(0)) && Character.isUpperCase(name.charAt(1))) {
+            // geteMail() reads the property eMail
+            return Set.of("get" + capitalized, "is" + capitalized, "get" + name, "is" + name, name);
+        }
         return Set.of("get" + capitalized, "is" + capitalized, name);
+    }
+
+    /**
+     * @param name   the name of a property
+     * @param kotlin whether a class is compiled from Kotlin
+     * @return the names of the methods of the class that may read it, whose property may have the name of
+     * its getter with what Kotlin adds to it
+     */
+    private static Set<String> getters(String name, boolean kotlin) {
+        Set<String> getters = getters(name);
+        String declared = kotlin ? KotlinClasses.nameOf(name) : name;
+        if (!declared.equals(name)) {
+            getters = new HashSet<>(getters);
+            getters.addAll(getters(declared));
+        }
+        return getters;
+    }
+
+    /**
+     * @return whether a method has one of the names, without what Kotlin adds to it
+     */
+    private static boolean isNamed(Method method, Set<String> names, boolean kotlin) {
+        return names.contains(method.getName()) || kotlin && names.contains(KotlinClasses.nameOf(method.getName()));
+    }
+
+    /**
+     * @return whether one of the methods that may read a property may read a field, too, by its own name or
+     * the one in it: Kotlin adds a word to the name of a field for a delegate, and Groovy names the one of
+     * a lazy property {@code $name}, and that of a trait after the trait, as {@code example_Trait__name}
+     */
+    private static boolean isReadBy(Set<String> getters, Field field, boolean kotlin) {
+        String name = field.getName();
+        if (isReadBy(getters, name) || kotlin && isReadBy(getters, KotlinClasses.nameOf(name))
+                || name.startsWith("$") && isReadBy(getters, name.substring(1))) {
+            return true;
+        }
+        for (int i = name.indexOf("__"); i >= 0; i = name.indexOf("__", i + 1)) {
+            if (isReadBy(getters, name.substring(i + 2))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -205,9 +250,10 @@ public final class PropertyAccess {
      * @return the access of the annotations on the getters, record accessor, field and constructor
      * parameters of a property that a class itself declares, and those that Kotlin has of the property
      */
-    private static Access declaredAccess(Class<?> type, Set<String> getters) {
+    private static Access declaredAccess(Class<?> type, String propertyName) {
         try {
-            return memberAccess(type, getters);
+            boolean kotlin = KotlinClasses.isKotlin(type);
+            return memberAccess(type, getters(propertyName, kotlin), kotlin);
         } catch (LinkageError e) {
             if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
                 return Access.NONE;
@@ -216,11 +262,11 @@ public final class PropertyAccess {
         }
     }
 
-    private static Access memberAccess(Class<?> type, Set<String> getters) {
-        Access declared = methodAccess(type, getters);
+    private static Access memberAccess(Class<?> type, Set<String> getters, boolean kotlin) {
+        Access declared = methodAccess(type, getters, kotlin);
         if (type.isInterface()) {
             Class<?> annotated = defaultImpls(type);
-            return annotated == null ? declared : declared.and(methodAccess(annotated, getters));
+            return annotated == null ? declared : declared.and(methodAccess(annotated, getters, true));
         }
         if (type.isRecord()) {
             for (RecordComponent component : recordComponents(type)) {
@@ -229,22 +275,53 @@ public final class PropertyAccess {
                 }
             }
         }
-        for (Field field : type.getDeclaredFields()) {
-            if (isReadBy(getters, field.getName())) {
-                declared = declared.and(access(field));
-            }
-        }
+        declared = declared.and(fieldAccess(type, getters, kotlin));
         return isRestrictedByConstructor(type, getters) ? Access.RESTRICTED : declared;
     }
 
-    private static Access methodAccess(Class<?> type, Set<String> getters) {
+    private static Access fieldAccess(Class<?> type, Set<String> getters, boolean kotlin) {
+        Access declared = Access.NONE;
+        for (Field field : type.getDeclaredFields()) {
+            if (isReadBy(getters, field, kotlin)) {
+                declared = declared.and(access(field));
+                if (kotlin && Modifier.isPrivate(field.getModifiers())) {
+                    declared = declared.and(renamedGetterAccess(type, getters, field));
+                }
+            }
+        }
+        return declared;
+    }
+
+    private static Access methodAccess(Class<?> type, Set<String> names, boolean kotlin) {
         Access declared = Access.NONE;
         for (Method method : type.getDeclaredMethods()) {
-            if (isGetter(method) && getters.contains(KotlinClasses.nameOf(method.getName()))) {
+            if (isGetter(method) && isNamed(method, names, kotlin)) {
                 declared = declared.and(access(method));
             }
         }
         return declared;
+    }
+
+    /**
+     * @return the access of the annotations on the methods of a Kotlin class that may be the getter of a
+     * property with another name, which {@code @JvmName} gives it, and nothing tells at run time: those
+     * that return the type of its field, if it has no getter by its own name, and are not the one of
+     * another field. GraphQL Java reads the field then
+     */
+    private static Access renamedGetterAccess(Class<?> type, Set<String> getters, Field field) {
+        Set<String> names = new HashSet<>();
+        for (Method method : type.getDeclaredMethods()) {
+            if (method.getParameterCount() == 0 && method.getReturnType() == field.getType()) {
+                names.add(KotlinClasses.nameOf(method.getName()));
+            }
+        }
+        if (!Collections.disjoint(names, getters)) {
+            return Access.NONE;
+        }
+        for (Field other : type.getDeclaredFields()) {
+            names.removeAll(getters(other.getName()));
+        }
+        return methodAccess(type, names, true);
     }
 
     private static @Nullable Class<?> defaultImpls(Class<?> type) {
