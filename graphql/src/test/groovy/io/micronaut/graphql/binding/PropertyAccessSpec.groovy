@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding
 
 import com.fasterxml.jackson.annotation.JsonCreator
+import graphql.schema.DataFetchingEnvironment
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
@@ -30,6 +31,7 @@ import jakarta.json.bind.annotation.JsonbCreator
 import org.bson.codecs.pojo.annotations.BsonCreator
 import spock.lang.Specification
 
+import java.lang.annotation.Repeatable
 import java.lang.annotation.Retention
 import java.lang.annotation.RetentionPolicy
 import java.lang.reflect.Constructor
@@ -191,6 +193,45 @@ class PropertyAccessSpec extends Specification {
         where:
         type << [ByInheritedCompanion, ByInheritedCompanionOfPrimitive, ByInheritedCompanionOfArray, ByCompanionInheritedTwice,
                  ByRawCompanion]
+    }
+
+    void "a method that a companion object inherits from a class whose type argument is missing may be the creator"() {
+        given:
+        Class<?> type = new MissingClassLoader().loadClass(ByCompanionOfMissing.name)
+        Constructor<?> constructor = type.declaredConstructors.find { it.parameterCount == 1 }
+
+        expect:
+        !PropertyAccess.describes(described(constructor, ByMethod), constructor, 0)
+    }
+
+    void "a property is restricted by what GraphQL Java may read it from: #type.simpleName.#property"() {
+        expect:
+        PropertyAccess.isRestricted(type, property, null)
+        !PropertyAccess.isRestricted(type, "label", null)
+
+        where:
+        type                 | property
+        // a getter may take the environment
+        WithEnvironment      | "content"
+        // isActive() reads the field isActive, whether as active or by its own name
+        WithFieldOfGetter    | "active"
+        WithFieldOfGetter    | "isActive"
+        // the container of an annotation given twice, also of one on an annotation
+        WithRepeated         | "content"
+        WithRepeatedMeta     | "content"
+    }
+
+    void "a method that takes another argument, or that a property only starts with the name of, restricts nothing: #property"() {
+        expect:
+        !PropertyAccess.isRestricted(WithOtherMethods, property, null)
+
+        where:
+        property << ["content", "active", "label"]
+    }
+
+    void "an annotation whose value is an array of others that it is not the container of restricts nothing"() {
+        expect:
+        !PropertyAccess.isRestricted(WithListOfAnnotations, "content", null)
     }
 
     void "a restriction may be what a processor makes of the annotation of a method's parameter"() {
@@ -825,6 +866,117 @@ class PropertyAccessSpec extends Specification {
             WithHelperObject of(@Audit Integer label) {
                 new WithHelperObject(label)
             }
+        }
+    }
+
+    static class WithEnvironment {
+        String getLabel() { "label" }
+
+        @RolesAllowed("ADMIN")
+        String getContent(DataFetchingEnvironment environment) { "gold" }
+    }
+
+    static class WithFieldOfGetter {
+        @AdminOnly
+        private final boolean isActive = true
+
+        String getLabel() { "label" }
+
+        boolean isActive() { isActive }
+    }
+
+    static class WithRepeated {
+        String getLabel() { "label" }
+
+        @Needs("a")
+        @Needs("b")
+        String getContent() { "gold" }
+    }
+
+    static class WithRepeatedMeta {
+        String getLabel() { "label" }
+
+        @NeedsBoth
+        String getContent() { "gold" }
+    }
+
+    static class WithOtherMethods {
+        @RolesAllowed("ADMIN")
+        String getContent(String key) { key }
+
+        @RolesAllowed("ADMIN")
+        boolean isActiveToday() { true }
+
+        @RolesAllowed("ADMIN")
+        String getLabels() { "labels" }
+    }
+
+    static class WithListOfAnnotations {
+        @NeedsList([@Needs("a")])
+        String getContent() { "straw" }
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Repeatable(NeedsAll)
+    @RolesAllowed("ADMIN")
+    static @interface Needs {
+        String value()
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface NeedsAll {
+        Needs[] value()
+    }
+
+    /**
+     * No container that a compiler puts an annotation in.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface NeedsList {
+        Needs[] value()
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Needs("a")
+    @Needs("b")
+    static @interface NeedsBoth {
+    }
+
+    static class ByCompanionOfMissing {
+        public static final Companion Companion = new Companion()
+
+        ByCompanionOfMissing(String content) {
+        }
+
+        static class Companion extends Factory<Missing, ByCompanionOfMissing> {
+        }
+    }
+
+    static class Missing {
+    }
+
+    /**
+     * Loads {@link ByCompanionOfMissing} again, without the class {@link Missing}.
+     */
+    static class MissingClassLoader extends ClassLoader {
+        MissingClassLoader() {
+            super(PropertyAccessSpec.classLoader)
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) {
+            if (name == Missing.name) {
+                throw new ClassNotFoundException(name)
+            }
+            if (!name.startsWith(ByCompanionOfMissing.name)) {
+                return super.loadClass(name, resolve)
+            }
+            Class<?> loaded = findLoadedClass(name)
+            if (loaded == null) {
+                byte[] bytes = parent.getResourceAsStream(name.replace('.', '/') + ".class").withCloseable { it.bytes }
+                loaded = defineClass(name, bytes, 0, bytes.length)
+            }
+            loaded
         }
     }
 }

@@ -19,8 +19,8 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
-import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -28,10 +28,12 @@ import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Marks with {@link GraphQLAccessChecked} each introspected class whose introspection carries every
@@ -67,6 +69,9 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
             return;
         }
         Set<ClassElement> hierarchy = JavaTypes.hierarchy(element);
+        if (hierarchy.stream().anyMatch(type -> isKotlinOfAnotherCompiler(type, context))) {
+            return;
+        }
         Set<String> typeAccess = new HashSet<>();
         for (ClassElement current : hierarchy) {
             typeAccess.addAll(access(current.getAnnotationMetadata()));
@@ -74,65 +79,80 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         if (!access(element.getAnnotationMetadata()).containsAll(typeAccess)) {
             return;
         }
-        Map<String, Set<String>> methodAccess = new HashMap<>();
-        Map<String, Set<String>> fieldAccess = new HashMap<>();
-        Map<String, Set<String>> ctorParamAccess = new HashMap<>();
-        index(hierarchy, methodAccess, fieldAccess, ctorParamAccess);
+        Map<String, Set<String>> declaredAccess = index(hierarchy, context);
         for (PropertyElement property : element.getBeanProperties()) {
-            if (!access(property.getAnnotationMetadata()).containsAll(
-                    declaredAccess(methodAccess, fieldAccess, ctorParamAccess, property.getName()))) {
-                return;
+            Set<String> carried = access(property.getAnnotationMetadata());
+            for (String getter : getters(property.getName())) {
+                if (!carried.containsAll(declaredAccess.getOrDefault(getter, Set.of()))) {
+                    return;
+                }
             }
         }
         element.annotate(GraphQLAccessChecked.class);
     }
 
     /**
-     * Indexes, once for a type, the access annotations of the methods without parameters, the
-     * fields, and the primary constructor parameters (for record components and Kotlin properties)
-     * declared in its hierarchy by their names.
+     * @return whether javac, as for kapt, or Groovy sees a Kotlin class, of which they have no
+     * annotation that Kotlin gives to a method or a constructor that it adds: those of a property, and
+     * of the parameters of a constructor that it hides
      */
-    private static void index(Set<ClassElement> hierarchy, Map<String, Set<String>> methodAccess,
-                              Map<String, Set<String>> fieldAccess, Map<String, Set<String>> ctorParamAccess) {
+    private static boolean isKotlinOfAnotherCompiler(ClassElement type, VisitorContext context) {
+        return switch (context.getLanguage()) {
+            case JAVA -> KaptStubs.isKotlin(type.getNativeType());
+            case GROOVY -> GroovyClasses.isKotlin(type.getNativeType());
+            default -> false;
+        };
+    }
+
+    /**
+     * @return the access annotations of the methods without parameters, the fields, the constructor
+     * parameters (for record components and Kotlin properties) and the Kotlin properties declared in a
+     * hierarchy, as the fetcher finds them by reflection: by the names of the methods that may read what
+     * has them
+     */
+    private static Map<String, Set<String>> index(Set<ClassElement> hierarchy, VisitorContext context) {
+        Map<String, Set<String>> index = new HashMap<>();
         for (ClassElement current : hierarchy) {
             for (MethodElement method : current.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared())) {
                 if (method.getParameters().length == 0) {
-                    methodAccess.computeIfAbsent(method.getName(), name -> new HashSet<>()).addAll(access(method.getDeclaredMetadata()));
+                    index.computeIfAbsent(method.getName(), name -> new HashSet<>()).addAll(access(method.getDeclaredMetadata()));
                 }
+            }
+            if (context.getLanguage() == VisitorContext.Language.KOTLIN) {
+                current.getEnclosedElements(ElementQuery.of(PropertyElement.class).onlyDeclared()).forEach(property -> add(index, property));
             }
             if (!current.isInterface()) {
-                for (FieldElement field : current.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared())) {
-                    fieldAccess.computeIfAbsent(field.getName(), name -> new HashSet<>()).addAll(access(field.getDeclaredMetadata()));
-                }
-                current.getPrimaryConstructor().ifPresent(constructor -> indexParameters(constructor, ctorParamAccess));
+                current.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared()).forEach(field -> add(index, field));
+                parameters(current).forEach(parameter -> add(index, parameter));
             }
         }
+        return index;
     }
 
-    private static void indexParameters(MethodElement constructor, Map<String, Set<String>> ctorParamAccess) {
-        for (ParameterElement parameter : constructor.getParameters()) {
-            Set<String> found = access(parameter.getDeclaredMetadata());
-            if (!found.isEmpty()) {
-                ctorParamAccess.computeIfAbsent(parameter.getName(), name -> new HashSet<>()).addAll(found);
+    /**
+     * @return the parameters of every constructor of a type, as an introspection describes a creator
+     * method, if there is one, rather than the constructor that may have an annotation
+     */
+    private static Stream<ParameterElement> parameters(ClassElement type) {
+        return type.getEnclosedElements(ElementQuery.CONSTRUCTORS).stream().flatMap(constructor -> Arrays.stream(constructor.getParameters()));
+    }
+
+    private static void add(Map<String, Set<String>> index, Element element) {
+        Set<String> found = access(element.getDeclaredMetadata());
+        if (!found.isEmpty()) {
+            for (String getter : getters(element.getName())) {
+                index.computeIfAbsent(getter, name -> new HashSet<>()).addAll(found);
             }
         }
     }
 
     /**
-     * @return the access annotations of the getters, record accessors, fields, and constructor
-     * parameters of a property in a hierarchy, as the fetcher finds them by reflection
+     * @param name the name of a property, a field or a constructor parameter
+     * @return the names of the methods that may read it
      */
-    private static Set<String> declaredAccess(Map<String, Set<String>> methodAccess, Map<String, Set<String>> fieldAccess,
-                                              Map<String, Set<String>> ctorParamAccess, String propertyName) {
-        String capitalized = propertyName.isEmpty() ? propertyName
-                : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
-        Set<String> found = new HashSet<>();
-        for (String accessor : Set.of("get" + capitalized, "is" + capitalized, propertyName)) {
-            found.addAll(methodAccess.getOrDefault(accessor, Set.of()));
-        }
-        found.addAll(fieldAccess.getOrDefault(propertyName, Set.of()));
-        found.addAll(ctorParamAccess.getOrDefault(propertyName, Set.of()));
-        return found;
+    private static Set<String> getters(String name) {
+        String capitalized = name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        return Set.of("get" + capitalized, "is" + capitalized, name);
     }
 
     private static Set<String> access(AnnotationMetadata metadata) {
