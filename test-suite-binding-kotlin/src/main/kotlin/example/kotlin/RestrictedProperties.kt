@@ -18,6 +18,8 @@ package example.kotlin
 import graphql.schema.DataFetchingEnvironment
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.annotation.ReflectiveAccess
+import io.micronaut.graphql.annotation.GraphQLName
 import jakarta.annotation.security.RolesAllowed
 
 // Types whose content only an administrator may read, each with the annotation somewhere else. Everyone
@@ -157,6 +159,7 @@ interface Contained {
     val content: String
 }
 
+@ReflectiveAccess
 class Box(val label: String, override val content: String) : Contained
 
 @Introspected
@@ -176,6 +179,60 @@ class Vial(val label: String, @get:OnlyAdmins val content: Code)
 
 @Introspected
 class Flask(val label: String, @get:OnlyAdmins internal val content: String)
+
+abstract class Preserving {
+    @get:OnlyAdmins
+    internal abstract val content: String
+}
+
+@Introspected
+class Tin(val label: String, @get:GraphQLName("body") override val content: String) : Preserving()
+
+@Introspected
+class Can(val label: String, @param:OnlyAdmins @get:GraphQLName("body") internal val content: String)
+
+@Introspected
+class Pan(val label: String) {
+    @OnlyAdmins
+    @get:GraphQLName("body")
+    internal val content: String = "gold"
+}
+
+class Flagon(val label: String) {
+    @OnlyAdmins
+    @get:JvmName("fetchContent")
+    val content: String = "gold"
+}
+
+@Introspected
+class Pitcher(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("fetchContent")
+    val content: String = "gold"
+}
+
+// the field of a delegate, which Kotlin names otherwise
+
+class Cask(val label: String) {
+    @delegate:OnlyAdmins
+    val content: String by lazy { "gold" }
+}
+
+// a method that is no getter, beside a field that has none
+
+class Crock(@JvmField val label: String, private val content: String) {
+    @OnlyAdmins
+    fun describe(): String = content
+}
+
+class Jug(val label: String, private val content: String) {
+    @OnlyAdmins
+    fun describe(): String = content
+}
+
+// a restricted getter, beside a field that has none
+
+class Keg(private val label: String, @get:OnlyAdmins val content: String)
 
 // a getter that takes the environment of the field
 
