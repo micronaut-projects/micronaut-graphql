@@ -171,10 +171,12 @@ class PropertyAccessSpec extends Specification {
 
         expect:
         described.annotationMetadata.hasStereotype(Creator)
-        PropertyAccess.describes(described, type.getDeclaredConstructor(Integer), 0)
+        PropertyAccess.describes(described, type.declaredConstructors.find { it.parameterCount == 1 }, 0)
 
         where:
-        type << [WithWiderHelper, WithWiderCompanionHelper, WithGenericCompanionHelper, WithCompanionHelperOfAnyObject]
+        type << [WithWiderHelper, WithWiderCompanionHelper, WithGenericCompanionHelper, WithCompanionHelperOfAnyObject,
+                 WithInheritedHelper, WithHelperInheritedTwice, WithInheritedHelperOfOtherResult, WithBoxedHelper,
+                 WithHelperObject]
     }
 
     void "a method that a companion object inherits from a generic class may be the creator: #type.simpleName"() {
@@ -187,7 +189,8 @@ class PropertyAccessSpec extends Specification {
         !PropertyAccess.describes(described, constructor, 0)
 
         where:
-        type << [ByInheritedCompanion, ByInheritedCompanionOfPrimitive, ByInheritedCompanionOfArray]
+        type << [ByInheritedCompanion, ByInheritedCompanionOfPrimitive, ByInheritedCompanionOfArray, ByCompanionInheritedTwice,
+                 ByRawCompanion]
     }
 
     void "a restriction may be what a processor makes of the annotation of a method's parameter"() {
@@ -722,6 +725,106 @@ class PropertyAccessSpec extends Specification {
         }
 
         static class Companion extends ArrayFactory<String, ByInheritedCompanionOfArray> {
+        }
+    }
+
+    static abstract class Helper<P extends Number, T> {
+        T of(@Audit P label) {
+            null
+        }
+    }
+
+    static abstract class MiddleHelper<Q extends Number, R> extends Helper<Q, R> {
+    }
+
+    @Introspected
+    static class WithInheritedHelper {
+        public static final Companion Companion = new Companion()
+
+        @ReplacedCreator
+        WithInheritedHelper(@AdminOnly Integer content) {
+        }
+
+        static class Companion extends Helper<Double, WithInheritedHelper> {
+        }
+    }
+
+    @Introspected
+    static class WithHelperInheritedTwice {
+        public static final Companion Companion = new Companion()
+
+        @ReplacedCreator
+        WithHelperInheritedTwice(@AdminOnly Integer content) {
+        }
+
+        static class Companion extends MiddleHelper<Double, WithHelperInheritedTwice> {
+        }
+    }
+
+    @Introspected
+    static class WithInheritedHelperOfOtherResult {
+        public static final Companion Companion = new Companion()
+
+        @ReplacedCreator
+        WithInheritedHelperOfOtherResult(@AdminOnly Integer content) {
+        }
+
+        static class Companion extends Helper<Integer, String> {
+        }
+    }
+
+    @Introspected
+    static class WithBoxedHelper {
+        @ReplacedCreator
+        WithBoxedHelper(@AdminOnly int content) {
+        }
+
+        static WithBoxedHelper of(@Audit Integer label) {
+            new WithBoxedHelper(label)
+        }
+    }
+
+    static abstract class MiddleFactory<Q, R> extends Factory<Q, R> {
+    }
+
+    static class ByCompanionInheritedTwice {
+        public static final Companion Companion = new Companion()
+
+        ByCompanionInheritedTwice(String content) {
+        }
+
+        static class Companion extends MiddleFactory<String, ByCompanionInheritedTwice> {
+        }
+    }
+
+    /**
+     * What the type parameters stand for is not known.
+     */
+    static class ByRawCompanion {
+        public static final Companion Companion = new Companion()
+
+        ByRawCompanion(String content) {
+        }
+
+        static class Companion extends Factory {
+        }
+    }
+
+    /**
+     * An object in a field that is not one that Kotlin makes for a companion object.
+     */
+    @Introspected
+    static class WithHelperObject {
+        public static final Maker HELPER = new Maker()
+
+        @ReplacedCreator
+        WithHelperObject(@AdminOnly Integer content) {
+        }
+
+        static class Maker {
+            WithHelperObject of(@Audit Integer label) {
+                new WithHelperObject(label)
+            }
         }
     }
 }

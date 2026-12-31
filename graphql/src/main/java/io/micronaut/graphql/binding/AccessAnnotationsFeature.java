@@ -193,7 +193,7 @@ public final class AccessAnnotationsFeature implements Feature {
                 }
             }
             // it may have the method that the introspection of the type creates it with
-            PropertyAccess.companions(type).forEach(companion -> {
+            PropertyAccess.companions(type).flatMap(companion -> PropertyAccess.hierarchy(companion).stream()).forEach(companion -> {
                 RuntimeReflection.register(companion);
                 RuntimeReflection.registerAllDeclaredMethods(companion);
             });
