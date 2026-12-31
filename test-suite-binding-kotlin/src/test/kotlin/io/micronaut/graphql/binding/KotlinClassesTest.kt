@@ -19,6 +19,7 @@ import example.kotlin.Chest
 import example.kotlin.Crate
 import example.kotlin.Locker
 import example.kotlin.ShelfFilter
+import example.kotlin.Trunk
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -51,5 +52,11 @@ class KotlinClassesTest {
     fun aConstructorParameterIsNotNamedAsThatOfTheCompanionObject() {
         assertEquals("gold", Locker.of("locker", "gold").content)
         assertTrue(PropertyAccess.isRestricted(Locker::class.java, "content"))
+    }
+
+    @Test
+    fun aConstructorParameterIsNotNamedAsThatOfAGenericMethodThatTheCompanionObjectInherits() {
+        assertEquals("gold", Trunk.of("trunk", "gold").content)
+        assertTrue(PropertyAccess.isRestricted(Trunk::class.java, "content"))
     }
 }
