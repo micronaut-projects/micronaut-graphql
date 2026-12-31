@@ -26,10 +26,16 @@ class IntrospectedAccessVisitorSpec extends AbstractTypeElementSpec {
         BeanIntrospection<?> introspection = buildBeanIntrospection('test.Account', """
             package test;
 
+            import io.micronaut.core.annotation.Creator;
             import io.micronaut.core.annotation.Introspected;
             import jakarta.annotation.security.PermitAll;
             import jakarta.annotation.security.RolesAllowed;
             import io.micronaut.security.annotation.Secured;
+
+            @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+            @RolesAllowed("ADMIN")
+            @interface AdminOnly {
+            }
 
             $source
             """)
@@ -51,6 +57,12 @@ class IntrospectedAccessVisitorSpec extends AbstractTypeElementSpec {
         "one that it inherits from a superclass"          | true    | '@Secured("ADMIN") class Base { } @Introspected class Account extends Base { public String getOwner() { return null; } }'
         "one that it inherits from an interface"          | true    | '@Secured("ADMIN") interface Owned { } @Introspected class Account implements Owned { public String getOwner() { return null; } }'
         "one that its getter inherits"                    | true    | 'interface Owned { @Secured("ADMIN") String getOwner(); } @Introspected class Account implements Owned { public String getOwner() { return null; } }'
+        "one on a parameter of its constructor"           | false   | '@Introspected class Account { Account(@AdminOnly String owner) { } public String getOwner() { return null; } }'
+        "one on that of a constructor beside a creator"   | false   | '@Introspected class Account { Account(@AdminOnly String owner) { } @Creator static Account of(String name) { return new Account(name); } public String getOwner() { return null; } }'
+        "one on that of a second constructor"             | false   | '@Introspected class Account { @Creator Account() { } Account(@AdminOnly String owner) { } public String getOwner() { return null; } }'
+        "one on a parameter of another name"              | true    | '@Introspected class Account { Account(@AdminOnly String name) { } public String getOwner() { return null; } }'
+        "one on the field isOwner of the getter isOwner"  | false   | '@Introspected class Account { @AdminOnly private boolean isOwner; public boolean isOwner() { return isOwner; } }'
+        "a superclass of Kotlin, whose annotations javac may not see" | false | '@Introspected class Account extends kotlin.random.Random { public int nextBits(int count) { return 0; } public String getOwner() { return null; } }'
         "an introspection without annotation metadata"    | false   | '@Introspected(annotationMetadata = false) class Account { public String getOwner() { return null; } }'
     }
 }

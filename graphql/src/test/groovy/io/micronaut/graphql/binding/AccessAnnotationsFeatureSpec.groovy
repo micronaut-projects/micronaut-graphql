@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.binding
 
+import graphql.schema.DataFetchingEnvironment
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import io.micronaut.security.annotation.Secured
 import jakarta.annotation.security.PermitAll
@@ -44,6 +45,8 @@ class AccessAnnotationsFeatureSpec extends Specification {
         OnComponent          | true
         Permitted            | true
         ByMetaAnnotation     | true
+        OnEnvironmentGetter  | true
+        Repeated             | true
         // its supertypes are looked at for themselves
         Inheriting           | false
         OnMethodWithArgument | false
@@ -196,6 +199,17 @@ class AccessAnnotationsFeatureSpec extends Specification {
 
     @OnlyManagers
     static class ByMetaAnnotation {
+    }
+
+    static class OnEnvironmentGetter {
+        @RolesAllowed("ADMIN")
+        String getContent(DataFetchingEnvironment environment) { "gold" }
+    }
+
+    static class Repeated {
+        @PropertyAccessSpec.Needs("a")
+        @PropertyAccessSpec.Needs("b")
+        String getContent() { "gold" }
     }
 
     static class Inheriting extends OnType implements OnInterface {
