@@ -181,6 +181,7 @@ class SecuredPropertySpec extends Specification {
         new MappedAccount("alice", 1)          | "alice" | [GraphQLErrorType.FORBIDDEN]
         new MappedAuditedAccount("alice", 1)   | "alice" | [GraphQLErrorType.FORBIDDEN]
         new ReplacedAccount("alice", 1)        | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new ReplacedWiderAccount("alice", 1)   | "alice" | [GraphQLErrorType.FORBIDDEN]
     }
 
     void "a type is not taken for a proxy by its name, indexed: #indexed"() {
@@ -687,6 +688,25 @@ class SecuredPropertySpec extends Specification {
 
         static ReplacedAccount of(String name, Integer amount) {
             new ReplacedAccount(name, amount)
+        }
+    }
+
+    /**
+     * The method accepts more than the constructor.
+     */
+    @Introspected
+    static class ReplacedWiderAccount {
+        final String owner
+        final Integer balance
+
+        @ReplacedCreator
+        ReplacedWiderAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        static ReplacedWiderAccount of(String name, @Audit Number amount) {
+            new ReplacedWiderAccount(name, amount.intValue())
         }
     }
 

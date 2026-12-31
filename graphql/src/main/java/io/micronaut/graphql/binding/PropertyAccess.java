@@ -25,6 +25,7 @@ import io.micronaut.core.beans.BeanConstructor;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
@@ -35,11 +36,14 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.RecordComponent;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
@@ -47,6 +51,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -358,8 +363,8 @@ public final class PropertyAccess {
     }
 
     /**
-     * @return whether a method may create the type of a constructor from the same arguments, also a
-     * generic one that a companion object inherits
+     * @return whether a method may create the type of a constructor from the same arguments, of which an
+     * introspection has the same types as of those of the constructor
      */
     private static boolean isLike(Method method, Constructor<?> constructor) {
         Class<?> type = constructor.getDeclaringClass();
@@ -367,9 +372,28 @@ public final class PropertyAccess {
         Class<?>[] accepted = method.getParameterTypes();
         Class<?>[] parameters = constructor.getParameterTypes();
         return !Modifier.isPrivate(method.getModifiers())
-                && (type.isAssignableFrom(returned) || !Modifier.isStatic(method.getModifiers()) && returned.isAssignableFrom(type))
+                && (type.isAssignableFrom(returned) || isInherited(returned, type, method::getGenericReturnType))
                 && accepted.length == parameters.length
-                && IntStream.range(0, accepted.length).allMatch(i -> accepted[i].isAssignableFrom(parameters[i]));
+                && IntStream.range(0, accepted.length).allMatch(i -> accepted[i] == parameters[i]
+                        || isInherited(accepted[i], parameters[i], () -> method.getGenericParameterTypes()[i]));
+    }
+
+    /**
+     * @param erased  the class that a method of a companion object has for a type
+     * @param actual  the class that an introspection may have for it
+     * @param generic the type
+     * @return whether the type is a parameter of the generic class that the companion object inherits the
+     * method from, or an array of it, which may stand for the class
+     */
+    private static boolean isInherited(Class<?> erased, Class<?> actual, Supplier<Type> generic) {
+        if (!erased.isAssignableFrom(ReflectionUtils.getWrapperType(actual))) {
+            return false;
+        }
+        Type type = generic.get();
+        while (type instanceof GenericArrayType array) {
+            type = array.getGenericComponentType();
+        }
+        return type instanceof TypeVariable<?> variable && variable.getGenericDeclaration() instanceof Class<?>;
     }
 
     /**
