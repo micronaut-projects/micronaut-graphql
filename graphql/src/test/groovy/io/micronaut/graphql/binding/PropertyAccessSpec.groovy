@@ -165,6 +165,31 @@ class PropertyAccessSpec extends Specification {
         type << [ByMethodWithRestriction, ByMethodWithHiddenRestriction, ByMethodWithOtherRestriction]
     }
 
+    void "a method of other types than the constructor is not taken for it: #type.simpleName"() {
+        given: "an annotation that a transformer replaces, and a method whose parameter has another"
+        BeanConstructor<?> described = BeanIntrospection.getIntrospection(type).constructor
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        PropertyAccess.describes(described, type.getDeclaredConstructor(Integer), 0)
+
+        where:
+        type << [WithWiderHelper, WithWiderCompanionHelper, WithGenericCompanionHelper, WithCompanionHelperOfAnyObject]
+    }
+
+    void "a method that a companion object inherits from a generic class may be the creator: #type.simpleName"() {
+        given: "what an introspection has of the method, whose type parameters it knows"
+        Constructor<?> constructor = type.declaredConstructors.find { it.parameterCount == 1 }
+        BeanConstructor<?> described = described(constructor, ByMethod)
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        !PropertyAccess.describes(described, constructor, 0)
+
+        where:
+        type << [ByInheritedCompanion, ByInheritedCompanionOfPrimitive, ByInheritedCompanionOfArray]
+    }
+
     void "a restriction may be what a processor makes of the annotation of a method's parameter"() {
         given: "the restriction of the constructor, which a transformer could make of another annotation"
         Constructor<?> constructor = ByMethodWithReplacedRestriction.getDeclaredConstructor(String)
@@ -611,6 +636,92 @@ class PropertyAccessSpec extends Specification {
         @ReplacedCreator
         static ByReplacedMethodOrNonnullConstructor of(String label) {
             new ByReplacedMethodOrNonnullConstructor(label)
+        }
+    }
+
+    @Introspected
+    static class WithWiderHelper {
+        @ReplacedCreator
+        WithWiderHelper(@AdminOnly Integer content) {
+        }
+
+        static WithWiderHelper of(@Audit Number label) {
+            new WithWiderHelper(label.intValue())
+        }
+    }
+
+    @Introspected
+    static class WithWiderCompanionHelper {
+        public static final Companion Companion = new Companion()
+
+        @ReplacedCreator
+        WithWiderCompanionHelper(@AdminOnly Integer content) {
+        }
+
+        static class Companion {
+            WithWiderCompanionHelper of(@Audit Number label) {
+                new WithWiderCompanionHelper(label.intValue())
+            }
+        }
+    }
+
+    /**
+     * An introspection has the bound of a type parameter of the method.
+     */
+    @Introspected
+    static class WithGenericCompanionHelper {
+        public static final Companion Companion = new Companion()
+
+        @ReplacedCreator
+        WithGenericCompanionHelper(@AdminOnly Integer content) {
+        }
+
+        static class Companion {
+            def <N extends Number> WithGenericCompanionHelper of(@Audit N label) {
+                new WithGenericCompanionHelper(label.intValue())
+            }
+        }
+    }
+
+    @Introspected
+    static class WithCompanionHelperOfAnyObject {
+        public static final Companion Companion = new Companion()
+
+        @ReplacedCreator
+        WithCompanionHelperOfAnyObject(@AdminOnly Integer content) {
+        }
+
+        static class Companion {
+            Object of(@Audit Integer label) {
+                label
+            }
+        }
+    }
+
+    static class ByInheritedCompanionOfPrimitive {
+        public static final Companion Companion = new Companion()
+
+        ByInheritedCompanionOfPrimitive(int content) {
+        }
+
+        static class Companion extends Factory<Integer, ByInheritedCompanionOfPrimitive> {
+        }
+    }
+
+    static abstract class ArrayFactory<P, T> {
+        @Creator
+        T of(P[] labels) {
+            null
+        }
+    }
+
+    static class ByInheritedCompanionOfArray {
+        public static final Companion Companion = new Companion()
+
+        ByInheritedCompanionOfArray(String[] content) {
+        }
+
+        static class Companion extends ArrayFactory<String, ByInheritedCompanionOfArray> {
         }
     }
 }

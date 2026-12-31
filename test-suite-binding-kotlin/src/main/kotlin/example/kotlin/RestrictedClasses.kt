@@ -56,3 +56,17 @@ class Locker @Creator constructor(val label: String, @param:OnlyAdmins val conte
         fun of(label: String, @OnlyAdmins code: String) = Locker(label, code)
     }
 }
+
+abstract class Packing<P> {
+    @Creator
+    open fun of(label: String, @OnlyAdmins code: P): Trunk = Trunk(label, code.toString())
+}
+
+/**
+ * Created by the method that its companion object inherits, whose type parameter is the type of the
+ * constructor.
+ */
+@Introspected
+class Trunk @Creator constructor(val label: String, @param:OnlyAdmins val content: String) {
+    companion object : Packing<String>()
+}
