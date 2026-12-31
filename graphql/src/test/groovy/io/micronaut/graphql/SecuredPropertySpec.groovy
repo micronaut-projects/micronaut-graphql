@@ -149,6 +149,7 @@ class SecuredPropertySpec extends Specification {
         new MappedAuditedAccount("alice", 1)   | "alice" | [GraphQLErrorType.FORBIDDEN]
         new ReplacedAccount("alice", 1)        | "alice" | [GraphQLErrorType.FORBIDDEN]
         new ReplacedWiderAccount("alice", 1)   | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new ReplacedGenericAccount("alice", 1) | "alice" | [GraphQLErrorType.FORBIDDEN]
     }
 
     void "a type is not taken for a proxy by its name"() {
@@ -564,6 +565,32 @@ class SecuredPropertySpec extends Specification {
 
         static ReplacedWiderAccount of(String name, @Audit Number amount) {
             new ReplacedWiderAccount(name, amount.intValue())
+        }
+    }
+
+    static abstract class AccountHelper<P extends Number> {
+        ReplacedGenericAccount of(String name, @Audit P amount) {
+            new ReplacedGenericAccount(name, amount.intValue())
+        }
+    }
+
+    /**
+     * The companion object inherits a method that accepts another type than the constructor.
+     */
+    @Introspected
+    static class ReplacedGenericAccount {
+        public static final Companion Companion = new Companion()
+
+        final String owner
+        final Integer balance
+
+        @ReplacedCreator
+        ReplacedGenericAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        static class Companion extends AccountHelper<Double> {
         }
     }
 

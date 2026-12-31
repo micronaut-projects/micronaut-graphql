@@ -24,6 +24,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanConstructor;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.reflect.GenericTypeUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.NativeImageUtils;
@@ -50,7 +51,6 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -344,54 +344,72 @@ public final class PropertyAccess {
     private static List<Method> methodsLike(Constructor<?> constructor) {
         Class<?> type = constructor.getDeclaringClass();
         return Stream.concat(
-                Arrays.stream(type.getDeclaredMethods()).filter(method -> Modifier.isStatic(method.getModifiers())),
-                companions(type).flatMap(companion -> Arrays.stream(companion.getDeclaredMethods()))
-        ).filter(method -> isLike(method, constructor)).toList();
+                Arrays.stream(type.getDeclaredMethods())
+                        .filter(method -> Modifier.isStatic(method.getModifiers()) && isLike(method, type, constructor)),
+                companions(type).flatMap(companion -> hierarchy(companion).stream()
+                        .flatMap(declaring -> Arrays.stream(declaring.getDeclaredMethods()))
+                        .filter(method -> isLike(method, companion, constructor)))
+        ).toList();
     }
 
     /**
-     * @return whether a method may create the type of a constructor from the same arguments, of which an
-     * introspection has the same types as of those of the constructor
+     * @return whether a method that a class has may create the type of a constructor from the same
+     * arguments, of which an introspection has the same types as of those of the constructor
      */
-    private static boolean isLike(Method method, Constructor<?> constructor) {
-        Class<?> type = constructor.getDeclaringClass();
-        Class<?> returned = method.getReturnType();
-        Class<?>[] accepted = method.getParameterTypes();
+    private static boolean isLike(Method method, Class<?> owner, Constructor<?> constructor) {
         Class<?>[] parameters = constructor.getParameterTypes();
-        return !Modifier.isPrivate(method.getModifiers())
-                && (type.isAssignableFrom(returned) || isInherited(returned, type, method::getGenericReturnType))
-                && accepted.length == parameters.length
-                && IntStream.range(0, accepted.length).allMatch(i -> accepted[i] == parameters[i]
-                        || isInherited(accepted[i], parameters[i], () -> method.getGenericParameterTypes()[i]));
-    }
-
-    /**
-     * @param erased  the class that a method of a companion object has for a type
-     * @param actual  the class that an introspection may have for it
-     * @param generic the type
-     * @return whether the type is a parameter of the generic class that the companion object inherits the
-     * method from, or an array of it, which may stand for the class
-     */
-    private static boolean isInherited(Class<?> erased, Class<?> actual, Supplier<Type> generic) {
-        if (!erased.isAssignableFrom(ReflectionUtils.getWrapperType(actual))) {
+        if (Modifier.isPrivate(method.getModifiers()) || method.getParameterCount() != parameters.length) {
             return false;
         }
-        Type type = generic.get();
-        while (type instanceof GenericArrayType array) {
-            type = array.getGenericComponentType();
+        // the types of another method are those that it declares
+        boolean generic = method.getDeclaringClass().getTypeParameters().length > 0;
+        Class<?> type = constructor.getDeclaringClass();
+        Class<?> returned = method.getReturnType();
+        Class<?> created = generic ? resolve(method.getGenericReturnType(), returned, owner) : returned;
+        if (created == null ? !returned.isAssignableFrom(type) : !type.isAssignableFrom(created)) {
+            return false;
         }
-        return type instanceof TypeVariable<?> variable && variable.getGenericDeclaration() instanceof Class<?>;
+        Class<?>[] erased = method.getParameterTypes();
+        Type[] declared = generic ? method.getGenericParameterTypes() : erased;
+        return IntStream.range(0, parameters.length).allMatch(i -> {
+            Class<?> accepted = resolve(declared[i], erased[i], owner);
+            Class<?> boxed = ReflectionUtils.getWrapperType(parameters[i]);
+            return accepted == null ? erased[i].isAssignableFrom(boxed)
+                    // a type parameter stands for the class of a primitive
+                    : accepted == parameters[i] || accepted != erased[i] && accepted == boxed;
+        });
+    }
+
+    /**
+     * @param type   a type of a method
+     * @param erased the class that the method has for it
+     * @param owner  the class that has the method, or inherits it
+     * @return the class that an introspection has for the type: the one that a type parameter of the
+     * generic class that declares the method stands for, or {@code null} if that is not known
+     */
+    private static @Nullable Class<?> resolve(Type type, Class<?> erased, Class<?> owner) {
+        if (type instanceof GenericArrayType array) {
+            Class<?> component = resolve(array.getGenericComponentType(), erased.getComponentType(), owner);
+            return component == null ? null : component.arrayType();
+        }
+        if (type instanceof TypeVariable<?> variable && variable.getGenericDeclaration() instanceof Class<?> declaring) {
+            Class<?>[] arguments = GenericTypeUtils.resolveTypeArguments(owner, declaring);
+            int index = Arrays.asList(declaring.getTypeParameters()).indexOf(variable);
+            return index < arguments.length ? arguments[index] : null;
+        }
+        return erased;
     }
 
     /**
      * @param type a type
-     * @return the classes and interfaces of the Kotlin companion object of the type, which is in a
-     * static field whose type is nested in it
+     * @return the class of the Kotlin companion object of the type, which is in a static field of the
+     * name of the class, which is nested in the type
      */
     static Stream<Class<?>> companions(Class<?> type) {
         return Arrays.stream(type.getDeclaredFields())
-                .filter(field -> Modifier.isStatic(field.getModifiers()) && field.getType().getName().startsWith(type.getName() + "$"))
-                .flatMap(field -> hierarchy(field.getType()).stream());
+                .filter(field -> Modifier.isStatic(field.getModifiers())
+                        && field.getType().getName().equals(type.getName() + "$" + field.getName()))
+                .map(Field::getType);
     }
 
     /**
