@@ -2,7 +2,14 @@ plugins {
     id("io.micronaut.build.internal.graphql-module")
 }
 
+// what maps annotations while the tests are compiled, as the mappers of an application do
+sourceSets {
+    testMapper
+}
+
 dependencies {
+    testMapperCompileOnly(mn.micronaut.core.processor)
+    testCompileOnly(sourceSets.testMapper.output)
     annotationProcessor(mnSerde.micronaut.serde.processor)
     compileOnly(mnSerde.micronaut.serde.api)
     compileOnly(mn.jackson.annotations)
