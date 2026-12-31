@@ -33,6 +33,7 @@ import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
+import java.lang.annotation.Repeatable;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -46,6 +47,7 @@ import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -149,12 +151,10 @@ public final class PropertyAccess {
             ImageAccessAnnotations.check();
         }
         Access own = Access.NONE;
-        String capitalized = propertyName.isEmpty() ? propertyName
-                : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
-        Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
+        Set<String> getters = getters(propertyName);
         Set<Class<?>> hierarchy = hierarchy(type);
         for (Class<?> current : hierarchy) {
-            own = own.and(declaredAccess(current, propertyName, accessors));
+            own = own.and(declaredAccess(current, getters));
         }
         // the annotation of a property takes precedence over an annotation of the type
         return own != Access.NONE ? own == Access.RESTRICTED
@@ -162,12 +162,39 @@ public final class PropertyAccess {
     }
 
     /**
-     * @return the access of the annotations on the getters, record accessor, field and constructor
-     * parameters of a property that a class itself declares
+     * @param name the name of a property, a field or a constructor parameter
+     * @return the names of the methods that may read it
      */
-    private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+    private static Set<String> getters(String name) {
+        String capitalized = name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        return Set.of("get" + capitalized, "is" + capitalized, name);
+    }
+
+    /**
+     * @return whether one of the methods that may read a property may read a field or a parameter of the
+     * name, too: {@code isActive()} reads the property {@code active}, and in Kotlin {@code isActive}
+     */
+    private static boolean isReadBy(Set<String> getters, String name) {
+        return !Collections.disjoint(getters, getters(name));
+    }
+
+    /**
+     * @param method a method
+     * @return whether GraphQL Java may read a property with it, if it has the name of a getter: it has no
+     * parameter, or only the environment of the field
+     */
+    static boolean isGetter(Method method) {
+        return method.getParameterCount() == 0
+                || method.getParameterCount() == 1 && method.getParameterTypes()[0] == DataFetchingEnvironment.class;
+    }
+
+    /**
+     * @return the access of the annotations on the getters, record accessor, field and constructor
+     * parameters of a property that a class itself declares, and those that Kotlin has of the property
+     */
+    private static Access declaredAccess(Class<?> type, Set<String> getters) {
         try {
-            return memberAccess(type, propertyName, accessors);
+            return memberAccess(type, getters);
         } catch (LinkageError e) {
             if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
                 return Access.NONE;
@@ -176,29 +203,46 @@ public final class PropertyAccess {
         }
     }
 
-    private static Access memberAccess(Class<?> type, String propertyName, Set<String> accessors) {
-        Access declared = Access.NONE;
-        for (Method method : type.getDeclaredMethods()) {
-            if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
-                declared = declared.and(access(method));
-            }
-        }
+    private static Access memberAccess(Class<?> type, Set<String> getters) {
+        Access declared = methodAccess(type, getters);
         if (type.isInterface()) {
-            return declared;
+            Class<?> annotated = defaultImpls(type);
+            return annotated == null ? declared : declared.and(methodAccess(annotated, getters));
         }
         if (type.isRecord()) {
             for (RecordComponent component : recordComponents(type)) {
-                if (component.getName().equals(propertyName)) {
+                if (isReadBy(getters, component.getName())) {
                     declared = declared.and(access(component));
                 }
             }
         }
         for (Field field : type.getDeclaredFields()) {
-            if (field.getName().equals(propertyName)) {
+            if (isReadBy(getters, field.getName())) {
                 declared = declared.and(access(field));
             }
         }
-        return isRestrictedByConstructor(type, propertyName) ? Access.RESTRICTED : declared;
+        return isRestrictedByConstructor(type, getters) ? Access.RESTRICTED : declared;
+    }
+
+    private static Access methodAccess(Class<?> type, Set<String> getters) {
+        Access declared = Access.NONE;
+        for (Method method : type.getDeclaredMethods()) {
+            if (isGetter(method) && getters.contains(KotlinClasses.nameOf(method.getName()))) {
+                declared = declared.and(access(method));
+            }
+        }
+        return declared;
+    }
+
+    private static @Nullable Class<?> defaultImpls(Class<?> type) {
+        try {
+            return KotlinClasses.defaultImpls(type);
+        } catch (LinkageError e) {
+            if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
+                return null;
+            }
+            throw e;
+        }
     }
 
     private static RecordComponent[] recordComponents(Class<?> type) {
@@ -220,13 +264,13 @@ public final class PropertyAccess {
      * constructor to the parameter. A restricted parameter whose name is not known may set any
      * property.
      */
-    private static boolean isRestrictedByConstructor(Class<?> type, String propertyName) {
+    private static boolean isRestrictedByConstructor(Class<?> type, Set<String> getters) {
         for (Constructor<?> constructor : type.getDeclaredConstructors()) {
             Parameter[] parameters = constructor.getParameters();
             for (int i = 0; i < parameters.length; i++) {
                 if (access(parameters[i]) == Access.RESTRICTED) {
                     String name = parameterName(constructor, parameters[i], i);
-                    if (name == null || name.equals(propertyName)) {
+                    if (name == null || isReadBy(getters, name)) {
                         return true;
                     }
                 }
@@ -245,15 +289,30 @@ public final class PropertyAccess {
             return parameter.getName();
         }
         BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(constructor.getDeclaringClass()).orElse(null);
-        if (introspection != null) {
+        if (introspection == null) {
+            return null;
+        }
+        try {
+            boolean mayBeMethod = true;
             for (BeanConstructor<?> described : introspection.getConstructors()) {
-                if (describes(described, constructor, index)) {
+                if (mayBeMethod ? describes(described, constructor, index) : isTarget(described, constructor)) {
                     Argument<?> argument = described.getArguments()[index];
                     return of(argument.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null ? argument.getName() : null;
                 }
+                // the first one creates the type, and only that one is a method if the type has a creator
+                mayBeMethod = false;
             }
+        } catch (LinkageError e) {
+            if (NativeImageUtils.inImageRuntimeCode() && ImageAccessAnnotations.isUnregistered(e)) {
+                return null;
+            }
+            throw e;
         }
         return null;
+    }
+
+    private static boolean isTarget(BeanConstructor<?> described, Constructor<?> constructor) {
+        return KotlinClasses.declared(constructor).equals(described.getTargetConstructor());
     }
 
     /**
@@ -271,7 +330,7 @@ public final class PropertyAccess {
      * @return whether it is known to be this constructor
      */
     static boolean describes(BeanConstructor<?> described, Constructor<?> constructor, int index) {
-        if (!constructor.equals(described.getTargetConstructor())) {
+        if (!isTarget(described, constructor)) {
             return false;
         }
         AnnotationMetadata metadata = described.getAnnotationMetadata();
@@ -357,47 +416,71 @@ public final class PropertyAccess {
      * arguments, of which an introspection has the same types as of those of the constructor
      */
     private static boolean isLike(Method method, Class<?> owner, Constructor<?> constructor) {
-        Class<?>[] parameters = constructor.getParameterTypes();
+        Class<?>[] parameters = KotlinClasses.declared(constructor).getParameterTypes();
         if (Modifier.isPrivate(method.getModifiers()) || method.getParameterCount() != parameters.length) {
             return false;
         }
-        // the types of another method are those that it declares
-        boolean generic = method.getDeclaringClass().getTypeParameters().length > 0;
         Class<?> type = constructor.getDeclaringClass();
         Class<?> returned = method.getReturnType();
-        Class<?> created = generic ? resolve(method.getGenericReturnType(), returned, owner) : returned;
-        if (created == null ? !returned.isAssignableFrom(type) : !type.isAssignableFrom(created)) {
-            return false;
+        try {
+            Class<?> created = resolve(method.getGenericReturnType(), returned, owner);
+            if (created == null ? !returned.isAssignableFrom(type) : !type.isAssignableFrom(created)) {
+                return false;
+            }
+            Class<?>[] erased = method.getParameterTypes();
+            Type[] declared = method.getGenericParameterTypes();
+            return IntStream.range(0, parameters.length).allMatch(i -> isLike(declared[i], erased[i], owner, parameters[i]));
+        } catch (TypeNotPresentException _) {
+            // a type argument is a missing class
+            return true;
         }
-        Class<?>[] erased = method.getParameterTypes();
-        Type[] declared = generic ? method.getGenericParameterTypes() : erased;
-        return IntStream.range(0, parameters.length).allMatch(i -> {
-            Class<?> accepted = resolve(declared[i], erased[i], owner);
-            Class<?> boxed = ReflectionUtils.getWrapperType(parameters[i]);
-            return accepted == null ? erased[i].isAssignableFrom(boxed)
-                    // a type parameter stands for the class of a primitive
-                    : accepted == parameters[i] || accepted != erased[i] && accepted == boxed;
-        });
     }
 
     /**
-     * @param type   a type of a method
+     * @param type      a type of a parameter of a method
+     * @param erased    the class that the method has for it
+     * @param owner     the class that has the method, or inherits it
+     * @param parameter the class of the parameter of a constructor
+     * @return whether an introspection may have the class for the type
+     */
+    private static boolean isLike(Type type, Class<?> erased, Class<?> owner, Class<?> parameter) {
+        if (erased.isArray()) {
+            if (!parameter.isArray() || parameter.getComponentType().isPrimitive()) {
+                return erased == parameter;
+            }
+            return isLike(type instanceof GenericArrayType array ? array.getGenericComponentType() : erased.getComponentType(),
+                    erased.getComponentType(), owner, parameter.getComponentType());
+        }
+        Class<?> boxed = ReflectionUtils.getWrapperType(parameter);
+        Class<?> resolved = resolve(type, erased, owner);
+        if (resolved == null) {
+            // KSP takes the first bound of a type parameter, which the class of the method may not have
+            return erased.isAssignableFrom(boxed) || ((TypeVariable<?>) type).getBounds().length > 1;
+        }
+        return resolved == parameter
+                // a type parameter stands for the class of a primitive
+                || resolved != erased && resolved == boxed
+                // KSP takes the type that it wraps
+                || KotlinClasses.isValue(resolved);
+    }
+
+    /**
+     * @param type   a type of a method, other than an array
      * @param erased the class that the method has for it
      * @param owner  the class that has the method, or inherits it
      * @return the class that an introspection has for the type: the one that a type parameter of the
      * generic class that declares the method stands for, or {@code null} if that is not known
      */
     private static @Nullable Class<?> resolve(Type type, Class<?> erased, Class<?> owner) {
-        if (type instanceof GenericArrayType array) {
-            Class<?> component = resolve(array.getGenericComponentType(), erased.getComponentType(), owner);
-            return component == null ? null : component.arrayType();
+        if (!(type instanceof TypeVariable<?> variable)) {
+            return erased;
         }
-        if (type instanceof TypeVariable<?> variable && variable.getGenericDeclaration() instanceof Class<?> declaring) {
-            Class<?>[] arguments = GenericTypeUtils.resolveTypeArguments(owner, declaring);
-            int index = Arrays.asList(declaring.getTypeParameters()).indexOf(variable);
-            return index < arguments.length ? arguments[index] : null;
+        if (!(variable.getGenericDeclaration() instanceof Class<?> declaring)) {
+            return variable.getBounds().length > 1 ? null : erased;
         }
-        return erased;
+        Class<?>[] arguments = GenericTypeUtils.resolveTypeArguments(owner, declaring);
+        int index = Arrays.asList(declaring.getTypeParameters()).indexOf(variable);
+        return index < arguments.length ? arguments[index] : null;
     }
 
     /**
@@ -495,7 +578,23 @@ public final class PropertyAccess {
         for (Annotation meta : annotationType.getAnnotations()) {
             access = access.and(access(meta, seen));
         }
-        return access;
+        Class<? extends Annotation> repeated = repeated(annotationType);
+        return repeated == null ? access : access.and(access(repeated, seen));
+    }
+
+    /**
+     * @return the annotation that an annotation contains, if it is the one for more than one of it, or
+     * {@code null}
+     */
+    private static @Nullable Class<? extends Annotation> repeated(Class<? extends Annotation> annotationType) {
+        for (Method member : annotationType.getDeclaredMethods()) {
+            Class<?> contained = member.getReturnType().getComponentType();
+            if (member.getName().equals("value") && contained != null && contained.isAnnotation()) {
+                Repeatable repeatable = contained.getAnnotation(Repeatable.class);
+                return repeatable != null && repeatable.value() == annotationType ? contained.asSubclass(Annotation.class) : null;
+            }
+        }
+        return null;
     }
 
     /**
