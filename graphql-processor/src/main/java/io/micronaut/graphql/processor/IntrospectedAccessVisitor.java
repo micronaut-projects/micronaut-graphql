@@ -29,6 +29,7 @@ import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -51,6 +52,8 @@ import java.util.stream.Stream;
 @Internal
 public final class IntrospectedAccessVisitor implements TypeElementVisitor<Object, Object> {
 
+    private static final String ENVIRONMENT = "graphql.schema.DataFetchingEnvironment";
+
     @Override
     public TypeElementQuery query() {
         return TypeElementQuery.onlyClass();
@@ -69,7 +72,7 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
             return;
         }
         Set<ClassElement> hierarchy = JavaTypes.hierarchy(element);
-        if (hierarchy.stream().anyMatch(type -> isKotlinOfAnotherCompiler(type, context))) {
+        if (hierarchy.stream().anyMatch(type -> hasHiddenMembers(type, context))) {
             return;
         }
         Set<String> typeAccess = new HashSet<>();
@@ -79,54 +82,81 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         if (!access(element.getAnnotationMetadata()).containsAll(typeAccess)) {
             return;
         }
-        Map<String, Set<String>> declaredAccess = index(hierarchy, context);
+        Map<String, Set<String>> declaredAccess = new HashMap<>();
+        Set<String> restricted = index(hierarchy, declaredAccess, context);
         for (PropertyElement property : element.getBeanProperties()) {
             Set<String> carried = access(property.getAnnotationMetadata());
-            for (String getter : getters(property.getName())) {
+            Set<String> getters = getters(property.getName());
+            for (String getter : getters) {
                 if (!carried.containsAll(declaredAccess.getOrDefault(getter, Set.of()))) {
                     return;
                 }
             }
+            restricted.removeIf(name -> !Collections.disjoint(getters, getters(name)));
         }
-        element.annotate(GraphQLAccessChecked.class);
+        // it is not known which property the others are of: a class file may not have the name of a
+        // parameter, and Groovy names the field of a trait after it, too
+        if (restricted.isEmpty()) {
+            element.annotate(GraphQLAccessChecked.class);
+        }
     }
 
     /**
-     * @return whether javac, as for kapt, or Groovy sees a Kotlin class, of which they have no
-     * annotation that Kotlin gives to a method or a constructor that it adds: those of a property, and
-     * of the parameters of a constructor that it hides
+     * @return whether a type has members with annotations that the compiler does not show: javac, as for
+     * kapt, and Groovy those of a Kotlin class, which has the annotations of a property, and of the
+     * parameters of a constructor that Kotlin hides, on a method or a constructor that Kotlin adds, and
+     * Groovy those of the field of a lazy property
      */
-    private static boolean isKotlinOfAnotherCompiler(ClassElement type, VisitorContext context) {
+    private static boolean hasHiddenMembers(ClassElement type, VisitorContext context) {
         return switch (context.getLanguage()) {
             case JAVA -> KaptStubs.isKotlin(type.getNativeType());
-            case GROOVY -> GroovyClasses.isKotlin(type.getNativeType());
+            case GROOVY -> GroovyClasses.isKotlin(type.getNativeType()) || GroovyClasses.hasLazyProperty(type.getNativeType());
             default -> false;
         };
     }
 
     /**
-     * @return the access annotations of the methods without parameters, the fields, the constructor
-     * parameters (for record components and Kotlin properties) and the Kotlin properties declared in a
-     * hierarchy, as the fetcher finds them by reflection: by the names of the methods that may read what
-     * has them
+     * Collects the access annotations of the getters, the fields, the constructor parameters (for record
+     * components and Kotlin properties) and the Kotlin properties declared in a hierarchy, as the fetcher
+     * finds them by reflection: by the names of the methods that may read what has them.
+     *
+     * @return the names of the fields, parameters and Kotlin properties that have one
      */
-    private static Map<String, Set<String>> index(Set<ClassElement> hierarchy, VisitorContext context) {
-        Map<String, Set<String>> index = new HashMap<>();
+    private static Set<String> index(Set<ClassElement> hierarchy, Map<String, Set<String>> index, VisitorContext context) {
+        Set<String> names = new HashSet<>();
         for (ClassElement current : hierarchy) {
             for (MethodElement method : current.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared())) {
-                if (method.getParameters().length == 0) {
+                if (isGetter(method.getParameters())) {
                     index.computeIfAbsent(method.getName(), name -> new HashSet<>()).addAll(access(method.getDeclaredMetadata()));
                 }
             }
-            if (context.getLanguage() == VisitorContext.Language.KOTLIN) {
-                current.getEnclosedElements(ElementQuery.of(PropertyElement.class).onlyDeclared()).forEach(property -> add(index, property));
-            }
-            if (!current.isInterface()) {
-                current.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared()).forEach(field -> add(index, field));
-                parameters(current).forEach(parameter -> add(index, parameter));
-            }
+            members(current, context).forEach(member -> {
+                Set<String> found = access(member.getDeclaredMetadata());
+                if (!found.isEmpty()) {
+                    names.add(member.getName());
+                    for (String getter : getters(member.getName())) {
+                        index.computeIfAbsent(getter, name -> new HashSet<>()).addAll(found);
+                    }
+                }
+            });
         }
-        return index;
+        return names;
+    }
+
+    /**
+     * @return whether GraphQL Java may read a property with a method that has these parameters: none, or
+     * only the environment of the field
+     */
+    private static boolean isGetter(ParameterElement[] parameters) {
+        return parameters.length == 0
+                || parameters.length == 1 && parameters[0].getType().getName().equals(ENVIRONMENT);
+    }
+
+    private static Stream<? extends Element> members(ClassElement type, VisitorContext context) {
+        Stream<? extends Element> properties = context.getLanguage() == VisitorContext.Language.KOTLIN
+                ? type.getEnclosedElements(ElementQuery.of(PropertyElement.class).onlyDeclared()).stream() : Stream.empty();
+        return type.isInterface() ? properties : Stream.of(properties,
+                type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared()).stream(), parameters(type)).flatMap(members -> members);
     }
 
     /**
@@ -137,21 +167,16 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         return type.getEnclosedElements(ElementQuery.CONSTRUCTORS).stream().flatMap(constructor -> Arrays.stream(constructor.getParameters()));
     }
 
-    private static void add(Map<String, Set<String>> index, Element element) {
-        Set<String> found = access(element.getDeclaredMetadata());
-        if (!found.isEmpty()) {
-            for (String getter : getters(element.getName())) {
-                index.computeIfAbsent(getter, name -> new HashSet<>()).addAll(found);
-            }
-        }
-    }
-
     /**
      * @param name the name of a property, a field or a constructor parameter
      * @return the names of the methods that may read it
      */
     private static Set<String> getters(String name) {
         String capitalized = name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        if (name.length() > 1 && Character.isLowerCase(name.charAt(0)) && Character.isUpperCase(name.charAt(1))) {
+            // geteMail() reads the property eMail
+            return Set.of("get" + capitalized, "is" + capitalized, "get" + name, "is" + name, name);
+        }
         return Set.of("get" + capitalized, "is" + capitalized, name);
     }
 
