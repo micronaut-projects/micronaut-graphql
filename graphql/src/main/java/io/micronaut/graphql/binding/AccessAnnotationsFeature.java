@@ -30,13 +30,16 @@ import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.MethodModel;
+import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /**
  * Lets {@link PropertyAccess#isRestricted} find, in a native image, the access annotations that it
@@ -52,6 +55,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Internal
 public final class AccessAnnotationsFeature implements Feature {
+
+    private static final ClassDesc ENVIRONMENT = ClassDesc.of("graphql.schema.DataFetchingEnvironment");
 
     /**
      * The annotations known to be neither an access annotation nor annotated with one.
@@ -93,11 +98,20 @@ public final class AccessAnnotationsFeature implements Feature {
             return true;
         }
         try {
-            return hasAccessAnnotation(ClassFile.of().parse(classFile), loader);
+            return hasAccessAnnotation(ClassFile.of().parse(classFile), loader)
+                    || type.isInterface() && hasPropertyAccessAnnotation(type);
         } catch (IllegalArgumentException e) {
             // it is malformed, or of a later version of Java
             return true;
         }
+    }
+
+    /**
+     * @return whether an interface of Kotlin has a property with an access annotation
+     */
+    private boolean hasPropertyAccessAnnotation(Class<?> type) {
+        byte[] annotated = classFile(type.getName() + KotlinClasses.DEFAULT_IMPLS, type.getClassLoader());
+        return annotated != null && hasAccessAnnotation(ClassFile.of().parse(annotated), type.getClassLoader());
     }
 
     private boolean hasAccessAnnotation(ClassModel type, ClassLoader loader) {
@@ -114,7 +128,14 @@ public final class AccessAnnotationsFeature implements Feature {
                     .flatMap(annotations -> annotations.parameterAnnotations().stream())
                     .anyMatch(annotations -> hasAccessAnnotation(annotations, loader));
         }
-        return method.methodTypeSymbol().parameterCount() == 0 && isAnnotated(method, loader);
+        return isGetter(method.methodTypeSymbol()) && isAnnotated(method, loader);
+    }
+
+    /**
+     * @see PropertyAccess#isGetter
+     */
+    private static boolean isGetter(MethodTypeDesc method) {
+        return method.parameterCount() == 0 || method.parameterCount() == 1 && method.parameterType(0).equals(ENVIRONMENT);
     }
 
     private boolean isAnnotated(AttributedElement element, ClassLoader loader) {
@@ -155,12 +176,33 @@ public final class AccessAnnotationsFeature implements Feature {
             return false;
         }
         byte[] classFile = classFile(name, annotationLoader);
-        return classFile == null || annotations(ClassFile.of().parse(classFile)).stream()
-                .anyMatch(meta -> isAccessAnnotation(name(meta), annotationLoader, seen));
+        if (classFile == null) {
+            return true;
+        }
+        ClassModel model = ClassFile.of().parse(classFile);
+        return Stream.concat(annotations(model).stream().map(AccessAnnotationsFeature::name), contained(model))
+                .anyMatch(other -> isAccessAnnotation(other, annotationLoader, seen));
+    }
+
+    /**
+     * @return the name of the annotation that an annotation contains if it is the one for more than one
+     * of it, or of another class that its value is an array of
+     */
+    private static Stream<String> contained(ClassModel annotation) {
+        return annotation.methods().stream()
+                .filter(method -> method.methodName().equalsString("value"))
+                .map(method -> method.methodTypeSymbol().returnType())
+                .filter(ClassDesc::isArray)
+                .map(array -> array.componentType().descriptorString())
+                .filter(descriptor -> descriptor.startsWith("L"))
+                .map(AccessAnnotationsFeature::name);
     }
 
     private static String name(Annotation annotation) {
-        String descriptor = annotation.className().stringValue();
+        return name(annotation.className().stringValue());
+    }
+
+    private static String name(String descriptor) {
         return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
     }
 
@@ -192,14 +234,28 @@ public final class AccessAnnotationsFeature implements Feature {
                     RuntimeReflection.register(method);
                 }
             }
+            Class<?> annotated = type.isInterface() ? KotlinClasses.nestedDefaultImpls(type) : null;
+            if (annotated != null) {
+                RuntimeReflection.register(annotated);
+                RuntimeReflection.registerAllDeclaredMethods(annotated);
+            }
             // it may have the method that the introspection of the type creates it with
-            PropertyAccess.companions(type).flatMap(companion -> PropertyAccess.hierarchy(companion).stream()).forEach(companion -> {
-                RuntimeReflection.register(companion);
-                RuntimeReflection.registerAllDeclaredMethods(companion);
-            });
+            PropertyAccess.companions(type).flatMap(companion -> PropertyAccess.hierarchy(companion).stream())
+                    .forEach(AccessAnnotationsFeature::registerCreators);
         } catch (LinkageError e) {
             // a class that the type names is missing: the lookup in the image fails too, which denies
             // the property
+        }
+    }
+
+    private static void registerCreators(Class<?> companion) {
+        RuntimeReflection.register(companion);
+        RuntimeReflection.registerAllDeclaredMethods(companion);
+        for (Method method : companion.getDeclaredMethods()) {
+            for (Class<?> parameter : method.getParameterTypes()) {
+                // tells whether it is a value class
+                RuntimeReflection.register(KotlinClasses.innermost(parameter));
+            }
         }
     }
 }
