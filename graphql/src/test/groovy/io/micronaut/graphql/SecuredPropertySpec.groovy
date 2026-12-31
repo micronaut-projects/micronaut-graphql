@@ -145,6 +145,9 @@ class SecuredPropertySpec extends Specification {
         new CreatorAccount("alice", 1)         | null    | [GraphQLErrorType.FORBIDDEN] * 2
         new MadeAccount("alice", 1)            | "alice" | [GraphQLErrorType.FORBIDDEN]
         new JacksonAccount("alice", 1)         | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new MappedAccount("alice", 1)          | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new MappedAuditedAccount("alice", 1)   | "alice" | [GraphQLErrorType.FORBIDDEN]
+        new ReplacedAccount("alice", 1)        | "alice" | [GraphQLErrorType.FORBIDDEN]
     }
 
     void "a type is not taken for a proxy by its name"() {
@@ -486,6 +489,61 @@ class SecuredPropertySpec extends Specification {
 
         static JacksonAccount of(String name, Integer amount) {
             new JacksonAccount(name, amount)
+        }
+    }
+
+    /**
+     * A mapper adds the annotation of a creator to the one of the constructor.
+     */
+    @Introspected
+    static class MappedAccount {
+        final String owner
+        final Integer balance
+
+        @MappedCreator
+        MappedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        static MappedAccount of(String name, Integer amount) {
+            new MappedAccount(name, amount)
+        }
+    }
+
+    @Introspected
+    static class MappedAuditedAccount {
+        final String owner
+        final Integer balance
+
+        @MappedCreator
+        MappedAuditedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Audit
+        static MappedAuditedAccount of(@Audit String name, @Audit Integer amount) {
+            new MappedAuditedAccount(name, amount)
+        }
+    }
+
+    /**
+     * A transformer replaces the annotation of the constructor with the one of a creator.
+     */
+    @Introspected
+    static class ReplacedAccount {
+        final String owner
+        final Integer balance
+
+        @ReplacedCreator
+        ReplacedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        static ReplacedAccount of(String name, Integer amount) {
+            new ReplacedAccount(name, amount)
         }
     }
 

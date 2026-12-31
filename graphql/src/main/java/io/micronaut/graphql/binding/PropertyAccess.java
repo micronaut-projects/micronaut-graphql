@@ -242,7 +242,7 @@ public final class PropertyAccess {
         BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(constructor.getDeclaringClass()).orElse(null);
         if (introspection != null) {
             for (BeanConstructor<?> described : introspection.getConstructors()) {
-                if (describes(described, constructor)) {
+                if (describes(described, constructor, index)) {
                     Argument<?> argument = described.getArguments()[index];
                     return of(argument.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null ? argument.getName() : null;
                 }
@@ -255,16 +255,17 @@ public final class PropertyAccess {
      * Whether an introspection describes this constructor, rather than another one, or a method that
      * creates the type. An introspection takes such a method for the constructor with the same
      * parameters if it was compiled with a version of Micronaut before 5.2.2, or if the method is one
-     * of a Kotlin companion object. It has the annotations of the method then, one of which makes it a
-     * creator. If there are methods like the constructor, it is only known to be the one if its
-     * annotations are those that the introspection has of a creator, and if none of the methods has an
-     * annotation that makes a creator, or one of the introspection that the constructor lacks.
+     * of a Kotlin companion object. It has the annotations of the method and of its parameters then. If
+     * there are methods like the constructor, it is only known to be the one if the introspection has an
+     * annotation that the constructor has and none of the methods, on itself or on the restricted
+     * parameter.
      *
      * @param described   what the introspection describes
      * @param constructor the constructor
+     * @param index       the index of a parameter that an access annotation restricts
      * @return whether it is known to be this constructor
      */
-    static boolean describes(BeanConstructor<?> described, Constructor<?> constructor) {
+    static boolean describes(BeanConstructor<?> described, Constructor<?> constructor, int index) {
         if (!constructor.equals(described.getTargetConstructor())) {
             return false;
         }
@@ -273,16 +274,44 @@ public final class PropertyAccess {
             return true;
         }
         List<Method> methods = methodsLike(constructor);
-        if (methods.isEmpty()) {
-            return true;
-        }
+        return methods.isEmpty()
+                || hasAnnotationsOf(constructor, methods, metadata)
+                || hasRestrictionOf(constructor.getParameters()[index],
+                        methods.stream().map(method -> method.getParameters()[index]).toList(),
+                        described.getArguments()[index].getAnnotationMetadata());
+    }
+
+    /**
+     * @return whether the introspection has an annotation that only the constructor has, and none that
+     * the constructor lacks and that makes a creator, or that a method has. The annotations are those of
+     * the constructor itself, as an introspection has those of the type for a static method, too.
+     */
+    private static boolean hasAnnotationsOf(Constructor<?> constructor, List<Method> methods, AnnotationMetadata metadata) {
         Set<String> recorded = metadata.getAnnotationNames();
+        Set<String> declared = metadata.getDeclaredAnnotationNames();
         Set<String> creators = creators(metadata);
         Set<String> own = annotationNames(constructor).collect(Collectors.toSet());
-        return own.stream().anyMatch(name -> creators.contains(name) && recorded.contains(REPLACED_CREATORS.contains(name) ? CREATOR : name))
+        Set<String> others = methods.stream().flatMap(PropertyAccess::annotationNames).collect(Collectors.toSet());
+        return own.stream().anyMatch(name -> declared.contains(REPLACED_CREATORS.contains(name) ? CREATOR : name)
+                        && !others.contains(name) && !NULL_SAFETY.contains(name))
                 && recorded.stream().allMatch(name -> !creators.contains(name) || name.equals(CREATOR) || own.contains(name))
-                && methods.stream().flatMap(PropertyAccess::annotationNames).noneMatch(name -> creators.contains(name)
+                && others.stream().noneMatch(name -> creators.contains(name)
                         || recorded.contains(name) && !own.contains(name) && !NULL_SAFETY.contains(name));
+    }
+
+    /**
+     * @return whether the introspection has an annotation that restricts the parameter of the
+     * constructor, and that no parameter of a method has. An annotation that only a parameter of a method
+     * has may be another restriction, which a processor of the application takes it for.
+     */
+    private static boolean hasRestrictionOf(Parameter parameter, List<Parameter> parameters, AnnotationMetadata metadata) {
+        Set<String> own = annotationNames(parameter).collect(Collectors.toSet());
+        Set<String> others = parameters.stream().flatMap(PropertyAccess::annotationNames).collect(Collectors.toSet());
+        return others.stream().allMatch(name -> own.contains(name) || NULL_SAFETY.contains(name))
+                && Arrays.stream(parameter.getAnnotations())
+                        .filter(annotation -> access(annotation, new HashSet<>()) == Access.RESTRICTED)
+                        .map(annotation -> annotation.annotationType().getName())
+                        .anyMatch(name -> metadata.getDeclaredAnnotationNames().contains(name) && !others.contains(name));
     }
 
     /**
