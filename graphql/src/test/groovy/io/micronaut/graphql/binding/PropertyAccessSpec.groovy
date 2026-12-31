@@ -16,10 +16,16 @@
 package io.micronaut.graphql.binding
 
 import com.fasterxml.jackson.annotation.JsonCreator
+import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.BeanConstructor
 import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.graphql.MappedCreator
+import io.micronaut.graphql.ReplacedCreator
+import jakarta.annotation.Nonnull
+import jakarta.annotation.Nullable
+import jakarta.annotation.security.RolesAllowed
 import jakarta.json.bind.annotation.JsonbCreator
 import org.bson.codecs.pojo.annotations.BsonCreator
 import spock.lang.Specification
@@ -33,14 +39,11 @@ class PropertyAccessSpec extends Specification {
     void "an introspection that takes a method for the constructor with the same parameters does not describe it: #type.simpleName, #recorded.simpleName"() {
         given: "what such an introspection has: the annotations of the method, with those of its class if it is static, and the constructor of the same parameters"
         Constructor<?> constructor = type.getDeclaredConstructor(String)
-        BeanConstructor<?> described = Stub() {
-            getTargetConstructor() >> constructor
-            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(recorded).constructor.annotationMetadata
-        }
+        BeanConstructor<?> described = described(constructor, recorded)
 
         expect:
         described.annotationMetadata.hasStereotype(Creator)
-        !PropertyAccess.describes(described, constructor)
+        !PropertyAccess.describes(described, constructor, 0)
 
         where:
         [type, recorded] << [
@@ -54,8 +57,8 @@ class PropertyAccessSpec extends Specification {
         BeanConstructor<?> described = BeanIntrospection.getIntrospection(type).constructor
 
         expect:
-        PropertyAccess.describes(described, type.getDeclaredConstructor(String))
-        !PropertyAccess.describes(described, type.getDeclaredConstructor(Integer))
+        PropertyAccess.describes(described, type.getDeclaredConstructor(String), 0)
+        !PropertyAccess.describes(described, type.getDeclaredConstructor(Integer), 0)
 
         where:
         type << [ByConstructor, ByAnnotatedConstructor, ByComposedAnnotation, ByJacksonAnnotation]
@@ -67,7 +70,7 @@ class PropertyAccessSpec extends Specification {
 
         expect:
         described.annotationMetadata.hasStereotype(Creator)
-        PropertyAccess.describes(described, type.getDeclaredConstructor(String))
+        PropertyAccess.describes(described, type.getDeclaredConstructor(String), 0)
 
         where:
         type << [WithHelper, WithComposedAnnotationAndHelper, WithJacksonAnnotationAndHelper, WithCompanionHelper,
@@ -77,41 +80,111 @@ class PropertyAccessSpec extends Specification {
     void "a method that is no creator does not hide a constructor whose annotation the processor replaces"() {
         given:
         Constructor<?> constructor = WithJsonbAnnotationAndHelper.getDeclaredConstructor(String)
-        BeanConstructor<?> described = Stub() {
-            getTargetConstructor() >> constructor
-            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(WithHelper).constructor.annotationMetadata
-        }
+        BeanConstructor<?> described = described(constructor, WithHelper)
 
         expect:
-        PropertyAccess.describes(described, constructor)
+        PropertyAccess.describes(described, constructor, 0)
     }
 
     void "a method with an annotation of the introspection that the constructor lacks may be the creator"() {
         given: "an annotation that a processor of an application takes for the one of a creator"
         Constructor<?> constructor = ByAuditedMethod.getDeclaredConstructor(String)
-        BeanConstructor<?> described = Stub() {
-            getTargetConstructor() >> constructor
-            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(WithAuditedHelper).constructor.annotationMetadata
-        }
+        BeanConstructor<?> described = described(constructor, WithAuditedHelper)
 
         expect:
-        !PropertyAccess.describes(described, constructor)
+        !PropertyAccess.describes(described, constructor, 0)
     }
 
     void "a constructor is not described by annotations that it does not have, if a method could have them"() {
         given: "a method whose annotation reflection does not show, as that of a class that is missing"
         Constructor<?> constructor = WithHelper.getDeclaredConstructor(String)
-        BeanConstructor<?> described = Stub() {
-            getTargetConstructor() >> constructor
-            getAnnotationMetadata() >> BeanIntrospection.getIntrospection(other).constructor.annotationMetadata
-        }
+        BeanConstructor<?> described = described(constructor, other)
 
         expect:
         described.annotationMetadata.hasStereotype(Creator)
-        !PropertyAccess.describes(described, constructor)
+        !PropertyAccess.describes(described, constructor, 0)
 
         where:
         other << [ByComposedAnnotation, ByJacksonAnnotation]
+    }
+
+    void "a constructor with an annotation of the introspection that no method has is the one described: #type.simpleName"() {
+        given: "an annotation that a mapper adds the one of a creator to"
+        BeanConstructor<?> described = BeanIntrospection.getIntrospection(type).constructor
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        PropertyAccess.describes(described, type.getDeclaredConstructor(String), 0)
+
+        where:
+        type << [WithMappedAnnotationAndHelper, WithMappedAnnotationAndAuditedHelper]
+    }
+
+    void "a method is not taken for a constructor with an annotation of its own: #type.simpleName"() {
+        given: "what an introspection has of the method"
+        Constructor<?> constructor = type.getDeclaredConstructor(String)
+        BeanConstructor<?> described = described(constructor, type)
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        !PropertyAccess.describes(described, constructor, 0)
+
+        where:
+        type << [ByMappedMethod, ByMappedMethodOrConstructor, ByMethodOfAuditedType, ByReplacedMethod]
+    }
+
+    void "an annotation of null safety, which an introspection may have of any Kotlin method, does not show that the constructor is the one described"() {
+        given: "a method whose annotation a processor replaces"
+        Constructor<?> constructor = ByReplacedMethodOrNonnullConstructor.getDeclaredConstructor(String)
+        BeanConstructor<?> described = described(constructor, WithNonnull)
+
+        expect:
+        described.annotationMetadata.hasDeclaredAnnotation(Nonnull)
+        !PropertyAccess.describes(described, constructor, 0)
+    }
+
+    void "a restriction that only the parameter of the constructor has shows that it is the one described"() {
+        given: "an annotation that a transformer replaces with the one of a creator"
+        BeanConstructor<?> described = BeanIntrospection.getIntrospection(WithReplacedAnnotationAndHelper).constructor
+
+        expect:
+        described.annotationMetadata.hasStereotype(Creator)
+        PropertyAccess.describes(described, WithReplacedAnnotationAndHelper.getDeclaredConstructor(String), 0)
+    }
+
+    void "a restriction that a parameter of a method may have does not show that the constructor is the one described: #type.simpleName"() {
+        given: "what an introspection has of the method"
+        Constructor<?> constructor = type.getDeclaredConstructor(String)
+        BeanConstructor<?> described = described(constructor, type)
+
+        expect:
+        AccessRule.ofProperty(described.arguments[0].annotationMetadata, AnnotationMetadata.EMPTY_METADATA).present
+        !PropertyAccess.describes(described, constructor, 0)
+
+        where:
+        type << [ByMethodWithRestriction, ByMethodWithHiddenRestriction, ByMethodWithOtherRestriction]
+    }
+
+    void "a restriction may be what a processor makes of the annotation of a method's parameter"() {
+        given: "the restriction of the constructor, which a transformer could make of another annotation"
+        Constructor<?> constructor = ByMethodWithReplacedRestriction.getDeclaredConstructor(String)
+        BeanConstructor<?> described = described(constructor, WithReplacedAnnotationAndHelper)
+
+        expect:
+        AccessRule.ofProperty(described.arguments[0].annotationMetadata, AnnotationMetadata.EMPTY_METADATA).present
+        !PropertyAccess.describes(described, constructor, 0)
+    }
+
+    /**
+     * What an introspection has that takes the way it creates a type for the constructor.
+     */
+    private BeanConstructor<?> described(Constructor<?> constructor, Class<?> recorded) {
+        BeanConstructor<?> created = BeanIntrospection.getIntrospection(recorded).constructor
+        Stub(BeanConstructor) {
+            getTargetConstructor() >> constructor
+            getAnnotationMetadata() >> created.annotationMetadata
+            getArguments() >> created.arguments
+        }
     }
 
     @Introspected
@@ -371,6 +444,173 @@ class PropertyAccessSpec extends Specification {
             WithCompanionHelper of(String label) {
                 new WithCompanionHelper(label)
             }
+        }
+    }
+
+    @Introspected
+    static class WithMappedAnnotationAndHelper {
+        @MappedCreator
+        WithMappedAnnotationAndHelper(String content) {
+        }
+
+        static WithMappedAnnotationAndHelper of(String label) {
+            new WithMappedAnnotationAndHelper(label)
+        }
+    }
+
+    @Introspected
+    static class WithMappedAnnotationAndAuditedHelper {
+        @MappedCreator
+        @Audit
+        WithMappedAnnotationAndAuditedHelper(String content) {
+        }
+
+        @Audit
+        static WithMappedAnnotationAndAuditedHelper of(String label) {
+            new WithMappedAnnotationAndAuditedHelper(label)
+        }
+    }
+
+    @Introspected
+    static class ByMappedMethod {
+        @Audit
+        ByMappedMethod(String content) {
+        }
+
+        @MappedCreator
+        static ByMappedMethod of(String label) {
+            new ByMappedMethod(label)
+        }
+    }
+
+    @Introspected
+    static class ByMappedMethodOrConstructor {
+        @MappedCreator
+        ByMappedMethodOrConstructor(String content) {
+        }
+
+        @MappedCreator
+        static ByMappedMethodOrConstructor of(String label) {
+            new ByMappedMethodOrConstructor(label)
+        }
+    }
+
+    /**
+     * An introspection has the annotations of the type for a static method, too.
+     */
+    @Introspected
+    @Audit
+    static class ByMethodOfAuditedType {
+        @Audit
+        ByMethodOfAuditedType(String content) {
+        }
+
+        @ReplacedCreator
+        static ByMethodOfAuditedType of(String label) {
+            new ByMethodOfAuditedType(label)
+        }
+    }
+
+    @Introspected
+    static class ByReplacedMethod {
+        @Audit
+        ByReplacedMethod(String content) {
+        }
+
+        @ReplacedCreator
+        static ByReplacedMethod of(String label) {
+            new ByReplacedMethod(label)
+        }
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @RolesAllowed("ADMIN")
+    static @interface AdminOnly {
+    }
+
+    /**
+     * An access annotation that reflection does not show, but that an introspection has.
+     */
+    @Retention(RetentionPolicy.CLASS)
+    @RolesAllowed("ADMIN")
+    static @interface HiddenAdminOnly {
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @RolesAllowed("OWNER")
+    static @interface OwnerOnly {
+    }
+
+    @Introspected
+    static class WithReplacedAnnotationAndHelper {
+        @ReplacedCreator
+        WithReplacedAnnotationAndHelper(@AdminOnly String content) {
+        }
+
+        static WithReplacedAnnotationAndHelper of(@Nullable String label) {
+            new WithReplacedAnnotationAndHelper(label)
+        }
+    }
+
+    @Introspected
+    static class ByMethodWithRestriction {
+        ByMethodWithRestriction(@AdminOnly String content) {
+        }
+
+        @ReplacedCreator
+        static ByMethodWithRestriction of(@AdminOnly String label) {
+            new ByMethodWithRestriction(label)
+        }
+    }
+
+    @Introspected
+    static class ByMethodWithHiddenRestriction {
+        ByMethodWithHiddenRestriction(@AdminOnly String content) {
+        }
+
+        @ReplacedCreator
+        static ByMethodWithHiddenRestriction of(@HiddenAdminOnly String label) {
+            new ByMethodWithHiddenRestriction(label)
+        }
+    }
+
+    @Introspected
+    static class ByMethodWithOtherRestriction {
+        ByMethodWithOtherRestriction(@AdminOnly String content) {
+        }
+
+        @ReplacedCreator
+        static ByMethodWithOtherRestriction of(@OwnerOnly String label) {
+            new ByMethodWithOtherRestriction(label)
+        }
+    }
+
+    static class ByMethodWithReplacedRestriction {
+        ByMethodWithReplacedRestriction(@AdminOnly String content) {
+        }
+
+        @ReplacedCreator
+        static ByMethodWithReplacedRestriction of(@Audit String label) {
+            new ByMethodWithReplacedRestriction(label)
+        }
+    }
+
+    @Introspected
+    static class WithNonnull {
+        @Creator
+        @Nonnull
+        WithNonnull(String content) {
+        }
+    }
+
+    static class ByReplacedMethodOrNonnullConstructor {
+        @Nonnull
+        ByReplacedMethodOrNonnullConstructor(String content) {
+        }
+
+        @ReplacedCreator
+        static ByReplacedMethodOrNonnullConstructor of(String label) {
+            new ByReplacedMethodOrNonnullConstructor(label)
         }
     }
 }
