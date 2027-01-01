@@ -37,6 +37,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Has the development runtime compile the application again for changed files that the annotation processor compiles into
@@ -118,23 +120,37 @@ public final class ChangedFilesCompiler {
      * @return The directories that the option names for the sources of the application, of which each language has its own
      */
     public Set<Path> directories(String option) {
+        return Stream.of(SourceKind.values()).flatMap(kind -> directories(kind, option)).collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /**
+     * @param option A processor option that names a directory, absolute or relative to the project directory
+     * @param unless Another processor option, with which the processor may not read the directory
+     * @param value The value of the other option with which it does not
+     * @return The directories that the option names for the sources of the application, except those of a language whose
+     * other option has the value
+     */
+    public Set<Path> directories(String option, String unless, String value) {
+        return Stream.of(SourceKind.values())
+            .filter(kind -> values(kind, unless).noneMatch(value::equals))
+            .flatMap(kind -> directories(kind, option))
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private Stream<Path> directories(SourceKind kind, String option) {
+        return values(kind, option).map(directory -> runtime.manifest().projectDir().resolve(directory).normalize());
+    }
+
+    private Stream<String> values(SourceKind kind, String option) {
         String argument = "-A" + option + "=";
         DevManifest manifest = runtime.manifest();
-        Set<Path> directories = new LinkedHashSet<>();
-        for (SourceKind kind : SourceKind.values()) {
-            for (String compileOption : manifest.compileOptions(kind)) {
-                if (compileOption.startsWith(argument)) {
-                    directories.add(manifest.projectDir().resolve(compileOption.substring(argument.length())).normalize());
-                }
-            }
-        }
+        Stream<String> arguments = manifest.compileOptions(kind).stream()
+            .filter(compileOption -> compileOption.startsWith(argument))
+            .map(compileOption -> compileOption.substring(argument.length()));
         // groovyc has no processor options: the processor reads a system property of the JVM that compiles, which is this
         // one. The other compilers ignore the property
-        String property = System.getProperty(option);
-        if (property != null && !manifest.sourceRoots(SourceKind.GROOVY).isEmpty()) {
-            directories.add(manifest.projectDir().resolve(property).normalize());
-        }
-        return directories;
+        boolean groovy = kind == SourceKind.GROOVY && !manifest.sourceRoots(kind).isEmpty();
+        return Stream.concat(arguments, groovy ? Stream.ofNullable(System.getProperty(option)) : Stream.empty());
     }
 
     private void compileChanged() {

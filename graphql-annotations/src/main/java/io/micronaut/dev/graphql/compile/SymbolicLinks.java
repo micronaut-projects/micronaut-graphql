@@ -57,12 +57,24 @@ public final class SymbolicLinks {
      * @return The symbolic links in the directory, or in one below it, that lead to the file
      */
     public static List<Path> to(Path file, Path directory) {
+        List<Path> links = in(directory);
+        if (links.isEmpty()) {
+            return links;
+        }
+        Path target = follow(file);
+        return links.stream().filter(link -> follow(link).equals(target)).toList();
+    }
+
+    /**
+     * @param directory A directory, which may not exist
+     * @return The symbolic links in the directory and in those below it, also those to a file that is gone
+     */
+    public static List<Path> in(Path directory) {
         if (!Files.isDirectory(directory)) {
             return List.of();
         }
-        Path target = follow(file);
         try (Stream<Path> paths = Files.walk(directory)) {
-            return paths.filter(Files::isSymbolicLink).filter(link -> follow(link).equals(target)).toList();
+            return paths.filter(Files::isSymbolicLink).toList();
         } catch (IOException | UncheckedIOException _) {
             // deleted since
             return List.of();

@@ -68,6 +68,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -136,9 +137,11 @@ final class DevelopmentGraphQLReloader {
     private static final String SCHEMA_DIRECTORY_OPTION = "micronaut.graphql.schema.dir";
 
     /**
-     * The resource kinds a schema file may be found under.
+     * The processor option that says whether a module has schema files, and its value for one whose files the processor
+     * does not read, if it has any.
      */
-    private static final List<ResourceKind> SCHEMA_KINDS = List.of(ResourceKind.CONFIG, ResourceKind.OTHER);
+    private static final String SCHEMA_MODE_OPTION = "micronaut.graphql.schema.mode";
+    private static final String CODE_FIRST = "code-first";
 
     /**
      * The types the {@link GraphQL} bean is built from, besides the data fetchers.
@@ -233,9 +236,9 @@ final class DevelopmentGraphQLReloader {
             Stream.concat(WIRING_TYPES.stream(), SCHEMA_TYPES.stream()).forEach(type ->
                 watchable.definitions(type).watch(change -> onDefinitionChange(change, type.getSimpleName())));
             watchable.definitions().stereotype(GraphQLApi.class).watch(change -> onDefinitionChange(change, "@GraphQLApi"));
-            for (ResourceKind kind : SCHEMA_KINDS) {
-                watchable.resources(kind).include(SCHEMA_EXTENSIONS.stream().map(extension -> "**/*" + extension).toArray(String[]::new))
-                    .watch(this::onSchemaChange);
+            // every file, as a schema file may be a link to one of any extension, in a resource root of any kind
+            for (ResourceKind kind : ResourceKind.values()) {
+                watchable.resources(kind).watch(this::onResourceChange);
             }
             watchable.configuration(GraphQLConfiguration.PREFIX).watchReloading(this::onConfigurationChange);
             watchable.classChanges().watch(this::onClassChange);
@@ -248,12 +251,39 @@ final class DevelopmentGraphQLReloader {
         }
     }
 
-    private void onSchemaChange(ResourceChange change) {
+    private void onResourceChange(ResourceChange change) {
         roots.addAll(change.roots());
-        if (change.initial() || change.isEmpty()) {
-            return;
+        if (!change.initial()) {
+            List<Path> files = schemaFiles(Stream.concat(change.changed().stream(), change.removed().stream()).toList());
+            if (!files.isEmpty()) {
+                onSchemaChange(files);
+            }
         }
-        List<Path> files = Stream.concat(change.changed().stream(), change.removed().stream()).toList();
+    }
+
+    /**
+     * @return Those of the changed resources that are schema files, or that a schema file is a symbolic link to
+     */
+    private List<Path> schemaFiles(List<Path> resources) {
+        if (resources.stream().allMatch(DevelopmentGraphQLReloader::isSchemaFile)) {
+            return resources;
+        }
+        // looked for once for all the files, of which there may be many
+        Set<Path> targets = Stream.concat(roots.stream(), optionDirectories().stream())
+            .flatMap(directory -> SymbolicLinks.in(directory).stream())
+            .filter(DevelopmentGraphQLReloader::isSchemaFile)
+            .map(SymbolicLinks::follow)
+            .collect(Collectors.toSet());
+        return resources.stream()
+            .filter(file -> isSchemaFile(file) || !targets.isEmpty() && targets.contains(SymbolicLinks.follow(file)))
+            .toList();
+    }
+
+    private static boolean isSchemaFile(Path file) {
+        return SCHEMA_EXTENSIONS.stream().anyMatch(file.toString()::endsWith);
+    }
+
+    private void onSchemaChange(List<Path> files) {
         CompiledSchema schema = CompiledSchema.of(beanContext).orElse(null);
         Set<Path> directories = schema == null ? Set.of() : schemaDirectories(schema);
         List<Path> compiled = schema == null ? List.of() : files.stream().filter(file -> isCompiled(schema, directories, file)).toList();
@@ -280,11 +310,15 @@ final class DevelopmentGraphQLReloader {
      * processor may record a file of the latter at another path than that in the resource root
      */
     private Set<Path> schemaDirectories(CompiledSchema schema) {
-        Set<Path> directories = schemaCompiler == null ? new LinkedHashSet<>() : schemaCompiler.directories(SCHEMA_DIRECTORY_OPTION);
+        Set<Path> directories = new LinkedHashSet<>(optionDirectories());
         for (String directory : schema.directories()) {
             roots.forEach(root -> directories.add(root.resolve(directory).normalize()));
         }
         return directories;
+    }
+
+    private Set<Path> optionDirectories() {
+        return schemaCompiler == null ? Set.of() : schemaCompiler.directories(SCHEMA_DIRECTORY_OPTION, SCHEMA_MODE_OPTION, CODE_FIRST);
     }
 
     private boolean isCompiled(CompiledSchema schema, Set<Path> directories, Path file) {
@@ -295,12 +329,13 @@ final class DevelopmentGraphQLReloader {
 
     /**
      * @return The paths by which the annotation processor reads a changed file of a schema directory: that of the file, if
-     * it is in the directory, and those of the symbolic links there that lead to it
+     * it is a schema file in the directory, and those of the symbolic links there that lead to it
      */
     private static List<Path> pathsIn(Path directory, Path file) {
-        Stream<Path> links = SymbolicLinks.to(file, directory).stream()
-            .filter(link -> SCHEMA_EXTENSIONS.stream().anyMatch(extension -> link.toString().endsWith(extension)));
-        return Stream.concat(Stream.of(file).filter(path -> path.startsWith(directory)), links).distinct().toList();
+        return Stream.concat(Stream.of(file).filter(path -> path.startsWith(directory)), SymbolicLinks.to(file, directory).stream())
+            .filter(DevelopmentGraphQLReloader::isSchemaFile)
+            .distinct()
+            .toList();
     }
 
     private static boolean isStale(CompiledSchema schema, Path file, Set<Path> directories) {
