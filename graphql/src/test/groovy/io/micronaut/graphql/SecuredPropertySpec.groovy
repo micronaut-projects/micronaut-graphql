@@ -134,6 +134,7 @@ class SecuredPropertySpec extends Specification {
                  ["inherits it from an interface", new InheritingAccount("alice", 1)],
                  ["inherits it, and formats it", new FormattedInheritingAccount("alice", 1)],
                  ["has it on the constructor", new ConstructedAccount("alice", 1)],
+                 ["alone has it on the constructor", new CompiledParameterAccount("alice", 1)],
                  ["has it on a superclass's constructor", new ConstructedSubAccount("alice", 1)]],
                 [false, true]
         ].combinations { it[0] + [it[1]] }
@@ -220,6 +221,11 @@ class SecuredPropertySpec extends Specification {
         "a getter that a class of an interface declares" | new UnintrospectedAccounts.RestrictedOwned("alice", 1)       | OwnedAccount
         "another interface of a subclass"                | new UnintrospectedAccounts.InheritingOpen("alice", 1)        | OpenAccount
         "a subclass, other than its supertype's,"        | new UnintrospectedAccounts.Audited("alice", 1)               | LockedAccount
+        "a subclass whose getter reads another field"    | new UnintrospectedAccounts.OverridingPermitted("alice", 1)   | PermittedFieldAccount
+        "a subclass whose getter only the compiler knew" | new UnintrospectedAccounts.RestrictedCompiled("alice", 1)    | CompiledAccount
+        "a subclass whose getter nothing permits"        | new UnintrospectedAccounts.OverridingCompiled("alice", 1)    | CompiledAccount
+        "a subclass whose getter inherits no annotation" | new UnintrospectedAccounts.OverridingAccount("alice", 1)     | Account
+        "a subclass, other than that of a field unread," | new UnintrospectedAccounts.OverridingRestricted("alice", 1)  | RestrictedFieldAccount
     }
 
     void "a subclass without an introspection keeps the access rule of its supertype for #roles"() {
@@ -237,6 +243,10 @@ class SecuredPropertySpec extends Specification {
         where:
         [account, indexed, roles, balance, errors] << [
                 [[new UnintrospectedAccounts.Plain("alice", 1), Account],
+                 // the annotation of a property takes precedence over that of the class
+                 [new UnintrospectedAccounts.AuditedAccount("alice", 1), Account],
+                 // the class has the same one as its superclass
+                 [new UnintrospectedAccounts.LockedAlike("alice", 1), LockedAccount],
                  [new UnintrospectedAccounts.PlainLocked("alice", 1), LockedAccount],
                  // @Secured is inherited, so the class of the object has it too
                  [new UnintrospectedAccounts.PlainSecured("alice", 1), SecuredAccount],
@@ -247,8 +257,7 @@ class SecuredPropertySpec extends Specification {
 
     void "an access annotation of a subclass does not apply to a property that its supertype permits to everyone"() {
         given:
-        GraphQL graphQL = graphQL({ request, context -> null } as GraphQLRolesResolver, [new UnintrospectedAccounts.RestrictedAnonymous("alice", 1)],
-                AnonymousAccount)
+        GraphQL graphQL = graphQL({ request, context -> null } as GraphQLRolesResolver, [account], indexed)
 
         when:
         ExecutionResult result = graphQL.execute(input("{ accounts { balance } }"))
@@ -256,6 +265,11 @@ class SecuredPropertySpec extends Specification {
         then:
         result.data == [accounts: [[balance: 1]]]
         result.errors.isEmpty()
+
+        where:
+        account                                                    | indexed
+        new UnintrospectedAccounts.RestrictedAnonymous("alice", 1) | AnonymousAccount
+        new UnintrospectedAccounts.OverridingAnonymous("alice", 1) | AnonymousAccount
     }
 
     void "an indexed property of a type whose reflection metadata is missing is denied to every user, and its getter is not called"() {
@@ -516,6 +530,29 @@ class SecuredPropertySpec extends Specification {
         }
     }
 
+    /**
+     * An access annotation that an introspection has and reflection does not find.
+     */
+    @Retention(RetentionPolicy.CLASS)
+    @RolesAllowed("ADMIN")
+    static @interface CompiledAdminOnly {
+    }
+
+    @Introspected
+    static class CompiledParameterAccount {
+        final String owner
+        private final Integer balance
+
+        CompiledParameterAccount(String owner, @CompiledAdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
     @Introspected
     static class ConstructedSubAccount extends ConstructedAccount {
         ConstructedSubAccount(String owner, Integer balance) {
@@ -586,6 +623,22 @@ class SecuredPropertySpec extends Specification {
         static CreatorAccount of(String owner, @AdminOnly Integer limit) {
             new CreatorAccount(owner, 0)
         }
+    }
+
+    /**
+     * An access annotation of an application, which permits everyone.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @PermitAll
+    static @interface Everyone {
+    }
+
+    /**
+     * An access annotation that permits everyone, which an introspection has and reflection does not find.
+     */
+    @Retention(RetentionPolicy.CLASS)
+    @PermitAll
+    static @interface Compiled {
     }
 
     /**
@@ -828,6 +881,54 @@ class SecuredPropertySpec extends Specification {
 
         @Override
         @io.micronaut.core.convert.format.Format("0")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class PermittedFieldAccount {
+        final String owner
+        @Everyone
+        private final Integer balance
+
+        PermittedFieldAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class RestrictedFieldAccount {
+        final String owner
+        @AdminOnly
+        private final Integer balance
+
+        RestrictedFieldAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class CompiledAccount {
+        final String owner
+        private final Integer balance
+
+        CompiledAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Compiled
         Integer getBalance() {
             return balance
         }

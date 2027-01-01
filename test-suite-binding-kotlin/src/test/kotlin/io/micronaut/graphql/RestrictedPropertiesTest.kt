@@ -16,6 +16,7 @@
 package io.micronaut.graphql
 
 import example.kotlin.Ark
+import example.kotlin.Armoire
 import example.kotlin.Attic
 import example.kotlin.Bag
 import example.kotlin.Barrel
@@ -24,6 +25,7 @@ import example.kotlin.Beacon
 import example.kotlin.Bin
 import example.kotlin.Binder
 import example.kotlin.Box
+import example.kotlin.Breakfront
 import example.kotlin.Bucket
 import example.kotlin.Bureau
 import example.kotlin.Cabinet
@@ -34,9 +36,13 @@ import example.kotlin.Cask
 import example.kotlin.Casket
 import example.kotlin.Cellar
 import example.kotlin.Chalice
+import example.kotlin.Chiffonier
+import example.kotlin.Cistern
 import example.kotlin.Code
 import example.kotlin.Coffer
+import example.kotlin.Coffret
 import example.kotlin.Compartment
+import example.kotlin.Credenza
 import example.kotlin.Creel
 import example.kotlin.Crock
 import example.kotlin.Drawer
@@ -46,6 +52,7 @@ import example.kotlin.Etui
 import example.kotlin.Flagon
 import example.kotlin.Flask
 import example.kotlin.Folder
+import example.kotlin.Footlocker
 import example.kotlin.Gate
 import example.kotlin.Hamper
 import example.kotlin.Hatbox
@@ -59,8 +66,10 @@ import example.kotlin.Letter
 import example.kotlin.Lighthouse
 import example.kotlin.Locker
 import example.kotlin.Loft
+import example.kotlin.Lowboy
 import example.kotlin.Monstrance
 import example.kotlin.Niche
+import example.kotlin.OnlyUsers
 import example.kotlin.Packet
 import example.kotlin.Pan
 import example.kotlin.Pannier
@@ -76,23 +85,30 @@ import example.kotlin.Sanctum
 import example.kotlin.Scale
 import example.kotlin.Scullery
 import example.kotlin.Shrine
+import example.kotlin.Sideboard
+import example.kotlin.Sluice
 import example.kotlin.Strongbox
 import example.kotlin.Switch
 import example.kotlin.Tabernacle
+import example.kotlin.Tallboy
 import example.kotlin.Tin
 import example.kotlin.Treasury
 import example.kotlin.Trunk
 import example.kotlin.Vault
 import example.kotlin.Vial
 import example.kotlin.Warehouse
+import graphql.ExecutionInput
 import graphql.GraphQL
 import graphql.schema.GraphQLCodeRegistry
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.binding.PropertyAccess
+import io.micronaut.graphql.security.GraphQLRolesResolver
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -115,15 +131,22 @@ class RestrictedPropertiesTest {
         Jug("label", GOLD), Keg("label", GOLD), Hamper("label"), Hatbox("label").apply { content = GOLD }, Pannier(1), Hutch("label"),
         // it is on the property of a companion object
         Larder("label"), Cellar("label"), Pantry("label"), Attic("label"), Scullery("label"), Loft("label"),
+        Sideboard("label"),
         // it is on the type, and another member has one that permits everyone
         Coffer("label", GOLD), Strongbox("label"), Casket("label"), Treasury("label", "label", GOLD), Vault("label"),
         Reliquary("label", GOLD), Tabernacle("label"), Ark(), Shrine(), Sanctum, Beacon(), Chalice(),
-        Monstrance("label")
+        Monstrance("label"), Chiffonier("label"), Cistern("label"), Sluice("label")
     )
 
     @Test
     fun aRestrictedPropertyIsNotReadWithoutTheRole() {
         assertEquals(emptyList<String>(), restricted.filter { read(it, "content") != null }.map { it.javaClass.simpleName })
+    }
+
+    @Test
+    fun aFieldIsNotReadAsTheGetterBesideItPermitsIt() {
+        // the introspection that KSP makes does not read the field, so that the getter is called
+        assertNotEquals(GOLD, read(Coffret("label"), "content"))
     }
 
     @Test
@@ -134,6 +157,7 @@ class RestrictedPropertiesTest {
             Jug("label", GOLD), Keg("label", GOLD), Hatbox("label").apply { content = GOLD }, Coffer("label", GOLD), Strongbox("label"),
             Casket("label"), Vault("label"), Creel("label"), Hutch("label"), Larder("label"), Cellar("label"), Pantry("label"), Attic("label"), Scullery("label"), Loft("label"),
             Dumbwaiter("label"), Reliquary("label", GOLD), Tabernacle("label"), Ark(), Shrine(), Sanctum, Beacon(), Chalice(),
+            Sideboard("label"), Chiffonier("label"), Coffret("label"), Cistern("label"),
             Monstrance("label"), Niche("label"), Bureau("label"), Reticule("label"), Tin("label", GOLD), Can("label", GOLD), Pan("label"),
             // the introspection describes every constructor, so it has the names of their parameters
             Pouch("label", GOLD))
@@ -144,6 +168,7 @@ class RestrictedPropertiesTest {
     @Test
     fun aRestrictedPropertyIsNotReadByTheNameOfItsGetter() {
         assertNull(read(Switch("label", true), "isContent"))
+        assertNull(read(Sluice("label"), "isContent"))
         assertNull(read(Bag("label"), "getContent"))
         assertNull(read(Pot("label", GOLD), "getContent"))
     }
@@ -173,6 +198,38 @@ class RestrictedPropertiesTest {
         assertEquals(permitted, permitted.filter { read(Treasury("label", "label", GOLD), it) == "label" })
     }
 
+    @Test
+    fun aPropertyIsReadByTheUsersThatItsGetterIsFor() {
+        assertEquals(listOf("ADMIN"), readers(Breakfront("label"), "content"))
+        assertEquals(listOf("USER"), readers(Breakfront("label"), "label"))
+        assertFalse("USER" in readers(Footlocker("label", GOLD), "content")) { "the type is for users, unlike the property" }
+        assertEquals(listOf("USER"), readers(Footlocker("label", GOLD), "label"))
+        assertFalse("USER" in readers(Tallboy(), "content")) { "users may set it only" }
+        assertFalse("USER" in readers(Lowboy(), "content")) { "the getter is for admins, unlike the field" }
+        listOf(Credenza("label"), Armoire("label", GOLD)).forEach {
+            // kapt does not see the annotation of a property in the class
+            val carried = BeanIntrospection.getIntrospection(it.javaClass).getRequiredProperty("content", String::class.java).hasAnnotation(OnlyUsers::class.java)
+            assertEquals(if (carried) listOf("USER") else emptyList<String>(), readers(it, "content"))
+        }
+    }
+
+    /**
+     * @return the roles that a user may read a field with
+     */
+    private fun readers(source: Any, field: String): List<String> = listOf("USER", "ADMIN").filter { role ->
+        val wiring = RuntimeWiring.newRuntimeWiring()
+            .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(GraphQLRolesResolver { _, _ -> listOf(role) })))
+            .type("Query") { it.dataFetcher("item") { source } }
+            .build()
+        val definitions = SchemaParser().parse("type Query { item: Item } type Item { label: String content: String }")
+        val query = "{ item { $field } }"
+        val result = GraphQL.newGraphQL(SchemaGenerator().makeExecutableSchema(definitions, wiring)).build()
+            .execute(ExecutionInput.newExecutionInput(query).graphQLContext(mapOf(GraphQLRequest::class.java to GraphQLRequest.builder(query).build())).build())
+        val item = result.getData<Map<String, Map<String, Any?>>>()!!.getValue("item")
+        assertEquals(if (item[field] == null) listOf(GraphQLErrorType.FORBIDDEN) else emptyList(), result.errors.map { it.errorType })
+        item[field] != null
+    }
+
     /**
      * @return the value of a field, or `null` if a request without a user may not read it
      */
@@ -182,7 +239,7 @@ class RestrictedPropertiesTest {
             .type("Query") { it.dataFetcher("item") { source } }
             .build()
         // GraphQL Java looks for a getter that starts with is for a Boolean only
-        val type = if (source is Switch || source is Lamp) "Boolean" else "String"
+        val type = if (source is Switch || source is Lamp || source is Sluice) "Boolean" else "String"
         val definitions = SchemaParser().parse("""
             type Query { item: Item }
             type Item { ${listOf("ofGetter", "ofField", "ofProperty", "ofInternal", "ofPrivate", "ofCode").joinToString(" ") { "$it: String" }}
