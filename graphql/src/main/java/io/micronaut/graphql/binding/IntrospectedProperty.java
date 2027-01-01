@@ -52,6 +52,7 @@ final class IntrospectedProperty {
     private static final Set<String> OTHER_ROLES = Set.of("jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy", "jakarta.inject.Inject");
 
     private final Class<?> type;
+    private final Class<?> introspected;
     private final Property property;
     private final List<Method> getters;
     private final List<Field> fields;
@@ -64,6 +65,7 @@ final class IntrospectedProperty {
      */
     IntrospectedProperty(Class<?> type, Set<Class<?>> hierarchy, Property property, BeanIntrospection<?> reader) {
         this.type = type;
+        this.introspected = reader.getBeanType();
         this.property = property;
         List<Method> named = hierarchy.stream()
                 .flatMap(current -> PropertyPermission.getters(current, property))
@@ -150,38 +152,41 @@ final class IntrospectedProperty {
     /**
      * @param rule          the rule that the introspection has for the property
      * @param ofConstructor whether the constructor parameter that sets the property has it, which is that of the
-     *                      property in Kotlin
+     *                      property in Kotlin, if the class with the constructor declares what is read
      * @return whether it is the rule of all that may be read, so that it does not matter which the introspection reads
      */
     boolean hasRule(AccessRule rule, boolean ofConstructor) {
-        List<Set<Annotation>> read = read();
-        return !read.isEmpty() && read.stream().allMatch(annotations -> annotations.isEmpty() ? ofConstructor : rule.equals(DeclaredRule.of(annotations)));
+        List<Read> read = read();
+        return !read.isEmpty() && read.stream().allMatch(found -> found.annotations().isEmpty()
+                ? ofConstructor && found.declaring() == introspected : rule.equals(DeclaredRule.of(found.annotations())));
     }
 
     /**
      * @return the access annotations of each getter and each field that may be read: for a getter, its own, or
      * else those of the field beside it, or else those that it inherits
      */
-    private List<Set<Annotation>> read() {
-        Map<String, List<Set<Annotation>>> called = new LinkedHashMap<>();
+    private List<Read> read() {
+        Map<String, List<Read>> called = new LinkedHashMap<>();
         PropertyPermission.inOrder(getters).forEach(getter -> {
-            List<Set<Annotation>> found = called.computeIfAbsent(PropertyPermission.signature(type, getter), _ -> new ArrayList<>());
+            List<Read> found = called.computeIfAbsent(PropertyPermission.signature(type, getter), _ -> new ArrayList<>());
             Set<Annotation> annotations = annotations(getter);
-            found.add(annotations.isEmpty() && found.isEmpty() ? annotationsOfField(getter.getDeclaringClass()) : annotations);
+            Class<?> declaring = getter.getDeclaringClass();
+            found.add(new Read(declaring, annotations.isEmpty() && found.isEmpty() ? annotationsOfField(declaring) : annotations));
         });
         return Stream.concat(called.values().stream().flatMap(IntrospectedProperty::effective),
-                fields.stream().map(IntrospectedProperty::annotations)).toList();
+                fields.stream().map(field -> new Read(field.getDeclaringClass(), annotations(field)))).toList();
     }
 
     /**
-     * @param annotations those of a getter, and then those of each one that it overrides
-     * @return its own, or else those of each of the others, where none stands for those that it does not inherit
+     * @param getters a getter, and then each one that it overrides
+     * @return the getter with its own annotations, or else with those of each of the others, where none stands for
+     * those that it does not inherit
      */
-    private static Stream<Set<Annotation>> effective(List<Set<Annotation>> annotations) {
-        Set<Annotation> own = annotations.getFirst();
-        List<Set<Annotation>> overridden = annotations.stream().filter(found -> !found.isEmpty()).toList();
-        return own.isEmpty() && !overridden.isEmpty()
-                ? overridden.stream().map(found -> isInherited(found) ? found : Set.<Annotation>of())
+    private static Stream<Read> effective(List<Read> getters) {
+        Read own = getters.getFirst();
+        List<Set<Annotation>> overridden = getters.stream().map(Read::annotations).filter(found -> !found.isEmpty()).toList();
+        return own.annotations().isEmpty() && !overridden.isEmpty()
+                ? overridden.stream().map(found -> new Read(own.declaring(), isInherited(found) ? found : Set.of()))
                 : Stream.of(own);
     }
 
@@ -221,6 +226,15 @@ final class IntrospectedProperty {
         return Stream.concat(Stream.of(element), ofProperty)
                 .flatMap(annotated -> Arrays.stream(annotated.getDeclaredAnnotations()))
                 .filter(annotation -> PropertyAccess.access(annotation) != Access.NONE).collect(Collectors.toSet());
+    }
+
+    /**
+     * A getter or a field that may be read.
+     *
+     * @param declaring   the class that declares it
+     * @param annotations the access annotations that it has
+     */
+    private record Read(Class<?> declaring, Set<Annotation> annotations) {
     }
 
     /**

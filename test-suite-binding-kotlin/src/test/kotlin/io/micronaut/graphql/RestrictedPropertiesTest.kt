@@ -56,6 +56,7 @@ import example.kotlin.Footlocker
 import example.kotlin.Gate
 import example.kotlin.Hamper
 import example.kotlin.Hatbox
+import example.kotlin.Highboy
 import example.kotlin.Hutch
 import example.kotlin.Jar
 import example.kotlin.Jug
@@ -206,6 +207,7 @@ class RestrictedPropertiesTest {
         assertEquals(listOf("USER"), readers(Footlocker("label", GOLD), "label"))
         assertFalse("USER" in readers(Tallboy(), "content")) { "users may set it only" }
         assertFalse("USER" in readers(Lowboy(), "content")) { "the getter is for admins, unlike the field" }
+        assertFalse("USER" in readers(Highboy("label", GOLD), "content")) { "users may set it only" }
         listOf(Credenza("label"), Armoire("label", GOLD)).forEach {
             // kapt does not see the annotation of a property in the class
             val carried = BeanIntrospection.getIntrospection(it.javaClass).getRequiredProperty("content", String::class.java).hasAnnotation(OnlyUsers::class.java)
