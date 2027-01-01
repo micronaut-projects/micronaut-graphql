@@ -15,17 +15,24 @@
  */
 package io.micronaut.graphql.binding
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect
 import com.fasterxml.jackson.annotation.JsonCreator
 import graphql.schema.DataFetchingEnvironment
+import groovy.transform.PackageScope
+import io.micronaut.context.annotation.AliasFor
 import io.micronaut.core.annotation.AccessorsStyle
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.BeanConstructor
 import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.beans.BeanProperty
+import io.micronaut.core.type.Argument
 import io.micronaut.graphql.MappedCreator
 import io.micronaut.graphql.ReplacedCreator
 import io.micronaut.graphql.WithPackageScopedGetter
+import io.micronaut.graphql.annotation.GraphQLAccessChecked
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
 import io.micronaut.security.annotation.Secured
 import jakarta.annotation.Nonnull
 import jakarta.annotation.Nullable
@@ -208,6 +215,30 @@ class PropertyAccessSpec extends Specification {
         !PropertyAccess.describes(described(constructor, ByMethod), constructor, 0)
     }
 
+    void "an access annotation is not taken for that of what is read if the members cannot be reflected: #annotated.simpleName"() {
+        given: "a class that names a missing one, and the annotations that an introspection of it has"
+        Class<?> type = new MissingClassLoader().loadClass(NamingMissing.name)
+        BeanIntrospection<?> metadata = BeanIntrospection.getIntrospection(annotated)
+        BeanIntrospection<?> introspection = Stub() {
+            getBeanType() >> type
+            getAnnotationMetadata() >> metadata.annotationMetadata
+            getConstructorArguments() >> Argument.ZERO_ARGUMENTS
+        }
+        PropertyAccess denied = PropertyAccess.denyAll()
+
+        when:
+        type.declaredMethods
+
+        then:
+        thrown(NoClassDefFoundError)
+
+        expect:
+        PropertyAccess.of(introspection, metadata.getRequiredProperty("label", String), { denied }).is(denied)
+
+        where: "the annotation permits everyone, or restricts the property to others than the type"
+        annotated << [IntrospectedGetter, IntrospectedByUsers]
+    }
+
     void "a property is restricted by what GraphQL Java may read it from: #type.simpleName.#property"() {
         expect:
         PropertyAccess.isRestricted(type, property, null)
@@ -275,7 +306,7 @@ class PropertyAccessSpec extends Specification {
                  LockedWithHiddenField, LockedWithComponentOfGetter, LockedWithOtherSignature, LockedWithConstant,
                  LockedWithHiddenFieldOnly, LockedWithFieldBesideInheritedGetter, LockedWithFieldThatHidesAnother,
                  LockedWithOverriddenGetter, LockedWithGetterOfProtectedField, LockedWithOtherCase, LockedWithStaticOfInterface,
-                 LockedWithPackageScopedGetter, LockedWithPrivateGetter, LockedWithStaticField, LockedWithInheritedPublicField,
+                 LockedWithPackageScopedGetter, LockedWithPrivateGetter, LockedWithStaticField, LockedWithStaticFieldBesideGetter, LockedWithInheritedPublicField,
                  LockedWithStaticGetter, LockedWithLowerCaseGetter, LockedWithPrivateBooleanGetter, LockedWithReadPrefix, LockedWithPrivateAccessor, LockedWithPrivateGetters,
                  LockedWithOtherGetterOfEnvironment,
                  LockedWithAccessorOfEnvironment, LockedWithBooleanGetterOfInterface, LockedWithOtherBooleanGetter,
@@ -306,17 +337,14 @@ class PropertyAccessSpec extends Specification {
         LockedWithPermissions | "ofOtherName"
         LockedWithPermissions | "ofBoolean"
         LockedWithPermissions | "ofBoxedBoolean"
-        LockedWithPermissions | "ofProtectedGetter"
         LockedWithPermissions | "ofGetterOfInterface"
         LockedWithPermissions | "ofAccessorOfInterface"
-        BridgedGetters.LockedInPackage | "label"
         BridgedGetters.LockedWithFieldOfOtherType | "label"
         IntrospectedWithEmptyPrefix | "label"
         IntrospectedRecord | "label"
         IntrospectedWithReadPrefix | "label"
         BridgedGetters.LockedWithHiddenGetter | "label"
         LockedWithGetPrefix | "label"
-        LockedWithPackageScopedGetter | "motto"
         LockedWithPermissions | "ofFieldBesidePrivateAccessor"
         LockedWithPermissions | "ofGetterOfEnvironmentBesideField"
         BridgedGetters.HiddenWithAccessor | "label"
@@ -325,11 +353,170 @@ class PropertyAccessSpec extends Specification {
         LockedWithPermissions | "ofBooleanGetterOfInterface"
         BridgedGetters.LockedWithBridge | "label"
         BridgedGetters.LockedWithGeneric | "label"
-        LockedWithPermissions | "ofInterface"
         LockedWithPermissions | "ofAnonymous"
         LockedWithPermissions | "ofActive"
         LockedRecord          | "ofComponent"
         LockedRecord          | "ofAccessor"
+    }
+
+    void "a permission that a getter does not inherit lifts no restriction of the class that overrides it: #type.simpleName.#property"() {
+        expect:
+        PropertyAccess.isRestricted(type, property, null) == restricted
+
+        where:
+        type                            | property            | restricted
+        LockedWithPermissions           | "ofProtectedGetter" | true
+        LockedWithPermissions           | "ofInterface"       | true
+        LockedWithPackageScopedGetter   | "motto"             | true
+        BridgedGetters.LockedInPackage  | "label"             | true
+        LockedWithSuperclassOfInterface | "label"             | true
+        LockedOfLockedInterface         | "label"             | true
+        // it is that of the restriction, or is inherited
+        OfLockedInterface               | "label"             | false
+        OfLockedInterface               | "content"           | true
+        OfInterfaceBelowLocked          | "label"             | false
+        LockedWithInheritedPermission   | "label"             | false
+    }
+
+    void "what an introspection may read from a field is permitted by the annotation of the field only, if the type is restricted: #type.simpleName"() {
+        expect: "the field is read, rather than the getter beside it"
+        BeanIntrospection.getIntrospection(type).getRequiredProperty("content", String).get(type.newInstance()) == "gold"
+        PropertyAccess.isRestricted(type, "content", null)
+        !PropertyAccess.isRestricted(type, "label", null)
+
+        where:
+        type << [IntrospectedFieldBesideGetter, IntrospectedPrivateFieldBesideGetter, IntrospectedInheritedFieldBesideGetter,
+                 IntrospectedDetectedFieldBesideGetter, IntrospectedDetectedFieldWithoutMetadata, IntrospectedMarkedFieldBesideGetter,
+                 IntrospectedMarkedFieldWithoutMetadata, IntrospectedMarkedAccessorBesideGetter,
+                 IntrospectedPrivateFieldWithoutMetadata, IntrospectedFieldByCompiledAnnotation,
+                 BridgedGetters.LockedElsewhere]
+    }
+
+    void "the getter that an introspection reads a property with permits everyone to read it, whatever its field says: #type.simpleName"() {
+        expect:
+        BeanIntrospection.getIntrospection(type).getRequiredProperty("label", String).get(type.newInstance()) == "label"
+        !PropertyAccess.isRestricted(type, "label", null)
+        PropertyAccess.isRestricted(type, "content", null)
+
+        where:
+        type << [IntrospectedGetter, IntrospectedGetterByMetaAnnotation, IntrospectedGetterOfPackage, IntrospectedGetterOfMarkedField,
+                 IntrospectedBesideStaticGetter, BridgedGetters.LockedRecord]
+    }
+
+    void "an access annotation that only an introspection has does not replace that of the type, as it may be of something else"() {
+        given: "one that reflection does not find"
+        BeanIntrospection<?> introspection = BeanIntrospection.getIntrospection(IntrospectedWithCompiledAnnotation)
+
+        expect:
+        PropertyAccess.isRestricted(IntrospectedWithCompiledAnnotation, "label", null)
+        PropertyAccess.of(introspection, introspection.getRequiredProperty("label", String), { null }) != null
+        PropertyAccess.of(introspection, introspection.getRequiredProperty("content", String), { null }) != null
+    }
+
+    void "a property that an introspection reads from something unknown is not permitted to everyone, and has no rule"() {
+        given:
+        BeanIntrospection<?> introspection = BeanIntrospection.getIntrospection(IntrospectedGetter)
+
+        when:
+        IntrospectedProperty read = new IntrospectedProperty(IntrospectedGetter, PropertyAccess.hierarchy(IntrospectedGetter),
+                new PropertyAccess.Property(name, [] as Set<String>, introspection, false, [] as Set<AccessRule>), introspection)
+
+        then:
+        read.isPermitted() == known
+        read.hasRule(new AccessRule(true, false, false, [] as Set), false) == known
+
+        where:
+        name      | known
+        "label"   | true
+        "unknown" | false
+    }
+
+    void "an introspection that the annotations of the type do not tell of may read the field of a property: #type.simpleName"() {
+        given:
+        BeanIntrospection<?> introspection = BeanIntrospection.getIntrospection(type)
+        BeanProperty<?, ?> property = introspection.getRequiredProperty("content", String)
+
+        expect: "the rule of the type applies, or nobody may read it"
+        property.get(type.getDeclaredConstructor().newInstance()) == "gold"
+        PropertyAccess.of(introspection, property, { PropertyAccess.isRestricted(type, "content", null) ? PropertyAccess.denyAll() : null }) != null
+
+        where:
+        type << [LibraryField, LibraryStyled, LibraryFluent, LibraryPrefixed, WithoutMetadata]
+    }
+
+    void "an introspection of another class may read a property with a getter of an optional, whose setter has another type"() {
+        given:
+        BeanIntrospection<?> introspection = BeanIntrospection.getIntrospection(LibraryOptional)
+        BeanProperty<?, ?> property = introspection.getRequiredProperty("content", String)
+
+        expect:
+        PropertyAccess.of(introspection, property, { null }).other != null
+    }
+
+    void "a method that an introspection of another class does not read a property with does not change who may read it"() {
+        given:
+        BeanIntrospection<?> introspection = BeanIntrospection.getIntrospection(LibraryWithOtherMethods)
+
+        when:
+        PropertyAccess access = PropertyAccess.of(introspection, introspection.getRequiredProperty("content", String), { PropertyAccess.denyAll() })
+
+        then: "the annotation of the getter takes precedence"
+        access.rule == new AccessRule(false, false, false, ["ADMIN"] as Set)
+        access.other == null
+    }
+
+    void "an introspection that another class makes is looked at, although the type is checked: #type.simpleName"() {
+        given:
+        MutableAnnotationMetadata metadata = new MutableAnnotationMetadata()
+        metadata.addDeclaredAnnotation(GraphQLAccessChecked.name, [:])
+        metadata.addDeclaredAnnotation(AccessRule.ROLES_ALLOWED, [value: ["ADMIN"] as String[]])
+        MutableAnnotationMetadata ofGetter = new MutableAnnotationMetadata()
+        ofGetter.addDeclaredAnnotation(AccessRule.PERMIT_ALL, [:])
+        BeanIntrospection<?> introspection = Stub() {
+            getBeanType() >> type
+            getAnnotationMetadata() >> metadata
+            hasDeclaredAnnotation(GraphQLAccessChecked) >> true
+            getConstructorArguments() >> Argument.ZERO_ARGUMENTS
+        }
+        BeanProperty<?, ?> property = Stub() {
+            getName() >> "content"
+            getAnnotationMetadata() >> ofGetter
+        }
+
+        expect:
+        PropertyAccess.of(introspection, property, { null }) != null
+
+        where:
+        type << [LibraryField, LibraryOfIntrospected]
+    }
+
+    void "a restricted method that an introspection of another class may read a property with restricts it, whatever it returns"() {
+        expect: "the property has the type of its setter"
+        BeanIntrospection.getIntrospection(LibraryPrefixedOptional).getRequiredProperty("content", String) != null
+        PropertyAccess.isRestricted(LibraryPrefixedOptional, "content", null)
+    }
+
+    void "a type with an annotation whose value permits everyone is not restricted: #type.simpleName"() {
+        expect:
+        PropertyAccess.isRestricted(type, "content", null) == restricted
+
+        where:
+        type                 | restricted
+        WithPermittingAlias  | false
+        WithRestrictingAlias | true
+    }
+
+    void "an introspection that the type itself is annotated for is told from others"() {
+        expect:
+        IntrospectedProperty.isOfType(BeanIntrospection.getIntrospection(type)) == own
+
+        where:
+        type              | own
+        IntrospectedGetter | true
+        LibraryField      | false
+        LibraryStyled     | false
+        LibraryFluent     | false
+        LibraryPrefixed   | false
     }
 
     void "a method that no property is read with restricts none: #property"() {
@@ -1139,6 +1326,74 @@ class PropertyAccessSpec extends Specification {
         void open() { }
     }
 
+    @RolesAllowed("ADMIN")
+    static interface LockedInterface {
+        @PermitAll
+        String getLabel()
+
+        String getContent()
+    }
+
+    static class OfLockedInterface implements LockedInterface {
+        @Override
+        String getLabel() { "label" }
+
+        @Override
+        String getContent() { "gold" }
+    }
+
+    /**
+     * The interface permits what it restricts itself, but not what the class does.
+     */
+    @RolesAllowed("ADMIN")
+    static class LockedOfLockedInterface extends OfLockedInterface {
+        @Override
+        String getLabel() { "label" }
+    }
+
+    static interface BelowLocked extends LockedInterface {
+        @PermitAll
+        String getLabel()
+    }
+
+    static class OfInterfaceBelowLocked implements BelowLocked {
+        @Override
+        String getLabel() { "label" }
+
+        @Override
+        String getContent() { "gold" }
+    }
+
+    static interface WithInheritedPermission {
+        @Secured("isAnonymous()")
+        String getLabel()
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithInheritedPermission implements WithInheritedPermission {
+        @Override
+        String getLabel() { "label" }
+    }
+
+    static interface WithPermission {
+        @PermitAll
+        String getLabel()
+    }
+
+    static class WithLabelOfSuperclass {
+        String getLabel() { "label" }
+    }
+
+    static class BelowLabelOfSuperclass extends WithLabelOfSuperclass {
+    }
+
+    /**
+     * Its superclass has the getter, which is farther away than the interface.
+     */
+    @RolesAllowed("ADMIN")
+    static class LockedWithSuperclassOfInterface extends BelowLabelOfSuperclass implements WithPermission {
+    }
+
     static interface Opening {
         @PermitAll
         boolean isOpen()
@@ -1150,6 +1405,7 @@ class PropertyAccessSpec extends Specification {
 
     @Introspected
     static class LockedWithIntrospectedAction extends LockedOpening implements Opening {
+        @PermitAll
         @Override
         boolean isOpen() { true }
 
@@ -1353,6 +1609,17 @@ class PropertyAccessSpec extends Specification {
         String getLabel() { "label" }
 
         String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithStaticFieldBesideGetter {
+        @Everyone
+        public static final String content = "straw"
+
+        String getContent() { "gold" }
+
+        @Everyone
+        String getLabel() { "label" }
     }
 
     @RolesAllowed("ADMIN")
@@ -1567,6 +1834,384 @@ class PropertyAccessSpec extends Specification {
 
         @Everyone
         static String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class IntrospectedFieldBesideGetter {
+        public String content = "gold"
+
+        @Everyone
+        public String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(accessKind = Introspected.AccessKind.FIELD, visibility = Introspected.Visibility.ANY)
+    static class IntrospectedPrivateFieldBesideGetter {
+        private String content = "gold"
+
+        @Everyone
+        private String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class IntrospectedInheritedFieldBesideGetter extends WithPublicField {
+        @Everyone
+        public String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY, getterVisibility = JsonAutoDetect.Visibility.NONE)
+    static class IntrospectedDetectedFieldBesideGetter {
+        private String content = "gold"
+
+        @Everyone
+        private String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(annotationMetadata = false)
+    @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY, getterVisibility = JsonAutoDetect.Visibility.NONE)
+    static class IntrospectedDetectedFieldWithoutMetadata {
+        private String content = "gold"
+
+        @Everyone
+        private String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(annotationMetadata = false, accessKind = Introspected.AccessKind.FIELD, visibility = Introspected.Visibility.ANY)
+    static class IntrospectedPrivateFieldWithoutMetadata {
+        private String content = "gold"
+
+        @Everyone
+        private String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @Retention(RetentionPolicy.CLASS)
+    @Introspected(annotationMetadata = false, accessKind = Introspected.AccessKind.FIELD)
+    static @interface CompiledModel {
+    }
+
+    /**
+     * Neither the introspection nor reflection tells how it is read.
+     */
+    @RolesAllowed("ADMIN")
+    @CompiledModel
+    static class IntrospectedFieldByCompiledAnnotation {
+        public String content = "gold"
+
+        @Everyone
+        public String label = "label"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(annotationMetadata = false)
+    static class IntrospectedMarkedFieldWithoutMetadata {
+        @Introspected.Property(ignoreOtherAccessors = true)
+        public String content = "gold"
+
+        @Everyone
+        String getContent() { "straw" }
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedGetterOfMarkedField {
+        @Introspected.Property
+        private String label = "gold"
+
+        private String content = "gold"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { content }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedWithCompiledAnnotation {
+        @Compiled
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    /**
+     * Permits everyone for the compiler only.
+     */
+    @Retention(RetentionPolicy.CLASS)
+    @PermitAll
+    static @interface Compiled {
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected(accessKind = [Introspected.AccessKind.METHOD, Introspected.AccessKind.FIELD])
+    static class IntrospectedBesideStaticGetter {
+        @Everyone
+        public String label = "label"
+
+        static String getLabel() { "gold" }
+
+        String getContent() { "gold" }
+    }
+
+    @Introspected(classes = BridgedGetters.LockedRecord)
+    static class IntrospectsRecordElsewhere {
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedMarkedFieldBesideGetter {
+        @Introspected.Property(ignoreOtherAccessors = true)
+        public String content = "gold"
+
+        @Everyone
+        String getContent() { "straw" }
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedMarkedAccessorBesideGetter {
+        @Introspected.Property(ignoreOtherAccessors = true)
+        protected String content() { "gold" }
+
+        @Everyone
+        String getContent() { "straw" }
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    @Introspected(classes = BridgedGetters.LockedElsewhere, accessKind = Introspected.AccessKind.FIELD)
+    static class IntrospectsElsewhere {
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LibraryField {
+        public String content = "gold"
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class ReadByField {
+        public String content = "gold"
+    }
+
+    @Introspected(annotationMetadata = false)
+    @RolesAllowed("ADMIN")
+    static class WithoutMetadata extends ReadByField {
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    static interface ReadContent {
+        @RolesAllowed("ADMIN")
+        String readContent()
+    }
+
+    static class LibraryStyled implements ReadContent {
+        @Override
+        String readContent() { "gold" }
+    }
+
+    static interface ReadTheContent {
+        @RolesAllowed("ADMIN")
+        String readTheContent()
+    }
+
+    static class LibraryPrefixed implements ReadTheContent {
+        @Override
+        String readTheContent() { "gold" }
+    }
+
+    static interface ReadTheOptional {
+        @RolesAllowed("ADMIN")
+        Optional<String> readTheContent()
+    }
+
+    static class LibraryPrefixedOptional implements ReadTheOptional {
+        @Override
+        Optional<String> readTheContent() { Optional.of("gold") }
+
+        void setContent(String content) { }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LibraryFluent {
+        String content() { "gold" }
+
+        @Everyone
+        void content(String content) { }
+
+        @Everyone
+        String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LibraryOptional {
+        Optional<String> readContent() { Optional.of("gold") }
+
+        @RolesAllowed("USER")
+        void setContent(String content) { }
+    }
+
+    @RolesAllowed("USER")
+    static class LibraryWithOtherMethods {
+        @RolesAllowed("ADMIN")
+        String getContent() { "gold" }
+
+        boolean hasContent() { true }
+
+        private String loadContent() { "straw" }
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Secured("isAnonymous()")
+    static @interface Ruled {
+        @AliasFor(annotation = Secured, member = "value")
+        String[] value() default ["isAnonymous()"]
+    }
+
+    @Ruled
+    static class WithPermittingAlias {
+        String getContent() { "gold" }
+    }
+
+    @Ruled("ADMIN")
+    static class WithRestrictingAlias {
+        String getContent() { "gold" }
+    }
+
+    @AccessorsStyle(readPrefixes = "read")
+    @Introspected(classes = LibraryOptional, ignoreSettersWithDifferingType = false)
+    static class LibraryOptionalConfiguration {
+    }
+
+    @AccessorsStyle(readPrefixes = "readThe")
+    @Introspected(classes = LibraryPrefixedOptional, ignoreSettersWithDifferingType = false)
+    static class LibraryPrefixedOptionalConfiguration {
+    }
+
+    @AccessorsStyle(readPrefixes = "readThe")
+    @Introspected(classes = LibraryPrefixed)
+    static class LibraryPrefixedConfiguration {
+    }
+
+    @AccessorsStyle(readPrefixes = "", writePrefixes = "")
+    @Introspected(classes = LibraryFluent)
+    static class LibraryFluentConfiguration {
+    }
+
+    @Introspected
+    static interface IntrospectedLabel {
+        String getLabel()
+    }
+
+    /**
+     * The annotation of its interface does not tell how another class reads it.
+     */
+    @RolesAllowed("ADMIN")
+    static class LibraryOfIntrospected implements IntrospectedLabel {
+        public String content = "gold"
+
+        @Everyone
+        String getContent() { "straw" }
+
+        @Override
+        String getLabel() { "label" }
+    }
+
+    @Introspected(classes = LibraryWithOtherMethods)
+    static class LibraryWithOtherMethodsConfiguration {
+    }
+
+    @Introspected(classes = LibraryField, accessKind = Introspected.AccessKind.FIELD)
+    static class LibraryFieldConfiguration {
+    }
+
+    @AccessorsStyle(readPrefixes = "read")
+    @Introspected(classes = LibraryStyled)
+    static class LibraryStyledConfiguration {
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedByUsers {
+        @RolesAllowed("USER")
+        String getLabel() { "label" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedGetter {
+        private String text = "label"
+        private String label = "gold"
+
+        @Everyone
+        String getLabel() { text }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Model
+    static class IntrospectedGetterByMetaAnnotation {
+        private String label = "gold"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    @Introspected
+    static class IntrospectedGetterOfPackage {
+        private String label = "gold"
+
+        @Everyone
+        @PackageScope
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Introspected
+    static @interface Model {
     }
 
     @RolesAllowed("ADMIN")
@@ -1812,11 +2457,17 @@ class PropertyAccessSpec extends Specification {
         }
     }
 
+    static class NamingMissing {
+        String getLabel() { "label" }
+
+        Missing getMissing() { null }
+    }
+
     static class Missing {
     }
 
     /**
-     * Loads {@link ByCompanionOfMissing} again, without the class {@link Missing}.
+     * Loads {@link ByCompanionOfMissing} or {@link NamingMissing} again, without the class {@link Missing}.
      */
     static class MissingClassLoader extends ClassLoader {
         MissingClassLoader() {
@@ -1828,7 +2479,7 @@ class PropertyAccessSpec extends Specification {
             if (name == Missing.name) {
                 throw new ClassNotFoundException(name)
             }
-            if (!name.startsWith(ByCompanionOfMissing.name)) {
+            if (!name.startsWith(ByCompanionOfMissing.name) && !name.startsWith(NamingMissing.name)) {
                 return super.loadClass(name, resolve)
             }
             Class<?> loaded = findLoadedClass(name)

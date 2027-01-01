@@ -21,9 +21,11 @@ import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -32,8 +34,11 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -84,7 +89,13 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         }
         Map<String, Set<String>> declaredAccess = new HashMap<>();
         Set<String> restricted = index(hierarchy, declaredAccess, context);
-        for (PropertyElement property : element.getBeanProperties()) {
+        // as the introspection is written
+        PropertyElementQuery properties = PropertyElementQuery.of(element)
+                .ignoreSettersWithDifferingType(element.booleanValue(JavaTypes.INTROSPECTED, "ignoreSettersWithDifferingType").orElse(true));
+        for (PropertyElement property : element.getBeanProperties(properties)) {
+            if (!isOfRead(property, context)) {
+                return;
+            }
             Set<String> carried = access(property.getAnnotationMetadata());
             Set<String> getters = new HashSet<>(getters(property.getName()));
             // a type may set another prefix
@@ -101,6 +112,68 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         if (restricted.isEmpty()) {
             element.annotate(GraphQLAccessChecked.class);
         }
+    }
+
+    /**
+     * @return whether the access annotations that an introspection has for a property are those of what it
+     * reads, a getter or the field beside it, or a field, and the other elements of the property have none or
+     * the same: it has those of the setter for the property, too, and of a getter that it does not call, so that
+     * the fetcher looks for what these replace
+     */
+    private static boolean isOfRead(PropertyElement property, VisitorContext context) {
+        AnnotationMetadata carried = property.getAnnotationMetadata();
+        if (access(carried).isEmpty()) {
+            return true;
+        }
+        Map<String, List<String>> rules = rules(read(property, context));
+        return rules(carried).equals(rules) && !hasSeveral(carried)
+                && Stream.concat(property.getWriteMethod().stream().map(MethodElement::getMethodAnnotationMetadata),
+                        property.getField().stream().map(FieldElement::getAnnotationMetadata))
+                        .map(IntrospectedAccessVisitor::rules).allMatch(found -> found.isEmpty() || found.equals(rules));
+    }
+
+    /**
+     * @return the annotations of what the introspection reads: those of the getter, or else of the field
+     * beside it, which is not that of a superclass whose getter it overrides, or those of the field
+     */
+    private static AnnotationMetadata read(PropertyElement property, VisitorContext context) {
+        // none if the introspection reads the field
+        Optional<MethodElement> getter = property.getReadMethod();
+        return getter.filter(method -> context.getLanguage() != VisitorContext.Language.GROOVY || isDeclared(method))
+                .<AnnotationMetadata>map(MethodElement::getMethodAnnotationMetadata)
+                .filter(metadata -> !access(metadata).isEmpty())
+                .or(() -> property.getField()
+                        .filter(field -> getter.isEmpty() || getter.get().getDeclaringType().getName().equals(field.getDeclaringType().getName()))
+                        .map(FieldElement::getAnnotationMetadata))
+                .orElse(AnnotationMetadata.EMPTY_METADATA);
+    }
+
+    /**
+     * @return whether a class has a method in its source: one that Groovy generates has the annotations of the
+     * whole property, those of its setter, too
+     */
+    private static boolean isDeclared(MethodElement method) {
+        return !method.getDeclaringType().getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().named(method.getName())).isEmpty();
+    }
+
+    /**
+     * @return whether more than one annotation of the application has the same access annotation, each with a value of its
+     * own, as the metadata has only that of the first one: in Kotlin, a getter has those of the property and
+     * of its field, too
+     */
+    private static boolean hasSeveral(AnnotationMetadata metadata) {
+        return access(metadata).stream()
+                .anyMatch(access -> !metadata.hasAnnotation(access) && metadata.getAnnotationNamesByStereotype(access).size() > 1);
+    }
+
+    /**
+     * @return the values of the access annotations that the fetcher takes the rule of a property from: those
+     * that are declared, or else those that are inherited
+     */
+    private static Map<String, List<String>> rules(AnnotationMetadata metadata) {
+        AnnotationMetadata declared = metadata.getDeclaredMetadata();
+        AnnotationMetadata source = access(declared).isEmpty() ? metadata : declared;
+        return access(source).stream().collect(Collectors.toMap(annotation -> annotation, annotation -> List.of(source.stringValues(annotation))));
     }
 
     /**

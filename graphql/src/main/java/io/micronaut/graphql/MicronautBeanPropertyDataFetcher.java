@@ -311,17 +311,12 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * everyone may read the property
      */
     private static @Nullable PropertyAccess access(BeanIntrospection<?> introspection, BeanProperty<?, ?> property) {
-        PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
-        // the introspection decides it, by a rule that permits everyone, or as the annotation
-        // processor checked, so nothing is to be looked for by reflection
-        if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
+        return PropertyAccess.of(introspection, property, () -> {
             Class<?> type = introspection.getBeanType();
             String reason = "its introspection does not carry the annotation";
-            // Kotlin gives an annotation of a property in the constructor to the parameter
-            access = PropertyAccess.of(argument(property), AnnotationMetadata.EMPTY_METADATA) != null
+            return PropertyAccess.isRestrictedByConstructor(introspection, property.getName())
                     ? denied(type, property.getName(), reason) : restricted(type, property.getName(), null, reason);
-        }
-        return access;
+        });
     }
 
     /**

@@ -164,6 +164,161 @@ public final class UnintrospectedAccounts {
     }
 
     /**
+     * Restricts its properties, and does not read the field that everyone may read with a getter that it overrides.
+     */
+    @RolesAllowed("ADMIN")
+    public static class OverridingPermitted extends SecuredPropertySpec.PermittedFieldAccount {
+
+        private final Integer balance;
+
+        public OverridingPermitted(String owner, Integer balance) {
+            super(owner, 0);
+            this.balance = balance;
+        }
+
+        @Override
+        @PermitAll
+        public String getOwner() {
+            return super.getOwner();
+        }
+
+        @Override
+        public Integer getBalance() {
+            return balance;
+        }
+    }
+
+    /**
+     * Restricts its properties to another role than the field is that it does not read.
+     */
+    @RolesAllowed("AUDITOR")
+    public static class OverridingRestricted extends SecuredPropertySpec.RestrictedFieldAccount {
+
+        private final Integer balance;
+
+        public OverridingRestricted(String owner, Integer balance) {
+            super(owner, 0);
+            this.balance = balance;
+        }
+
+        @Override
+        @PermitAll
+        public String getOwner() {
+            return super.getOwner();
+        }
+
+        @Override
+        public Integer getBalance() {
+            return balance;
+        }
+    }
+
+    /**
+     * Restricts its properties, and overrides a getter that its superclass permits everyone to call.
+     */
+    @RolesAllowed("ADMIN")
+    public static class OverridingAnonymous extends SecuredPropertySpec.AnonymousAccount {
+
+        public OverridingAnonymous(String owner, Integer balance) {
+            super(owner, balance);
+        }
+
+        @Override
+        public Integer getBalance() {
+            return super.getBalance();
+        }
+    }
+
+    /**
+     * Restricts its properties to another role than its superclass does a getter.
+     */
+    @RolesAllowed("AUDITOR")
+    public static class AuditedAccount extends SecuredPropertySpec.Account {
+
+        public AuditedAccount(String owner, Integer balance) {
+            super(owner, balance);
+        }
+
+        @Override
+        @PermitAll
+        public String getOwner() {
+            return super.getOwner();
+        }
+    }
+
+    /**
+     * Overrides a getter of its superclass, whose annotation a method does not inherit.
+     */
+    @RolesAllowed("AUDITOR")
+    public static class OverridingAccount extends SecuredPropertySpec.Account {
+
+        public OverridingAccount(String owner, Integer balance) {
+            super(owner, balance);
+        }
+
+        @Override
+        @PermitAll
+        public String getOwner() {
+            return super.getOwner();
+        }
+
+        @Override
+        public Integer getBalance() {
+            return super.getBalance();
+        }
+    }
+
+    /**
+     * Restricts its properties to the role that its superclass does, which its annotation does not inherit.
+     */
+    @RolesAllowed("ADMIN")
+    public static class LockedAlike extends SecuredPropertySpec.LockedAccount {
+
+        public LockedAlike(String owner, Integer balance) {
+            super(owner, balance);
+        }
+    }
+
+    /**
+     * Restricts its properties, one of which everyone may read for the compiler only.
+     */
+    @RolesAllowed("ADMIN")
+    public static class RestrictedCompiled extends SecuredPropertySpec.CompiledAccount {
+
+        public RestrictedCompiled(String owner, Integer balance) {
+            super(owner, balance);
+        }
+
+        @Override
+        @PermitAll
+        public String getOwner() {
+            return super.getOwner();
+        }
+    }
+
+    /**
+     * Overrides a getter that everyone may call for the compiler only.
+     */
+    @RolesAllowed("ADMIN")
+    public static class OverridingCompiled extends SecuredPropertySpec.CompiledAccount {
+
+        public OverridingCompiled(String owner, Integer balance) {
+            super(owner, balance);
+        }
+
+        @Override
+        @PermitAll
+        public String getOwner() {
+            return super.getOwner();
+        }
+
+        @Override
+        public Integer getBalance() {
+            return super.getBalance();
+        }
+    }
+
+    /**
      * Restricts its properties, one of which its superclass permits everyone to read.
      */
     @RolesAllowed("ADMIN")

@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -53,6 +54,11 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
     static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
 
     static final List<String> ANNOTATIONS = List.of(SECURED, ROLES_ALLOWED, PERMIT_ALL, DENY_ALL);
+
+    /**
+     * Those with values, unlike the others.
+     */
+    static final Set<String> HAVE_VALUES = Set.of(SECURED, ROLES_ALLOWED);
 
     static final String IS_ANONYMOUS = "isAnonymous()";
     static final String IS_AUTHENTICATED = "isAuthenticated()";
@@ -88,7 +94,37 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
      * annotations take precedence over those that it inherits, and both over its type's
      */
     static Optional<AccessRule> ofProperty(AnnotationMetadata property, AnnotationMetadata type) {
-        return of(property).or(() -> Optional.ofNullable(fromSource(type)));
+        return of(property).or(() -> ofType(type));
+    }
+
+    /**
+     * @return the rule of a type: its own, unless that permits what one that it inherits restricts
+     */
+    private static Optional<AccessRule> ofType(AnnotationMetadata type) {
+        AccessRule declared = fromSource(type.getDeclaredMetadata());
+        return Optional.ofNullable(declared != null && !declared.permitAll() ? declared : fromSource(type));
+    }
+
+    /**
+     * @param annotations the values of each access annotation of an element, by its name
+     * @return the rule, or {@code null} if there is none, or two that cannot be combined
+     */
+    static @Nullable AccessRule of(Map<String, Set<String>> annotations) {
+        if (annotations.containsKey(DENY_ALL)) {
+            return DENY;
+        }
+        Set<String> roles = annotations.get(ROLES_ALLOWED);
+        Set<String> rules = annotations.get(SECURED);
+        if (roles != null && rules != null && !roles.equals(rules)) {
+            return null;
+        }
+        if (roles != null) {
+            return roles.isEmpty() ? DENY : new AccessRule(false, false, false, Set.copyOf(roles));
+        }
+        if (rules != null) {
+            return secured(rules);
+        }
+        return annotations.containsKey(PERMIT_ALL) ? new AccessRule(true, false, false, Set.of()) : null;
     }
 
     /**
