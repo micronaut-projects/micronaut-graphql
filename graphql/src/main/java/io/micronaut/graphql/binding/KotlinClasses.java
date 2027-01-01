@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import kotlin.Metadata;
 import kotlin.jvm.JvmInline;
+import kotlin.jvm.internal.DefaultConstructorMarker;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
@@ -37,6 +38,11 @@ final class KotlinClasses {
     static final String DEFAULT_IMPLS = "$DefaultImpls";
 
     /**
+     * What the name of the method ends with that has the annotations of a property.
+     */
+    private static final String ANNOTATIONS = "$annotations";
+
+    /**
      * The annotation that the Kotlin compiler puts on every class, or {@code null} without Kotlin.
      */
     private static final @Nullable Class<? extends Annotation> METADATA = metadata();
@@ -45,6 +51,11 @@ final class KotlinClasses {
      * The annotation of a value class, or {@code null} without Kotlin.
      */
     private static final @Nullable Class<? extends Annotation> VALUE = value();
+
+    /**
+     * The last parameter of a constructor that Kotlin adds to a class, or {@code null} without Kotlin.
+     */
+    private static final @Nullable Class<?> CONSTRUCTOR_MARKER = constructorMarker();
 
     private KotlinClasses() {
     }
@@ -60,6 +71,14 @@ final class KotlinClasses {
     private static @Nullable Class<? extends Annotation> value() {
         try {
             return JvmInline.class;
+        } catch (NoClassDefFoundError _) {
+            return null;
+        }
+    }
+
+    private static @Nullable Class<?> constructorMarker() {
+        try {
+            return DefaultConstructorMarker.class;
         } catch (NoClassDefFoundError _) {
             return null;
         }
@@ -123,15 +142,43 @@ final class KotlinClasses {
     }
 
     /**
+     * @param method the name of a getter, or of the method that has the annotations of its property
+     * @return the name of the getter
+     */
+    static String annotatedBy(String method) {
+        return method.endsWith(ANNOTATIONS) ? method.substring(0, method.length() - ANNOTATIONS.length()) : method;
+    }
+
+    /**
+     * @param method the name of a method
+     * @return whether it is only there for the annotations of a property
+     */
+    static boolean isOfAnnotations(String method) {
+        return method.endsWith(ANNOTATIONS);
+    }
+
+    /**
+     * @param property the name of a property
+     * @return the name that Kotlin gives its getter, unless it is told another one
+     */
+    static String getterOf(String property) {
+        if (property.length() > 2 && property.startsWith("is") && !(property.charAt(2) >= 'a' && property.charAt(2) <= 'z')) {
+            return property;
+        }
+        char first = property.charAt(0);
+        return "get" + (first >= 'a' && first <= 'z' ? Character.toUpperCase(first) : first) + property.substring(1);
+    }
+
+    /**
      * @param constructor a constructor
      * @return the constructor that it calls if Kotlin added it to the class to hide that one, which has
      * a parameter of a value class or is that of a sealed class: the one that it adds has the
      * annotations, and a parameter more. Otherwise the constructor itself
      */
-    static Constructor<?> declared(Constructor<?> constructor) {
+    static <T> Constructor<T> declared(Constructor<T> constructor) {
         Class<?>[] parameters = constructor.getParameterTypes();
         int last = parameters.length - 1;
-        if (constructor.isSynthetic() && last >= 0 && parameters[last].getName().equals("kotlin.jvm.internal.DefaultConstructorMarker")) {
+        if (constructor.isSynthetic() && last >= 0 && parameters[last] == CONSTRUCTOR_MARKER) {
             try {
                 return constructor.getDeclaringClass().getDeclaredConstructor(Arrays.copyOf(parameters, last));
             } catch (NoSuchMethodException _) {

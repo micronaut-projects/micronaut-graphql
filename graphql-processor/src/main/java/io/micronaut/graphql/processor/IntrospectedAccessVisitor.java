@@ -86,7 +86,9 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         Set<String> restricted = index(hierarchy, declaredAccess, context);
         for (PropertyElement property : element.getBeanProperties()) {
             Set<String> carried = access(property.getAnnotationMetadata());
-            Set<String> getters = getters(property.getName());
+            Set<String> getters = new HashSet<>(getters(property.getName()));
+            // a type may set another prefix
+            property.getReadMethod().ifPresent(method -> getters.add(method.getName()));
             for (String getter : getters) {
                 if (!carried.containsAll(declaredAccess.getOrDefault(getter, Set.of()))) {
                     return;

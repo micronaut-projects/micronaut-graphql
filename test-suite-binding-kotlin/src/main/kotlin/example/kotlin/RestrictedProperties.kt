@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.ReflectiveAccess
 import io.micronaut.graphql.annotation.GraphQLName
+import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 
 // Types whose content only an administrator may read, each with the annotation somewhere else. Everyone
@@ -223,6 +224,8 @@ class Cask(val label: String) {
 class Crock(@JvmField val label: String, private val content: String) {
     @OnlyAdmins
     fun describe(): String = content
+
+    fun isLabelled(label: String) = this.label == label
 }
 
 class Jug(val label: String, private val content: String) {
@@ -255,3 +258,310 @@ class Switch(val label: String, @param:OnlyAdmins val isContent: Boolean)
 
 @Introspected
 class Lamp(val label: String, @field:OnlyAdmins val isContent: Boolean)
+
+// a getter with the name of a method that reads another property
+
+class Hamper(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("label")
+    val content: String = "gold"
+}
+
+// a field that others may set, whose getter Kotlin names otherwise
+
+class Hatbox(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("fetchContent")
+    lateinit var content: String
+}
+
+// a getter with the name of that of another property, which has none
+
+class Pannier(private val count: Int) {
+    @get:OnlyAdmins
+    @get:JvmName("getCount")
+    val content: String = "gold"
+
+    fun isEmpty() = count == 0
+}
+
+// a field that others may set and that has no getter
+
+class Creel(@JvmField var label: String) {
+    @OnlyAdmins
+    fun describe(): String = "gold"
+
+    fun isLabelled(label: String) = this.label == label
+}
+
+// a getter that Kotlin names otherwise, beside a method of the name of the property that nothing reads
+
+class Hutch(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("fetchContent")
+    val content: String = "gold"
+
+    fun length() = content().length
+
+    private fun content(): String = "straw"
+}
+
+// a property of the companion object, whose field is in the class
+
+class Larder(val label: String) {
+    companion object {
+        @OnlyAdmins
+        val content: String = "gold"
+    }
+}
+
+class Scullery(val label: String) {
+    companion object {
+        @get:OnlyAdmins
+        @get:JvmName("fetchContent")
+        val content: String = "gold"
+    }
+}
+
+class Loft(val label: String) {
+    companion object {
+        @JvmStatic
+        @OnlyAdmins
+        val content: String
+            get() = "gold"
+    }
+}
+
+class Attic(val label: String) {
+    @OnlyAdmins
+    companion object {
+        val content: String = "gold"
+    }
+}
+
+class Cellar(val label: String) {
+    fun length() = content.length
+
+    private companion object Stock {
+        @OnlyAdmins
+        private val content: String = "gold"
+    }
+}
+
+interface Stocked {
+    companion object {
+        @OnlyAdmins
+        const val content: String = "gold"
+    }
+}
+
+@ReflectiveAccess
+class Pantry(val label: String) : Stocked
+
+open class Cupboard {
+    companion object {
+        @OnlyAdmins
+        val label: String = "gold"
+    }
+}
+
+@ReflectiveAccess
+class Dumbwaiter(val label: String) : Cupboard()
+
+class Niche(@JvmField val label: String) {
+    companion object {
+        @OnlyAdmins
+        val label: String
+            get() = "gold"
+    }
+}
+
+class Bureau(private val label: String) {
+    fun label(): String = label
+
+    @OnlyAdmins
+    fun describe(): String = "gold"
+}
+
+class Cabinet(val label: String) {
+    @OnlyAdmins
+    fun describe(): String = motto
+
+    companion object {
+        private val motto: String = "label"
+    }
+}
+
+// a getter whose name Kotlin does not capitalize as others do
+
+class Etui(private val label: String, @get:OnlyAdmins val élan: String) {
+    fun isEmpty() = label.isEmpty()
+}
+
+// a getter with the name of its property, beside a field that has none
+
+class Gate(private val open: Boolean, @get:OnlyAdmins val isLocked: Boolean) {
+    fun isPassable() = if (open) "yes" else "no"
+}
+
+// a getter that an interface restricts, whose name Kotlin does not capitalize as others do
+
+interface Elegant {
+    @OnlyAdmins
+    val élan: String
+}
+
+@Introspected
+class Reticule(val label: String) : Elegant {
+    @get:GraphQLName("body")
+    override val élan: String = "gold"
+}
+
+// a type that only an administrator may read, but for its label
+
+/**
+ * An annotation that permits everyone, wherever it is.
+ */
+@PermitAll
+annotation class Everyone
+
+@OnlyAdmins
+class Coffer(@get:Everyone val label: String, private val content: String) {
+    @Everyone
+    fun describe(): String = "a coffer"
+
+    fun length() = content.length
+}
+
+@OnlyAdmins
+class Strongbox(@field:Everyone val label: String) {
+    val content: String = "gold"
+
+    @field:Everyone
+    val isContent: Boolean = true
+}
+
+open class Dresser {
+    @Everyone
+    private val content: String = "straw"
+}
+
+@OnlyAdmins
+class Casket(@get:Everyone val label: String) : Dresser() {
+    fun getContent(): String = "gold"
+}
+
+@OnlyAdmins
+class Reliquary(@get:Everyone val label: String, private val content: String) : Dresser() {
+    fun length() = content.length
+}
+
+@OnlyAdmins
+class Tabernacle(@get:Everyone val label: String) {
+    val content: String = "gold"
+
+    companion object {
+        @field:Everyone
+        val content: String = "straw"
+    }
+}
+
+abstract class Lined<T>(@field:Everyone val label: T)
+
+interface Labelled {
+    val label: String
+}
+
+@OnlyAdmins
+class Ark : Lined<String>("label"), Labelled {
+    val content: String = "gold"
+}
+
+@OnlyAdmins
+class Beacon {
+    @get:Everyone
+    val isContent: Boolean = true
+
+    @get:Everyone
+    val label: String = "label"
+
+    companion object {
+        @JvmStatic
+        val content: String = "gold"
+    }
+}
+
+@OnlyAdmins
+@Introspected(annotationMetadata = false)
+class Lighthouse(@get:Everyone val label: String) {
+    @get:Everyone
+    val isLit: Boolean = true
+}
+
+@OnlyAdmins
+class Chalice {
+    @field:Everyone
+    @Deprecated("Kotlin gives this annotation to a method of its own")
+    @JvmField
+    val label: String = "label"
+
+    val content: String = "gold"
+}
+
+interface Inscribed {
+    @Everyone
+    val label: String
+}
+
+@OnlyAdmins
+class Monstrance(override val label: String) : Inscribed {
+    fun getContent(): String = "gold"
+
+    @Everyone
+    fun getContent(level: Int): String = "straw $level"
+}
+
+@OnlyAdmins
+class Shrine {
+    @get:Everyone
+    val label: String = lazy { "label" }.value
+
+    val content: String = "gold"
+}
+
+@OnlyAdmins
+object Sanctum {
+    @JvmStatic
+    @Everyone
+    val label: String = "label"
+
+    val content: String = "gold"
+}
+
+open class Shelf {
+    @field:Everyone
+    open val content: String = "straw"
+}
+
+@OnlyAdmins
+class Vault(@get:Everyone val label: String) : Shelf() {
+    override val content: String
+        get() = "gold"
+}
+
+@OnlyAdmins
+class Treasury(@get:Everyone val ofGetter: String, @field:Everyone val ofField: String, val content: String) {
+    @Everyone
+    val ofProperty: String = "label"
+
+    @Everyone
+    internal val ofInternal: String = "label"
+
+    @Everyone
+    private val ofPrivate: String = "label"
+
+    fun length() = ofPrivate.length
+
+    @Everyone
+    val ofCode: Code = Code("label")
+}

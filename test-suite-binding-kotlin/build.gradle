@@ -43,6 +43,13 @@ kapt {
     }
 }
 
+// kapt registers its tasks once the project is evaluated. The processor reads the schemas of the server and of the client
+// from the project directory
+tasks.matching { it.name == "kaptKotlin" }.configureEach {
+    inputs.dir("src/main/resources/graphql")
+    inputs.dir("src/main/resources/graphql-client")
+}
+
 application {
     mainClass = "example.kotlin.KotlinApiKt"
 }

@@ -99,7 +99,7 @@ Every public type of Micronaut GraphQL 5.x, and what to use in 6.0. A type not m
 
 | `ws.GraphQLWsHandler`
 | Changed. The constructor takes a `GraphQLExecutor` instead of a `GraphQLInvocation`
-| Pass a `GraphQLExecutor`. The injected constructor is `GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List<GraphQLWsConnectionInterceptor>, GraphQLExecutionConfiguration)`; the three-argument form is deprecated. The `WebSocketSession` no longer has the upgrade request as its `httpRequest` attribute: read it with `GraphQLRequest.getHttpRequest()` in an interceptor
+| Pass a `GraphQLExecutor`. The injected constructor is `GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List<GraphQLWsConnectionInterceptor>, GraphQLExecutionConfiguration)`. The constructor with three arguments is removed. The `WebSocketSession` no longer has the upgrade request as its `httpRequest` attribute: read it with `GraphQLRequest.getHttpRequest()` in an interceptor
 
 | `ws.Message` and its nested message types
 | Moved to `io.micronaut.graphql.ws`. `SubscribePayload` has a `documentId`, and its `getQuery()` returns `null` for a persisted document
