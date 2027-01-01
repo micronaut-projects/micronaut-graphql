@@ -33,6 +33,7 @@ import java.lang.classfile.MethodModel;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
+import java.lang.reflect.AccessFlag;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
@@ -98,8 +99,10 @@ public final class AccessAnnotationsFeature implements Feature {
             return true;
         }
         try {
-            return hasAccessAnnotation(ClassFile.of().parse(classFile), loader)
-                    || type.isInterface() && hasPropertyAccessAnnotation(type);
+            ClassModel model = ClassFile.of().parse(classFile);
+            return hasAccessAnnotation(model, loader)
+                    || type.isInterface() && hasPropertyAccessAnnotation(type, KotlinClasses.DEFAULT_IMPLS)
+                    || companions(model).anyMatch(companion -> hasPropertyAccessAnnotation(type, "$" + companion));
         } catch (IllegalArgumentException e) {
             // it is malformed, or of a later version of Java
             return true;
@@ -107,11 +110,23 @@ public final class AccessAnnotationsFeature implements Feature {
     }
 
     /**
-     * @return whether an interface of Kotlin has a property with an access annotation
+     * @param nested the end of the name of the class that Kotlin nests in the type
+     * @return whether an interface of Kotlin, or the companion object of a class, has a property with an
+     * access annotation
      */
-    private boolean hasPropertyAccessAnnotation(Class<?> type) {
-        byte[] annotated = classFile(type.getName() + KotlinClasses.DEFAULT_IMPLS, type.getClassLoader());
+    private boolean hasPropertyAccessAnnotation(Class<?> type, String nested) {
+        byte[] annotated = classFile(type.getName() + nested, type.getClassLoader());
         return annotated != null && hasAccessAnnotation(ClassFile.of().parse(annotated), type.getClassLoader());
+    }
+
+    /**
+     * @see PropertyAccess#companions
+     */
+    private static Stream<String> companions(ClassModel type) {
+        return type.fields().stream()
+                .filter(field -> field.flags().has(AccessFlag.STATIC))
+                .filter(field -> field.fieldType().equalsString("L" + type.thisClass().asInternalName() + "$" + field.fieldName().stringValue() + ";"))
+                .map(field -> field.fieldName().stringValue());
     }
 
     private boolean hasAccessAnnotation(ClassModel type, ClassLoader loader) {
