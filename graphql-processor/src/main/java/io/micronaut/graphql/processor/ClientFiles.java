@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 /**
@@ -84,23 +85,17 @@ final class ClientFiles {
      */
     private Path boundary(Path directory) {
         Path root = directory.toAbsolutePath().normalize();
-        Path projectDir = context.getProjectDir().orElse(null);
-        if (projectDir != null) {
-            // the compiler may give the project directory with its symbolic links followed, and the
-            // build the directory of the client files without
-            for (Path parent = root; parent != null; parent = parent.getParent()) {
-                if (isSame(parent, projectDir)) {
-                    return parent;
-                }
-            }
-        }
-        return root;
+        // the compiler may give the project directory with its symbolic links followed, and the build
+        // the directory of the client files without
+        return context.getProjectDir()
+                .flatMap(project -> Stream.iterate(root, Objects::nonNull, Path::getParent).filter(parent -> isSame(parent, project)).findFirst())
+                .orElse(root);
     }
 
     private static boolean isSame(Path directory, Path other) {
         try {
             return Files.isSameFile(directory, other);
-        } catch (IOException e) {
+        } catch (IOException _) {
             // one of them does not exist
             return false;
         }
