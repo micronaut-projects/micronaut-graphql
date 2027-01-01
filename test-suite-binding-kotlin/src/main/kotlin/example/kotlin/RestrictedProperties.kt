@@ -358,6 +358,18 @@ interface Stocked {
 @ReflectiveAccess
 class Pantry(val label: String) : Stocked
 
+open class Provision {
+    @get:OnlyAdmins
+    open val content: String = "straw"
+}
+
+@ReflectiveAccess
+class Sideboard(val label: String) {
+    companion object : Provision() {
+        override val content: String = "gold"
+    }
+}
+
 open class Cupboard {
     companion object {
         @OnlyAdmins
@@ -565,3 +577,100 @@ class Treasury(@get:Everyone val ofGetter: String, @field:Everyone val ofField: 
     @Everyone
     val ofCode: Code = Code("label")
 }
+
+// a type without an annotation overrides a property that everyone may read
+
+open class Commode {
+    @field:Everyone
+    open val content: String = "straw"
+}
+
+open class Bombe : Commode() {
+    override val content: String = "gold"
+}
+
+@RolesAllowed("ADMIN")
+@ReflectiveAccess
+class Chiffonier(@get:Everyone val label: String) : Bombe()
+
+// the introspection reads the field, rather than the getter beside it
+
+@Introspected(accessKind = [Introspected.AccessKind.FIELD], annotationMetadata = false)
+@RolesAllowed("ADMIN")
+class Coffret(@JvmField @field:Everyone val label: String) {
+    @JvmField
+    val content: String = "gold"
+
+    @Everyone
+    fun getContent(): String = "straw"
+}
+
+// everyone may set it
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Cistern(@get:Everyone val label: String) {
+    @set:Everyone
+    var content: String = "gold"
+}
+
+// its setter is setContent()
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Sluice(@get:Everyone val label: String) {
+    @set:Everyone
+    var isContent: Boolean = true
+}
+
+// others may set it than read it
+
+@Introspected
+class Tallboy {
+    @get:OnlyAdmins
+    @set:RolesAllowed("USER")
+    var content: String = "gold"
+}
+
+@Introspected
+@RolesAllowed("USER")
+class Breakfront(val label: String) {
+    @get:OnlyAdmins
+    val content: String = "gold"
+}
+
+// the field has another annotation than its getter
+
+@RolesAllowed("USER")
+annotation class OnlyUsers
+
+@Introspected
+class Lowboy {
+    @field:OnlyUsers
+    @get:OnlyAdmins
+    val content: String = "gold"
+}
+
+// the property has the annotation, in a type that is not checked as its interface has another one
+
+interface Tagged {
+    @get:OnlyAdmins
+    val label: String
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Credenza(override val label: String) : Tagged {
+    @property:OnlyUsers
+    val content: String = "gold"
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+open class Armoire(override val label: String, @OnlyUsers val content: String) : Tagged
+
+// the constructor parameter has the annotation
+
+@Introspected
+@RolesAllowed("USER")
+class Footlocker(val label: String, @OnlyAdmins val content: String)
