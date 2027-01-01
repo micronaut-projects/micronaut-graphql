@@ -49,6 +49,8 @@ class GroovyIntrospectedAccessVisitorSpec extends AbstractBeanDefinitionSpec {
         "one on its getter"                                            | true    | '@Introspected class Account { @RolesAllowed("ADMIN") String getOwner() { null } }'
         "one on the getter that an interface declares"                 | false   | 'interface Owned { @RolesAllowed("ADMIN") String getOwner() }; @Introspected class Account implements Owned { String getOwner() { null } }'
         "one on a property"                                            | true    | '@Introspected class Account { @AdminOnly String owner }'
+        "one on the setter of a property, whose getter Groovy adds"     | false   | '@Introspected class Account { String owner = "a"; @RolesAllowed("ADMIN") void setOwner(String owner) { } }'
+        "one on a property and another on its setter"                  | false   | '@Introspected class Account { @AdminOnly String owner = "a"; @RolesAllowed("USER") void setOwner(String owner) { } }'
         "one on a lazy property, whose field has another name"         | false   | '@Introspected class Account { @AdminOnly @Lazy String owner = "a" }'
         "one on the property of a trait, whose field Groovy adds"      | false   | 'trait Owned { @AdminOnly String owner = "a" }; @Introspected class Account implements Owned { }'
         "one on the property of a trait of a library"                  | false   | '@Introspected class Account implements io.micronaut.graphql.processor.LibraryOwned { }'
