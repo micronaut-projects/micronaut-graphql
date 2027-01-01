@@ -23,6 +23,7 @@ import graphql.schema.idl.SchemaParser
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.beans.BeanProperty
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.GraphQLAccessChecked
 import io.micronaut.graphql.binding.PropertyAccess
@@ -58,6 +59,7 @@ class PropertyAccessOfIntrospectionSpec extends AbstractTypeElementSpec {
             @Retention(RetentionPolicy.RUNTIME) @RolesAllowed("USER") @interface UserAccess { @AliasFor(annotation = RolesAllowed.class, member = "value") String[] roles(); }
             @Retention(RetentionPolicy.RUNTIME) @Secured("ADMIN") @interface SecuredAdmin {}
             @Retention(RetentionPolicy.RUNTIME) @Admin @interface Boss {}
+            @Retention(RetentionPolicy.RUNTIME) @RolesAllowed("ADMIN") @interface DescribedAdmin { @AliasFor(annotation = com.fasterxml.jackson.annotation.JsonPropertyDescription.class, member = "value") String description(); }
             @Retention(RetentionPolicy.RUNTIME) @interface Granted { @AliasFor(annotation = RolesAllowed.class, member = "value") String role() default "ADMIN"; }
             @Retention(RetentionPolicy.RUNTIME) @Secured("isAnonymous()") @interface Ruled { @AliasFor(annotation = Secured.class, member = "value") String[] value() default "isAnonymous()"; }
             @Retention(RetentionPolicy.RUNTIME) @AccessorsStyle(readPrefixes = "fetch", writePrefixes = "store") @interface Styled {}
@@ -151,6 +153,7 @@ class PropertyAccessOfIntrospectionSpec extends AbstractTypeElementSpec {
         "a getter that everyone may call by an alias that is left out, in a type of users that is not checked" | ["nobody", "USER", "ADMIN", "BOTH"] | false | 'interface Unchecked { @RolesAllowed("ADMIN") String getLabel(); } @Introspected @RolesAllowed("USER") class Account implements Unchecked { public String getLabel() { return "label"; } @Ruled public String getContent() { return "gold"; } }'
         "a getter of admins by an alias" | ["ADMIN", "BOTH"] | true | '@Introspected class Account { @Access(roles = "ADMIN") public String getContent() { return "gold"; } }'
         "a getter of admins by an alias, in a type of users that is not checked" | ["ADMIN", "BOTH"] | false | 'interface Unchecked { @RolesAllowed("ADMIN") String getLabel(); } @Introspected @RolesAllowed("USER") class Account implements Unchecked { public String getLabel() { return "label"; } @Access(roles = "ADMIN") public String getContent() { return "gold"; } }'
+        "a getter of admins whose annotation sets another one, too, in a type of users that is not checked" | ["ADMIN", "BOTH"] | false | 'interface Unchecked { @RolesAllowed("ADMIN") String getLabel(); } @Introspected @RolesAllowed("USER") class Account implements Unchecked { public String getLabel() { return "label"; } @DescribedAdmin(description = "what it has") public String getContent() { return "gold"; } }'
         "a getter of admins by an alias in an interface" | [] | false | 'interface Owned { @Access(roles = "ADMIN") String getContent(); } @Introspected class Account implements Owned { public String getContent() { return "gold"; } }'
         "a getter of admins by an alias in an interface, in a type of users" | [] | false | 'interface Owned { @UserAccess(roles = "ADMIN") String getContent(); } @Introspected @RolesAllowed("USER") class Account implements Owned { public String getContent() { return "gold"; } }'
         // a getter with another prefix, by an annotation of an annotation
@@ -251,6 +254,8 @@ class PropertyAccessOfIntrospectionSpec extends AbstractTypeElementSpec {
         def result = graphQL.execute(ExecutionInput.newExecutionInput(query)
                 .graphQLContext([(GraphQLRequest): GraphQLRequest.builder(query).build()]).build())
         assert result.errors*.path == (result.data.content == null ? [["content"]] : [])
+        // a fetcher that fails gives no value either
+        assert result.errors.every { it.errorType in [GraphQLErrorType.FORBIDDEN, GraphQLErrorType.UNAUTHORIZED] }
         result.data.content
     }
 }
