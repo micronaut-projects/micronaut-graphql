@@ -26,4 +26,7 @@ class WithPackageScopedGetter {
     @PackageScope
     @PermitAll
     String getContent() { "straw" }
+
+    @PermitAll
+    protected String getMotto() { "motto" }
 }
