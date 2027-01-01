@@ -16,6 +16,8 @@
 package io.micronaut.graphql.binding
 
 import graphql.schema.DataFetchingEnvironment
+import io.micronaut.context.annotation.AliasFor
+import io.micronaut.context.annotation.Aliases
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import io.micronaut.security.annotation.Secured
 import jakarta.annotation.security.PermitAll
@@ -47,9 +49,18 @@ class AccessAnnotationsFeatureSpec extends Specification {
         ByMetaAnnotation     | true
         OnEnvironmentGetter  | true
         Repeated             | true
+        ByAlias              | true
+        ByAliases            | true
+        ByAliasOfName        | true
+        ByOtherAlias         | false
         // whose properties have their fields in the class itself
         OnCompanion          | true
         OfCompanion          | false
+        // which inherits what the property has, as the class itself has nothing of it
+        OfInheritingCompanion            | true
+        OfCompanionOfInterface           | true
+        OfCompanionOfRestrictedInterface | true
+        OfCompanionWithoutRestriction    | false
         // its supertypes are looked at for themselves
         Inheriting           | false
         OnMethodWithArgument | false
@@ -58,6 +69,33 @@ class AccessAnnotationsFeatureSpec extends Specification {
         String               | false
         int                  | false
         OnType[]             | false
+    }
+
+    void "a native image keeps the members of every type of a hierarchy with an access annotation: #type.simpleName"() {
+        expect: "a type without one may override what another permits everyone to read"
+        new AccessAnnotationsFeature().typesToKeep(type) as Set == expected as Set
+
+        where:
+        type          | expected
+        Inheriting    | [Inheriting, OnType, OnInterface, GroovyObject]
+        OfPlain       | [OfPlain, Plain, GroovyObject]
+        Plain         | []
+        String        | []
+        OnInterface[] | []
+    }
+
+    void "a native image keeps the members of the access annotations of a type, which are compared"() {
+        expect:
+        AccessAnnotationsFeature.accessAnnotations(type) as Set == expected as Set
+
+        where:
+        type         | expected
+        OnField      | [OnlyAdmins, RolesAllowed]
+        OnParameter  | [OnlyAdmins, RolesAllowed]
+        OnComponent  | [OnlyAdmins, RolesAllowed]
+        ByMetaAnnotation | [OnlyManagers, OnlyAdmins, RolesAllowed]
+        ByAlias      | [Roles]
+        Plain        | []
     }
 
     void "neither a proxy nor a hidden class, such as that of a lambda, has an access annotation or a class file"() {
@@ -209,6 +247,47 @@ class AccessAnnotationsFeatureSpec extends Specification {
         }
     }
 
+    static class OfInheritingCompanion {
+        static final Companion Companion = new Companion()
+
+        static class Companion extends Inheriting {
+        }
+    }
+
+    static class OfCompanionOfInterface {
+        static final Companion Companion = new Companion()
+
+        static class Companion implements OnInterface {
+            @Override
+            String getContent() { "gold" }
+        }
+    }
+
+    static class OfCompanionOfRestrictedInterface {
+        static final Companion Companion = new Companion()
+
+        static class Companion implements OnProperty {
+        }
+    }
+
+    static class OfCompanionWithoutRestriction extends Plain {
+        static final Companion Companion = new Companion()
+
+        static class Companion extends Plain {
+        }
+    }
+
+    /**
+     * Has the annotation where Kotlin puts that of a property of an interface.
+     */
+    static interface OnProperty {
+        static class DefaultImpls {
+            @RolesAllowed("ADMIN")
+            static void getContent$annotations() {
+            }
+        }
+    }
+
     static class OfCompanion {
         static final Companion Companion = new Companion()
 
@@ -232,9 +311,34 @@ class AccessAnnotationsFeatureSpec extends Specification {
         String getContent() { "gold" }
     }
 
+    static class ByAlias {
+        @Roles("ADMIN")
+        String getContent() { "gold" }
+    }
+
+    static class ByAliases {
+        @NamedRoles("ADMIN")
+        String getContent() { "gold" }
+    }
+
+    static class ByAliasOfName {
+        @RolesByName("ADMIN")
+        String getContent() { "gold" }
+    }
+
+    static class ByOtherAlias {
+        @Renamed("a")
+        String getContent() { "straw" }
+    }
+
     static class Inheriting extends OnType implements OnInterface {
         @Override
         String getContent() { "gold" }
+    }
+
+    static class OfPlain extends Plain {
+        @PermitAll
+        String getLabel() { "label" }
     }
 
     static class OnMethodWithArgument {
@@ -255,6 +359,32 @@ class AccessAnnotationsFeatureSpec extends Specification {
     @Retention(RetentionPolicy.RUNTIME)
     @RolesAllowed("ADMIN")
     static @interface OnlyAdmins {
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface Roles {
+        @AliasFor(annotation = RolesAllowed, member = "value")
+        String[] value()
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface NamedRoles {
+        @Aliases([@AliasFor(annotation = Renamed, member = "value"), @AliasFor(annotation = RolesAllowed, member = "value")])
+        String value()
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface RolesByName {
+        @AliasFor(annotationName = "jakarta.annotation.security.RolesAllowed", member = "value")
+        String[] value()
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface Renamed {
+        @AliasFor(member = "name")
+        String value() default ""
+
+        String name() default ""
     }
 
     @Retention(RetentionPolicy.RUNTIME)

@@ -109,6 +109,7 @@ class SecuredPropertySpec extends Specification {
         "does not exist"                  | new PlainAccount("alice", 1)
         "inherits it from an interface"   | new InheritingAccount("alice", 1)
         "has it on the constructor"       | new ConstructedAccount("alice", 1)
+        "alone has it on the constructor" | new CompiledParameterAccount("alice", 1)
         "has it on a superclass's constructor" | new ConstructedSubAccount("alice", 1)
     }
 
@@ -364,6 +365,29 @@ class SecuredPropertySpec extends Specification {
         private final Integer balance
 
         ConstructedAccount(String owner, @AdminOnly Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    /**
+     * An access annotation that an introspection has and reflection does not find.
+     */
+    @Retention(RetentionPolicy.CLASS)
+    @RolesAllowed("ADMIN")
+    static @interface CompiledAdminOnly {
+    }
+
+    @Introspected
+    static class CompiledParameterAccount {
+        final String owner
+        private final Integer balance
+
+        CompiledParameterAccount(String owner, @CompiledAdminOnly Integer balance) {
             this.owner = owner
             this.balance = balance
         }

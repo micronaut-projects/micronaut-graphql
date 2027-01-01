@@ -22,11 +22,9 @@ import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.aop.Intercepted;
-import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
-import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.binding.PropertyAccess;
@@ -143,22 +141,14 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(target).orElse(null);
         Object property = introspection == null ? UNRESOLVED : resolve(introspection, propertyName);
         if (property instanceof BeanProperty<?, ?> beanProperty) {
-            PropertyAccess access = PropertyAccess.of(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata());
+            String reason = "its introspection does not carry the annotation";
+            PropertyAccess access = PropertyAccess.of(introspection, beanProperty, () -> {
+                DeniedProperty denied = PropertyAccess.isRestrictedByConstructor(introspection, beanProperty.getName())
+                        ? denied(target, beanProperty.getName(), reason) : restricted(target, beanProperty.getName(), reason);
+                return denied == null ? null : denied.access();
+            });
             if (access != null) {
                 return new SecuredProperty(beanProperty, access);
-            }
-            // the introspection decides it, by a rule that permits everyone, or as the annotation
-            // processor checked, so nothing is to be looked for by reflection
-            if (PropertyAccess.isDecided(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
-                return property;
-            }
-            String reason = "its introspection does not carry the annotation";
-            if (isRestrictedByConstructor(introspection, beanProperty.getName())) {
-                return denied(target, beanProperty.getName(), reason);
-            }
-            DeniedProperty denied = restricted(target, beanProperty.getName(), reason);
-            if (denied != null) {
-                return denied;
             }
         } else if (property == UNRESOLVED) {
             // read otherwise without the introspection, which would not check the annotation
@@ -181,20 +171,6 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             current = current.getSuperclass();
         }
         return current;
-    }
-
-    /**
-     * @return whether an access annotation restricts the parameter of the constructor that sets the
-     * property, which the property does not have itself: Kotlin gives an annotation of a property in
-     * the constructor to the parameter
-     */
-    private static boolean isRestrictedByConstructor(BeanIntrospection<?> introspection, String propertyName) {
-        for (Argument<?> argument : introspection.getConstructorArguments()) {
-            if (argument.getName().equals(propertyName)) {
-                return PropertyAccess.of(argument.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA) != null;
-            }
-        }
-        return false;
     }
 
     /**

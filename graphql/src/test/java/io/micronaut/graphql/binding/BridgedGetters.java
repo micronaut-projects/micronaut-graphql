@@ -74,6 +74,42 @@ final class BridgedGetters {
         }
     }
 
+    /**
+     * A record that has the introspection that an annotation of another type makes, which calls its accessors.
+     *
+     * @param content what an administrator may read
+     * @param label   what everyone may read
+     */
+    @RolesAllowed("ADMIN")
+    public record LockedRecord(String content, String label) {
+
+        public LockedRecord() {
+            this("gold", "label");
+        }
+
+        @Everyone
+        @Override
+        public String label() {
+            return label;
+        }
+    }
+
+    /**
+     * Has the introspection that an annotation of another type makes.
+     */
+    @RolesAllowed("ADMIN")
+    public static class LockedElsewhere {
+        public String content = "gold";
+
+        @Everyone
+        public String label = "label";
+
+        @Everyone
+        public String getContent() {
+            return "straw";
+        }
+    }
+
     interface HiddenInterface {
         @Everyone
         default String getContent() {

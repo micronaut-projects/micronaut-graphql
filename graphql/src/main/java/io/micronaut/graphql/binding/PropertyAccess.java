@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
+import io.micronaut.context.annotation.AliasFor;
 import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
@@ -25,6 +26,8 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanConstructor;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.reflect.GenericTypeUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
@@ -39,7 +42,6 @@ import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
@@ -53,7 +55,6 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -94,8 +95,18 @@ public final class PropertyAccess {
 
     private final AccessRule rule;
 
+    private final @Nullable PropertyAccess other;
+
     private PropertyAccess(AccessRule rule) {
+        this(rule, null);
+    }
+
+    /**
+     * @param other another rule that applies too
+     */
+    private PropertyAccess(AccessRule rule, @Nullable PropertyAccess other) {
         this.rule = rule;
+        this.other = other;
     }
 
     /**
@@ -109,20 +120,135 @@ public final class PropertyAccess {
     }
 
     /**
-     * Whether the introspection of a property carries what decides its access, so that nothing is
-     * to be looked for by reflection: the property has an access annotation of its own, even one
-     * that permits everyone, such as {@code @Secured("isAnonymous()")}, which takes precedence over
-     * any other, or the GraphQL annotation processor checked at compile time that the
-     * introspection carries every access annotation of the type. An annotation of the type alone
-     * does not decide it, as one that a getter declares in an interface takes precedence.
+     * The rule of a property that an introspection reads, which decides it alone if the GraphQL annotation
+     * processor checked at compile time that the introspection carries every access annotation of the type.
+     * Otherwise:
      *
-     * @param property the annotation metadata of the property
-     * @param type     the annotation metadata of the type the property belongs to
-     * @return whether the introspection decides the access of the property
+     * <ul>
+     * <li>That of the property's own access annotations takes precedence if it is the one of what is read,
+     * even if it permits everyone, such as {@code @Secured("isAnonymous()")}. The introspection has annotations
+     * of other elements, too, such as the setter: their rule does not replace the one of the type, so that both
+     * apply.</li>
+     * <li>If an access annotation that the introspection does not carry restricts the property, such as one that
+     * a getter declares in an interface, or one of a constructor parameter in Kotlin, nobody may read it, unless
+     * its rule is the same as one that applies.</li>
+     * </ul>
+     *
+     * @param introspection the introspection
+     * @param property      a property of it
+     * @param lookup        finds a rule that denies every user if an access annotation that the introspection
+     *                      may not carry restricts the property
+     * @return the rule, or {@code null} if everyone may read the property
      */
-    public static boolean isDecided(AnnotationMetadata property, AnnotationMetadata type) {
-        return type.hasDeclaredAnnotation(GraphQLAccessChecked.class)
-                || AccessRule.ofProperty(property, AnnotationMetadata.EMPTY_METADATA).isPresent();
+    public static @Nullable PropertyAccess of(BeanIntrospection<?> introspection, BeanProperty<?, ?> property,
+                                              Supplier<@Nullable PropertyAccess> lookup) {
+        AnnotationMetadata type = introspection.getAnnotationMetadata();
+        PropertyAccess access = of(property.getAnnotationMetadata(), type);
+        if (isChecked(introspection)) {
+            return access;
+        }
+        AccessRule own = AccessRule.ofProperty(property.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA).orElse(null);
+        if (own != null && isOfRead(introspection, property.getName(), own)) {
+            return access;
+        }
+        PropertyAccess ofType = of(AnnotationMetadata.EMPTY_METADATA, type);
+        PropertyAccess found = isRestrictedOtherwise(introspection, property.getName(), own, ofType) ? lookup.get() : null;
+        if (found != null) {
+            return found;
+        }
+        if (own == null) {
+            return ofType;
+        }
+        return ofType == null ? access : new PropertyAccess(own, ofType);
+    }
+
+    /**
+     * @param own the rule that the introspection has for the property
+     * @return whether it is the one of what the introspection reads. If the members of the type name a missing
+     * class, or a native image does not have them, it is not known to be
+     */
+    private static boolean isOfRead(BeanIntrospection<?> introspection, String propertyName, AccessRule own) {
+        Class<?> type = introspection.getBeanType();
+        try {
+            return ifRegistered(() -> {
+                Set<Class<?>> hierarchy = hierarchy(type);
+                Property read = new Property(propertyName, styledGetters(hierarchy, propertyName, introspection), introspection, false, Set.of());
+                return new IntrospectedProperty(type, hierarchy, read, introspection).hasRule(own, isOfConstructor(introspection, propertyName, own));
+            }, false);
+        } catch (LinkageError e) {
+            return false;
+        }
+    }
+
+    /**
+     * @param own    the rule that the introspection has for the property, or {@code null}
+     * @param ofType the one that it has for the type, or {@code null} if everyone may read it
+     * @return whether another rule than these restricts the property, or this is not known
+     */
+    private static boolean isRestrictedOtherwise(BeanIntrospection<?> introspection, String propertyName, @Nullable AccessRule own, @Nullable PropertyAccess ofType) {
+        Set<AccessRule> applied = new HashSet<>();
+        if (own != null && !own.permitAll()) {
+            applied.add(own);
+        }
+        if (ofType != null) {
+            applied.add(ofType.rule);
+        }
+        AccessRule ofConstructor = ofConstructor(introspection, propertyName);
+        if (ofConstructor != null && !ofConstructor.permitAll() && !applied.contains(ofConstructor)) {
+            return true;
+        }
+        Class<?> type = introspection.getBeanType();
+        try {
+            if (NativeImageUtils.inImageRuntimeCode()) {
+                ImageAccessAnnotations.check();
+            }
+            Set<Class<?>> hierarchy = hierarchy(type);
+            Property property = new Property(propertyName, styledGetters(hierarchy, propertyName, introspection), introspection, false, applied);
+            return hierarchy.stream().anyMatch(current -> isRestrictedBy(current, property))
+                    || ofType == null && hasRestriction(hierarchy.stream(), applied);
+        } catch (LinkageError e) {
+            return true;
+        }
+    }
+
+    /**
+     * @param introspection an introspection
+     * @param propertyName  the name of a property of it
+     * @return whether an access annotation restricts the constructor parameter of the same name as the
+     * property, which the property does not have itself: Kotlin gives an annotation of a property in the
+     * constructor to the parameter
+     */
+    public static boolean isRestrictedByConstructor(BeanIntrospection<?> introspection, String propertyName) {
+        AccessRule rule = ofConstructor(introspection, propertyName);
+        return rule != null && !rule.permitAll();
+    }
+
+    /**
+     * @return whether a class of Kotlin has the annotation of a property on the constructor parameter that it is
+     * declared as, and not on its getter
+     */
+    private static boolean isOfConstructor(BeanIntrospection<?> introspection, String propertyName, AccessRule own) {
+        return KotlinClasses.isKotlin(introspection.getBeanType()) && own.equals(ofConstructor(introspection, propertyName));
+    }
+
+    /**
+     * @return whether the annotation processor has checked that an introspection has the access annotations of
+     * what it reads: the one that it has seen, unlike one that another class makes for the type
+     */
+    private static boolean isChecked(BeanIntrospection<?> introspection) {
+        return introspection.hasDeclaredAnnotation(GraphQLAccessChecked.class) && IntrospectedProperty.isOfType(introspection);
+    }
+
+    /**
+     * @return the rule of the constructor parameter of the same name as the property, or {@code null}
+     */
+    private static @Nullable AccessRule ofConstructor(BeanIntrospection<?> introspection, String propertyName) {
+        for (Argument<?> argument : introspection.getConstructorArguments()) {
+            if (argument.getName().equals(propertyName)) {
+                return AccessRule.ofProperty(argument.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA).orElse(null);
+            }
+        }
+        return null;
     }
 
     /**
@@ -162,26 +288,53 @@ public final class PropertyAccess {
     }
 
     private static Property property(Class<?> type, Set<Class<?>> hierarchy, String name) {
-        boolean introspected = BeanIntrospector.SHARED.findIntrospection(type)
-                .flatMap(introspection -> introspection.getProperty(name)).isPresent();
-        Property property = new Property(name, styledGetters(hierarchy, name), introspected, false);
+        BeanIntrospection<?> reader = BeanIntrospector.SHARED.findIntrospection(type)
+                .filter(introspection -> introspection.getProperty(name).isPresent()).orElse(null);
+        Property property = new Property(name, styledGetters(hierarchy, name, reader), reader, false, Set.of());
         boolean called = hierarchy.stream()
                 .flatMap(current -> ifRegistered(() -> declaredGetters(current, property).toList(), List.<Method>of()).stream())
                 .anyMatch(getter -> isCalled(getter, type, property));
-        return new Property(name, property.styled(), introspected, called);
+        return new Property(name, property.styled(), reader, called, Set.of());
     }
 
     /**
+     * @param reader the introspection that reads the property, or {@code null}
      * @return the names of the methods that read a property in the introspection of a type that sets
-     * other prefixes than {@code get}
+     * other prefixes than {@code get}, or that may, as another class that it is made for may set them, too
      */
-    private static Set<String> styledGetters(Set<Class<?>> hierarchy, String propertyName) {
-        return hierarchy.stream()
-                .map(type -> type.getAnnotation(AccessorsStyle.class))
-                .filter(Objects::nonNull)
+    private static Set<String> styledGetters(Set<Class<?>> hierarchy, String propertyName, @Nullable BeanIntrospection<?> reader) {
+        Set<String> getters = hierarchy.stream()
+                .flatMap(type -> annotations(type, AccessorsStyle.class))
                 .flatMap(style -> Arrays.stream(style.readPrefixes()))
                 .map(prefix -> prefix.isEmpty() ? propertyName : prefix + capitalize(propertyName))
-                .collect(Collectors.toSet());
+                .collect(Collectors.toCollection(HashSet::new));
+        if (reader != null && !IntrospectedProperty.isOfType(reader)) {
+            Class<?> propertyType = reader.getProperty(propertyName).<Class<?>>map(BeanProperty::getType).orElse(Object.class);
+            List<Method> named = hierarchy.stream()
+                    .flatMap(type -> Arrays.stream(type.getDeclaredMethods()))
+                    .filter(method -> method.getParameterCount() == 0 && !Modifier.isPrivate(method.getModifiers())
+                            && (method.getName().endsWith(propertyName) || method.getName().endsWith(capitalize(propertyName)))).toList();
+            List<Method> typed = named.stream()
+                    .filter(method -> propertyType.isAssignableFrom(method.getReturnType()) || method.getReturnType().isAssignableFrom(propertyType)).toList();
+            // the type of a property may be that of its setter, which a getter may not have
+            (typed.isEmpty() ? named : typed).forEach(method -> getters.add(method.getName()));
+        }
+        return getters;
+    }
+
+    /**
+     * @return the annotations of a type of one kind that the type has, or inherits, directly or as annotations of others
+     */
+    static <A extends Annotation> Stream<A> annotations(Class<?> type, Class<A> annotationType) {
+        Set<Annotation> annotations = new LinkedHashSet<>();
+        Deque<Annotation> pending = new ArrayDeque<>(Arrays.asList(type.getAnnotations()));
+        while (!pending.isEmpty()) {
+            Annotation annotation = pending.poll();
+            if (annotations.add(annotation)) {
+                pending.addAll(Arrays.asList(annotation.annotationType().getAnnotations()));
+            }
+        }
+        return annotations.stream().filter(annotationType::isInstance).map(annotationType::cast);
     }
 
     static String capitalize(String name) {
@@ -230,7 +383,7 @@ public final class PropertyAccess {
      * names the one of a lazy property {@code $name}, and that of a trait that the class implements after
      * the trait, as {@code example_Trait__name}
      */
-    private static boolean isReadBy(Set<String> getters, Class<?> type, Field field, boolean kotlin) {
+    static boolean isReadBy(Set<String> getters, Class<?> type, Field field, boolean kotlin) {
         String name = field.getName();
         return isReadBy(getters, name)
                 || kotlin && isReadBy(getters, KotlinClasses.nameOf(name))
@@ -266,10 +419,10 @@ public final class PropertyAccess {
      */
     private static boolean isRestrictedBy(Class<?> type, Property property) {
         return ifRegistered(() -> {
-            if (hasRestriction(declaredGetters(type, property))) {
+            if (hasRestriction(declaredGetters(type, property), property.applied())) {
                 return true;
             }
-            if (type.isInterface() && property.called()) {
+            if (type.isInterface() && property.isOfInstance()) {
                 // a class has the constants of an interface as fields, which are not read then
                 return false;
             }
@@ -277,16 +430,27 @@ public final class PropertyAccess {
             Set<String> getters = getters(property.name(), kotlin);
             List<Field> fields = Arrays.stream(type.getDeclaredFields()).filter(field -> isReadBy(getters, type, field, kotlin)).toList();
             return type.isRecord() && hasRestriction(Arrays.stream(recordComponents(type))
-                            .filter(component -> isReadBy(getters, component.getName())))
-                    || hasRestriction(fields.stream())
+                            .filter(component -> isReadBy(getters, component.getName())), property.applied())
+                    || hasRestriction(fields.stream(), property.applied())
                     || kotlin && fields.stream().anyMatch(field -> !isOfCompanion(type, field) && isRestrictedByRenamedGetter(type, property, field))
-                    || kotlin && !property.called() && isRestrictedByCompanion(type, property, fields)
-                    || isRestrictedByConstructor(type, getters);
+                    || kotlin && !property.isOfInstance() && isRestrictedByCompanion(type, property, fields)
+                    || isRestrictedByConstructor(type, getters, property.applied());
         }, false);
     }
 
-    private static boolean hasRestriction(Stream<? extends AnnotatedElement> elements) {
-        return elements.anyMatch(element -> access(element) == Access.RESTRICTED);
+    /**
+     * @param applied the rules that apply anyway
+     */
+    private static boolean hasRestriction(Stream<? extends AnnotatedElement> elements, Set<AccessRule> applied) {
+        return elements.anyMatch(element -> isRestricted(element, applied));
+    }
+
+    private static boolean isRestricted(AnnotatedElement element, Set<AccessRule> applied) {
+        if (access(element) != Access.RESTRICTED) {
+            return false;
+        }
+        AccessRule rule = applied.isEmpty() ? null : DeclaredRule.of(Arrays.asList(element.getAnnotations()));
+        return rule == null || !applied.contains(rule);
     }
 
     /**
@@ -295,9 +459,10 @@ public final class PropertyAccess {
      */
     static Stream<Method> declaredGetters(Class<?> type, Property property) {
         boolean kotlin = KotlinClasses.isKotlin(type);
-        Class<?> annotated = type.isInterface() ? ifRegistered(() -> KotlinClasses.defaultImpls(type), null) : null;
-        List<Method> methods = Stream.concat(Arrays.stream(type.getDeclaredMethods()),
-                        annotated == null ? Stream.empty() : Arrays.stream(annotated.getDeclaredMethods()))
+        Stream<Class<?>> annotated = type.isInterface()
+                ? ifRegistered(() -> Stream.ofNullable(KotlinClasses.defaultImpls(type)), Stream.empty()) : Stream.empty();
+        List<Method> methods = Stream.concat(Stream.of(type), annotated)
+                .flatMap(declaring -> Arrays.stream(declaring.getDeclaredMethods()))
                 .filter(method -> mayRead(method, property))
                 .toList();
         // GraphQL Java reads a property content with Content(), and, without any of these, with getcontent()
@@ -329,21 +494,17 @@ public final class PropertyAccess {
      * @param getter   a method that may read a property
      * @param type     the type of the object
      * @param property the property
-     * @return whether it is called, or another public one, rather than a field read, whatever the type of
-     * the property is in the schema, and also in a native image: {@code getContent()} or {@code content()},
-     * which GraphQL Java finds in something public. It calls {@code isContent()} only for a Boolean there
+     * @return whether GraphQL Java calls it, or another public one, rather than read a field, whatever the
+     * type of the property is in the schema, and also in a native image: {@code getContent()} or
+     * {@code content()}, which it finds in something public. It calls {@code isContent()} only for a Boolean
+     * there
      */
     private static boolean isCalled(Method getter, Class<?> type, Property property) {
-        if (!isOfInstance(getter)) {
+        if (!isOfInstance(getter) || property.introspected()) {
             return false;
         }
-        Class<?> declaring = getter.getDeclaringClass();
         String name = getter.getName();
-        if (property.introspected()) {
-            return getter.getParameterCount() == 0
-                    && (!property.isAccessor(name) || declaring.isRecord() || property.styled().contains(name));
-        }
-        boolean found = Modifier.isPublic(type.getModifiers()) || Modifier.isPublic(declaring.getModifiers());
+        boolean found = Modifier.isPublic(type.getModifiers()) || Modifier.isPublic(getter.getDeclaringClass().getModifiers());
         return found && (name.equals(property.getter()) || name.equals(property.name()) && getter.getParameterCount() == 0);
     }
 
@@ -383,7 +544,7 @@ public final class PropertyAccess {
                 names.remove(KotlinClasses.getterOf(other.getName()));
             }
         }
-        return hasRestriction(Arrays.stream(methods).filter(method -> method.getParameterCount() == 0 && isNamed(method, names, true)));
+        return hasRestriction(Arrays.stream(methods).filter(method -> method.getParameterCount() == 0 && isNamed(method, names, true)), property.applied());
     }
 
     /**
@@ -408,7 +569,7 @@ public final class PropertyAccess {
             return false;
         }
         return companions(type).anyMatch(companion -> hasRestriction(hierarchy(companion).stream()
-                        .flatMap(declaring -> Stream.concat(Stream.of(declaring), declaredGetters(declaring, property))))
+                        .flatMap(declaring -> Stream.concat(Stream.of(declaring), declaredGetters(declaring, property))), property.applied())
                 || ofCompanion.stream().anyMatch(field -> isRestrictedByRenamedGetter(companion, property, field)));
     }
 
@@ -454,11 +615,11 @@ public final class PropertyAccess {
      * constructor to the parameter. A restricted parameter whose name is not known may set any
      * property.
      */
-    private static boolean isRestrictedByConstructor(Class<?> type, Set<String> getters) {
+    private static boolean isRestrictedByConstructor(Class<?> type, Set<String> getters, Set<AccessRule> applied) {
         for (Constructor<?> constructor : type.getDeclaredConstructors()) {
             Parameter[] parameters = constructor.getParameters();
             for (int i = 0; i < parameters.length; i++) {
-                if (access(parameters[i]) == Access.RESTRICTED) {
+                if (isRestricted(parameters[i], applied)) {
                     String name = parameterName(constructor, parameters[i], i);
                     if (name == null || isReadBy(getters, name)) {
                         return true;
@@ -563,7 +724,7 @@ public final class PropertyAccess {
         Set<String> others = parameters.stream().flatMap(PropertyAccess::annotationNames).collect(Collectors.toSet());
         return others.stream().allMatch(name -> own.contains(name) || NULL_SAFETY.contains(name))
                 && Arrays.stream(parameter.getAnnotations())
-                        .filter(annotation -> access(annotation, new HashSet<>()) == Access.RESTRICTED)
+                        .filter(annotation -> access(annotation) == Access.RESTRICTED)
                         .map(annotation -> annotation.annotationType().getName())
                         .anyMatch(name -> metadata.getDeclaredAnnotationNames().contains(name) && !others.contains(name));
     }
@@ -717,7 +878,7 @@ public final class PropertyAccess {
     static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
         for (Annotation annotation : element.getAnnotations()) {
-            access = access.and(access(annotation, new HashSet<>()));
+            access = access.and(access(annotation));
         }
         return access;
     }
@@ -730,28 +891,28 @@ public final class PropertyAccess {
         return access(annotationType, new HashSet<>());
     }
 
-    private static Access access(Annotation annotation, Set<Class<?>> seen) {
-        Class<? extends Annotation> annotationType = annotation.annotationType();
-        if (annotationType.getName().equals(AccessRule.SECURED)) {
-            return securedAccess(annotation);
-        }
-        return access(annotationType, seen);
+    /**
+     * @return the access that an annotation sets: one that restricts may have a value that permits everyone
+     */
+    static Access access(Annotation annotation) {
+        Access access = access(annotation.annotationType());
+        AccessRule rule = access == Access.RESTRICTED ? DeclaredRule.of(List.of(annotation)) : null;
+        return rule != null && rule.permitAll() ? Access.PERMITTED : access;
     }
 
-    private static Access securedAccess(Annotation annotation) {
-        try {
-            Object raw = annotation.annotationType().getMethod("value").invoke(annotation);
-            if (raw instanceof String[] values) {
-                // may name a rule twice
-                List<String> rules = Arrays.asList(values);
-                if (!rules.contains(AccessRule.DENY_ALL_RULE) && rules.contains(AccessRule.IS_ANONYMOUS)) {
-                    return Access.PERMITTED;
-                }
+    /**
+     * Adds an annotation type and those that it is annotated with.
+     */
+    static void addTypes(Class<? extends Annotation> annotationType, Set<Class<?>> types) {
+        if (types.add(annotationType)) {
+            for (Annotation meta : annotationType.getAnnotations()) {
+                addTypes(meta.annotationType(), types);
             }
-        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
-            // treat unreadable @Secured conservatively as restricted
+            Class<? extends Annotation> repeated = repeated(annotationType);
+            if (repeated != null) {
+                addTypes(repeated, types);
+            }
         }
-        return Access.RESTRICTED;
     }
 
     /**
@@ -770,17 +931,35 @@ public final class PropertyAccess {
         }
         Access access = Access.NONE;
         for (Annotation meta : annotationType.getAnnotations()) {
-            access = access.and(access(meta, seen));
+            access = access.and(access(meta.annotationType(), seen));
+        }
+        for (Method member : annotationType.getDeclaredMethods()) {
+            for (AliasFor alias : DeclaredRule.aliases(member).toList()) {
+                access = access.and(aliased(alias, annotationType, seen));
+            }
         }
         Class<? extends Annotation> repeated = repeated(annotationType);
         return repeated == null ? access : access.and(access(repeated, seen));
     }
 
     /**
+     * @return the access that an annotation sets with a member of another one, unless its value permits everyone
+     */
+    private static Access aliased(AliasFor alias, Class<? extends Annotation> annotationType, Set<Class<?>> seen) {
+        String target = DeclaredRule.target(alias);
+        if (AccessRule.ANNOTATIONS.contains(target)) {
+            return Access.RESTRICTED;
+        }
+        Class<?> type = alias.annotation() == Annotation.class
+                ? ClassUtils.forName(target, annotationType.getClassLoader()).orElse(null) : alias.annotation();
+        return type != null && type.isAnnotation() ? access(type.asSubclass(Annotation.class), seen) : Access.NONE;
+    }
+
+    /**
      * @return the annotation that an annotation contains, if it is the one for more than one of it, or
      * {@code null}
      */
-    private static @Nullable Class<? extends Annotation> repeated(Class<? extends Annotation> annotationType) {
+    static @Nullable Class<? extends Annotation> repeated(Class<? extends Annotation> annotationType) {
         for (Method member : annotationType.getDeclaredMethods()) {
             Class<?> contained = member.getReturnType().getComponentType();
             if (member.getName().equals("value") && contained != null && contained.isAnnotation()) {
@@ -811,32 +990,40 @@ public final class PropertyAccess {
      * field, with the error
      */
     public @Nullable DataFetcherResult<Object> check(@Nullable GraphQLRolesResolver rolesResolver, DataFetchingEnvironment environment) {
-        return SecuredDataFetcher.check(rule, rolesResolver, environment);
+        DataFetcherResult<Object> denied = SecuredDataFetcher.check(rule, rolesResolver, environment);
+        return denied == null && other != null ? other.check(rolesResolver, environment) : denied;
     }
 
     /**
      * A property that is looked for.
      *
-     * @param name         its name
-     * @param styled       the names of its getters if the type sets other prefixes than {@code get}
-     * @param introspected whether the introspection of the type reads it, rather than GraphQL Java
-     * @param called       whether a public getter is called for sure, rather than a field read
+     * @param name   its name
+     * @param styled the names of its getters if the type sets other prefixes than {@code get}
+     * @param reader the introspection that reads it, or {@code null} if GraphQL Java does
+     * @param called whether GraphQL Java calls a public getter for sure, rather than read a field
+     * @param applied the rules that apply anyway, so that one that is the same does not restrict it
      */
-    record Property(String name, Set<String> styled, boolean introspected, boolean called) {
+    record Property(String name, Set<String> styled, @Nullable BeanIntrospection<?> reader, boolean called, Set<AccessRule> applied) {
+
+        /**
+         * @return whether an introspection reads it, rather than GraphQL Java
+         */
+        boolean introspected() {
+            return reader != null;
+        }
+
+        /**
+         * @return whether it is read from the object for sure: an introspection has nothing static
+         */
+        boolean isOfInstance() {
+            return called || introspected();
+        }
 
         /**
          * @return the name of the getter that GraphQL Java calls for a property of any type
          */
         String getter() {
             return "get" + capitalize(name);
-        }
-
-        /**
-         * @return whether a method has the name of the property, unless that is the one of its getter, as
-         * Kotlin has for the property {@code isActive}
-         */
-        boolean isAccessor(String method) {
-            return method.equals(name) && !method.equals(KotlinClasses.getterOf(name));
         }
     }
 }
