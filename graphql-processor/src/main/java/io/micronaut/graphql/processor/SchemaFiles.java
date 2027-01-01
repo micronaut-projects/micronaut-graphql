@@ -50,7 +50,8 @@ import java.util.stream.Stream;
  * @param externalModules    the classes that describe the modules on the classpath
  * @param externalEnumValues the Java constants that the dependencies' Java enums bind schema enum
  *                           values to, as {@code Enum.VALUE=CONSTANT}
- * @param root               the classpath path of the module's schema directory, if it has SDL files
+ * @param root               the classpath path of the directory that the module's SDL files are read
+ *                           from, which may have none, or null if the module has no such directory
  * @since 6.0.0
  */
 record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> externalFiles, Map<String, Set<String>> externalBindings,
@@ -115,10 +116,11 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
     static SchemaFiles load(VisitorContext context, String ownModule, Set<String> apis) {
         Mode mode = mode(context);
         Map<String, String> own = mode == Mode.CODE_FIRST ? new LinkedHashMap<>() : ownFiles(context, mode);
+        // that of a module with no SDL file too, which one that is added there makes schema-first
+        String root = mode == Mode.CODE_FIRST ? null : resourcePrefix(schemaDir(context));
         if (mode == null) {
             mode = own.isEmpty() ? Mode.CODE_FIRST : Mode.SCHEMA_FIRST;
         }
-        String root = own.isEmpty() ? null : resourcePrefix(schemaDir(context));
         List<Fragment> external = new ArrayList<>();
         Map<String, Set<String>> bindings = new LinkedHashMap<>();
         Set<String> enumValues = new LinkedHashSet<>();
@@ -137,7 +139,9 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
             }
             enumValues.addAll(List.of(module.stringValues(GraphQLModule.class, "enumValues")));
         }
-        return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses, own.isEmpty() ? null : root);
+        // the files of a schema-first module that are all those of a dependency are in the directory of that one
+        return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses,
+                mode == Mode.SCHEMA_FIRST && own.isEmpty() ? null : root);
     }
 
     /**

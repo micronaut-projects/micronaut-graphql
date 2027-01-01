@@ -26,6 +26,7 @@ import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.context.ApplicationContext
+import io.micronaut.core.io.service.SoftServiceLoader
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
@@ -100,6 +101,40 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
         cleanup:
         context?.close()
+        loader?.close()
+    }
+
+    void "a module that is code-first as it has no SDL file records the directory where its first one would be read"() {
+        given: "a project, by whose build directory the processor finds the default schema directory"
+        Path project = Files.createDirectory(libraryDir.resolve("without-sdl"))
+        Path source = Files.writeString(project.resolve("Api.java"), '''
+            package test;
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            public class Api {
+                @io.micronaut.graphql.annotation.Query
+                public int count() { return 1; }
+            }
+            ''')
+        Path classes = Files.createDirectories(project.resolve("build/classes"))
+
+        when:
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:full", "-d", classes.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString())
+
+        then:
+        result == 0
+
+        when:
+        URLClassLoader loader = new URLClassLoader([classes.toUri().toURL()] as URL[], getClass().classLoader)
+        GeneratedGraphQLModule module = SoftServiceLoader.load(GeneratedGraphQLModule, loader).collectAll().find { it.class.classLoader == loader }
+
+        then:
+        module.files().length == 1
+        module.files()[0].startsWith("META-INF/micronaut/graphql/generated/")
+        module.root() == "graphql"
+
+        cleanup:
         loader?.close()
     }
 

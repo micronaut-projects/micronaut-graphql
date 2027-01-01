@@ -1647,6 +1647,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         generated[0].startsWith("META-INF/micronaut/graphql/generated/")
         GeneratedModules.load(files).files() == generated
         files.any { it.toUri().toString().endsWith("/" + generated[0]) }
+
+        and: "no schema directory, as an SDL file added to one would not be read either"
+        GeneratedModules.load(files).root() == null
     }
 
     void "#description is rejected without a schema"() {

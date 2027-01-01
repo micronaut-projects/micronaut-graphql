@@ -169,7 +169,7 @@ final class GeneratedModuleWriter {
      *
      * @param context     the visitor context
      * @param id          the module's id
-     * @param root        the classpath path of the module's schema directory, if it has SDL files
+     * @param root        the classpath path of the module's schema directory, or null if it reads none
      * @param files       the module's own SDL files, by classpath path
      * @param hashes      the hex SHA-256 digest of each file, by classpath path
      * @param resolvers   the resolver methods of the module
@@ -222,7 +222,7 @@ final class GeneratedModuleWriter {
      *
      * @param context    the visitor context, or {@code null} outside a compilation
      * @param id         the module's id
-     * @param root       the classpath path of the module's schema directory, if it has SDL files
+     * @param root       the classpath path of the module's schema directory, or null if it reads none
      * @param files      the module's own SDL files, by classpath path
      * @param hashes     the hex SHA-256 digest of each file, by classpath path
      * @param resolvers  the resolver methods of the module

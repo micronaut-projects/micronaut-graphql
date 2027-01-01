@@ -110,7 +110,8 @@ public @interface GraphQLClient {
      * The schema file of the service that the documents of the client are validated against when
      * the application compiles, relative to the directory of the GraphQL client files:
      * {@code src/main/resources/graphql-client}, or the directory that the
-     * {@code micronaut.graphql.client.dir} processor option names. An empty value validates the
+     * {@code micronaut.graphql.client.dir} processor option names. It may be outside that directory,
+     * as {@code ../graphql/schema.graphqls} is, but not outside the project directory. An empty value validates the
      * documents without a schema: their syntax, and their variables against the method's
      * parameters.
      *

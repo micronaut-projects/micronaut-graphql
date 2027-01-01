@@ -41,11 +41,6 @@ import java.util.stream.Collectors;
 @Internal
 public final class CompiledSchema {
 
-    /**
-     * The classpath path of the directory that the annotation processor reads by default.
-     */
-    private static final String DEFAULT_ROOT = "graphql";
-
     private final ClassLoader classLoader;
     private final List<GraphQLModules> modules;
     private final boolean checked;
@@ -86,19 +81,20 @@ public final class CompiledSchema {
     }
 
     /**
+     * @return the classpath paths of the schema directories of the modules, in which every SDL file is
+     * compiled, such as the first one of a module that has none. A module whose compiler option says
+     * that it is code-first has no such directory
+     */
+    public Set<String> directories() {
+        return modules.stream().map(GraphQLModules::root).filter(Objects::nonNull).collect(Collectors.toSet());
+    }
+
+    /**
      * @param path the classpath path of an SDL file
-     * @return whether a module was compiled with the file, or would be if it were compiled now, as
-     * the file is in its schema directory, or in the default one if the module had no SDL file
+     * @return whether a module was compiled with the file
      */
     public boolean contains(String path) {
-        for (GraphQLModules module : modules) {
-            String root = module.root() == null ? DEFAULT_ROOT : module.root();
-            if (root.isEmpty() || path.startsWith(root + "/")
-                    || module.files().stream().anyMatch(file -> file.path().equals(path))) {
-                return true;
-            }
-        }
-        return false;
+        return modules.stream().flatMap(module -> module.files().stream()).anyMatch(file -> file.path().equals(path));
     }
 
     /**
@@ -127,7 +123,7 @@ public final class CompiledSchema {
      * @param file      an SDL file in it that changed while the application runs
      * @return whether no module was compiled with the file as it is now. {@link #isStale()} does not
      * find that of a directory such as {@code src/main/sdl}, whose files are on the classpath, if at
-     * all, at another path than the one the module lists
+     * all, at another path than the one the module lists, nor the first file of a module that had none
      */
     public boolean isStale(Path directory, Path file) {
         String relative = directory.relativize(file).toString().replace('\\', '/');

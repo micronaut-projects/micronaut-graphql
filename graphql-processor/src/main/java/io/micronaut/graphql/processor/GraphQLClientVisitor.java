@@ -87,6 +87,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     static final String GRAPHQL_VARIABLE = "io.micronaut.graphql.client.annotation.GraphQLVariable";
     static final String GRAPHQL_PATH = "io.micronaut.graphql.client.annotation.GraphQLPath";
     static final String GRAPHQL_RESPONSE = "io.micronaut.graphql.client.GraphQLResponse";
+    static final String PREPARED_CLIENT = "io.micronaut.graphql.client.interceptor.PreparedClient";
     static final String PREPARED_OPERATION = "io.micronaut.graphql.client.interceptor.PreparedOperation";
     static final String HTTP_CLIENT = "io.micronaut.http.client.annotation.Client";
     static final String HTTP_HEADER = "io.micronaut.http.annotation.Header";
@@ -290,16 +291,17 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (directory == null) {
             return null;
         }
-        Path root = directory.toAbsolutePath().normalize();
-        Path projectDir = context.getProjectDir().map(p -> p.toAbsolutePath().normalize()).orElse(null);
-        Path boundary = projectDir != null && root.startsWith(projectDir) ? projectDir : root;
-        Path path = root.resolve(schemaFile).normalize();
-        if (!path.startsWith(boundary)) {
-            context.fail("The GraphQL client schema path escapes " + boundary + ": " + schemaFile, client);
+        Path path;
+        try {
+            path = files.schema(directory, schemaFile);
+        } catch (IllegalArgumentException e) {
+            context.fail(e.getMessage(), client);
             return null;
         }
         ClientFiles.Schema schema = files.schema(path);
         if (schema.schema() != null) {
+            String sha256 = schema.sha256();
+            client.annotate(PREPARED_CLIENT, builder -> builder.member("schemaSha256", sha256));
             return new Schema(schema.schema());
         }
         if (schema.problem() != null) {
@@ -452,7 +454,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         Path file;
         try {
-            file = ClientFiles.document(directory, documentName.strip(), context.getProjectDir().orElse(null));
+            file = files.document(directory, documentName.strip());
         } catch (IllegalArgumentException e) {
             context.fail(e.getMessage(), method);
             return null;

@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.core.annotation.AnnotatedElement
+import io.micronaut.graphql.client.interceptor.PreparedClient
 import io.micronaut.graphql.client.interceptor.PreparedOperation
 import io.micronaut.http.client.HttpVersionSelection
 import io.micronaut.http.client.annotation.Client
@@ -157,6 +158,20 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "search").booleanValue(PreparedOperation, "elements").get()
         prepared(definition, "search").stringValues(PreparedOperation, "defaulted") == ["genre"] as String[]
         prepared(definition, "both").stringValues(PreparedOperation, "path").length == 0
+    }
+
+    void "the client records the digest of its schema: that of the digests of the files, whatever their names"() {
+        given: "the schema in two files of a directory, beside one that is no schema file"
+        Path service = Files.createDirectory(clientDir.resolve("service"))
+        Files.writeString(service.resolve("a.graphqls"), SCHEMA)
+        Files.writeString(service.resolve("b.gqls"), "extend type Query { more: String }")
+        Files.writeString(service.resolve("notes.txt"), "no schema")
+        List<String> digests = [SCHEMA, "extend type Query { more: String }"].collect { ModuleWriter.sha256(it) }.sort()
+
+        expect:
+        build(METHODS).stringValue(PreparedClient, "schemaSha256").get() == ModuleWriter.sha256(ModuleWriter.sha256(SCHEMA))
+        build(METHODS, 'schema = "service"').stringValue(PreparedClient, "schemaSha256").get() == ModuleWriter.sha256(digests.join("\n"))
+        build(METHODS, 'schema = ""').stringValue(PreparedClient, "schemaSha256").isEmpty()
     }
 
     void "a document file with several operations runs the named one"() {

@@ -39,7 +39,8 @@ import java.util.TreeMap;
  * @param inputProperties the constructor parameter or property that each field of an input type
  *                   sets, as {@code inputType|class#field=property}
  * @param generated  the generated class of the module
- * @param root       the classpath path of the module's schema directory, if it has SDL files
+ * @param root       the classpath path of the module's schema directory, which has no SDL files if the
+ *                   module is code-first for that, or null if it reads none
  * @since 6.0.0
  */
 @Internal

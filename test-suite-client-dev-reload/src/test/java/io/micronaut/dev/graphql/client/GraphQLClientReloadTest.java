@@ -252,9 +252,7 @@ class GraphQLClientReloadTest {
                 harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
                 assertEquals(document.replace("{ book { ", "{ book { __typename "), sentDocument(harness));
                 // saved again before the reloader looked at it, the document is not the one that was compiled
-                await("The reloader looked at the document", () -> compiled.list.stream()
-                    .anyMatch(event -> event.getFormattedMessage().startsWith("The application was compiled")));
-                compiled.list.clear();
+                awaitCompared(compiled);
             }
             assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
         } finally {
@@ -630,6 +628,120 @@ class GraphQLClientReloadTest {
     }
 
     @Test
+    void theDeveloperIsToldOfASchemaThatTheDocumentsWereNotValidatedAgainst() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            // the processor reads the files from another directory than the one the runtime watches, as when the build
+            // tool compiles the module
+            Path compiled = Files.createDirectories(project.resolve("compiled/graphql-client"));
+            Files.writeString(compiled.resolve("schema.graphqls"), SCHEMA);
+            Files.writeString(compiled.resolve("book.graphql"), DOCUMENT);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=" + compiled);
+            // by the default name, which the interface does not give
+            harness.resource(SCHEMA_FILE, SCHEMA);
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            startSources(harness, "", CLIENT.replace(", schema = \"%s\"", ""));
+            assertEquals("first", title(harness));
+
+            // the field that the document selects is gone
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, "type Query { book: Book } type Book { name: String }");
+            harness.reload();
+            await("The reloader warns that the module must be compiled", () -> warned(appender, "Compile the module with the build tool"));
+            assertTrue(warned(appender, SCHEMA_FILE), "The reloader names the schema");
+
+            // as it was compiled again, the schema is no reason to compile the module
+            appender.list.clear();
+            harness.resource(SCHEMA_FILE, SCHEMA);
+            harness.reload();
+            harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
+            harness.reload();
+            await("The reloader warns of the document", () -> warned(appender, DOCUMENT_FILE));
+            assertFalse(warned(appender, SCHEMA_FILE), "The reloader warns of the schema that the client was compiled with");
+            assertEquals(generation, harness.generation());
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
+    void aSchemaOfSeveralFilesThatWasCompiledIsNotStale() throws Exception {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        ListAppender<ILoggingEvent> compiler = attachAppender(COMPILER);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource("graphql-client/service/query.graphqls", "type Query { book: Book }");
+            harness.resource("graphql-client/service/book.graphqls", "type Book { title: String }");
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            startSources(harness, "service");
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource("graphql-client/service/book.graphqls", "type Book { title: String subtitle: String }");
+            harness.reload();
+            awaitCompared(compiler);
+            harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
+            harness.reload();
+            awaitCompared(compiler);
+            // the client records the schema that it was compiled with, so each change restarts the application
+            assertEquals(generation + 2, harness.generation());
+            assertEquals("changed", title(harness));
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module");
+        } finally {
+            detachAppender(appender);
+            detachAppender(COMPILER, compiler);
+        }
+    }
+
+    @Test
+    void theSchemaOfAClientIsNotComparedWithTheOneThatAClientOfAnotherModuleNamesAlike() throws Exception {
+        // the client of another module, whose schema has the same name and other content
+        Path other = Files.createDirectories(project.resolve("other"));
+        try (ReloadHarness harness = ReloadHarness.inDirectory(other)) {
+            harness.resource(SCHEMA_FILE, "type Query { other: String }");
+            harness.source("example.other.OtherClient", """
+                package example.other;
+
+                import io.micronaut.graphql.client.annotation.GraphQLClient;
+                import io.micronaut.graphql.client.annotation.GraphQLOperation;
+
+                @GraphQLClient("http://localhost")
+                public interface OtherClient {
+                    @GraphQLOperation("{ other }")
+                    String other();
+                }
+                """);
+            harness.start();
+        }
+        Files.move(other.resolve("build/classes"), other.resolve("compiled"));
+        // that of the harness: an application has one
+        Files.delete(other.resolve("src/main/resources/application.properties"));
+        Path application = Files.createDirectories(project.resolve("application"));
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        ListAppender<ILoggingEvent> compiler = attachAppender(COMPILER);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(application)) {
+            harness.manifest("reloadable", "build/classes," + other.resolve("compiled"));
+            harness.manifest("resources.other", other.resolve("src/main/resources").toString());
+            startClient(harness, "schema.graphqls");
+            assertEquals(2, harness.context().getBeanDefinitions(Qualifiers.<Object>byStereotype(GraphQLClient.class)).size());
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, "type Query { book: Book } type Book { title: String }");
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            awaitCompared(compiler);
+            assertFalse(warned(appender, "Compile the module"), "The development runtime compiled the module of the schema");
+
+            // that of the other module, which the development runtime does not compile
+            Path schema = Files.writeString(other.resolve("src/main/resources").resolve(SCHEMA_FILE), "type Query { another: String }");
+            harness.runtime().changed(Set.of(schema), Set.of());
+            await("The reloader warns of the other schema", () -> warned(appender, "Compile the module with the build tool"));
+        } finally {
+            detachAppender(appender);
+            detachAppender(COMPILER, compiler);
+        }
+    }
+
+    @Test
     void aDocumentThatWasNotCompiledIsToldOfOnceASourceThatDidNotCompileIsFixed() throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
@@ -788,6 +900,15 @@ class GraphQLClientReloadTest {
             assertTrue(System.nanoTime() < deadline, what + " within " + RELOAD_TIMEOUT);
             Thread.sleep(20);
         }
+    }
+
+    /**
+     * Waits until the reloader looked whether the changed files are those that the clients were compiled with.
+     */
+    private static void awaitCompared(ListAppender<ILoggingEvent> compiler) throws InterruptedException {
+        await("The reloader looked at the changed files", () -> compiler.list.stream()
+            .anyMatch(event -> event.getFormattedMessage().startsWith("The application was compiled")));
+        compiler.list.clear();
     }
 
     /**
