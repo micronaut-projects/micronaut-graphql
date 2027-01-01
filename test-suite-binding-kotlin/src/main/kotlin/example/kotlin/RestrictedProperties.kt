@@ -290,6 +290,63 @@ class Pannier(private val count: Int) {
 class Creel(@JvmField var label: String) {
     @OnlyAdmins
     fun describe(): String = "gold"
+
+    fun isLabelled(label: String) = this.label == label
+}
+
+// a getter that Kotlin names otherwise, beside a method of the name of the property that nothing reads
+
+class Hutch(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("fetchContent")
+    val content: String = "gold"
+
+    fun length() = content().length
+
+    private fun content(): String = "straw"
+}
+
+// a property of the companion object, whose field is in the class
+
+class Larder(val label: String) {
+    companion object {
+        @OnlyAdmins
+        val content: String = "gold"
+    }
+}
+
+class Attic(val label: String) {
+    @OnlyAdmins
+    companion object {
+        val content: String = "gold"
+    }
+}
+
+class Cellar(val label: String) {
+    fun length() = content.length
+
+    private companion object Stock {
+        @OnlyAdmins
+        private val content: String = "gold"
+    }
+}
+
+interface Stocked {
+    companion object {
+        @OnlyAdmins
+        const val content: String = "gold"
+    }
+}
+
+class Pantry(val label: String) : Stocked
+
+class Cabinet(val label: String) {
+    @OnlyAdmins
+    fun describe(): String = motto
+
+    companion object {
+        private val motto: String = "label"
+    }
 }
 
 // a getter whose name Kotlin does not capitalize as others do
@@ -302,6 +359,19 @@ class Etui(private val label: String, @get:OnlyAdmins val élan: String) {
 
 class Gate(private val open: Boolean, @get:OnlyAdmins val isLocked: Boolean) {
     fun isPassable() = if (open) "yes" else "no"
+}
+
+// a getter that an interface restricts, whose name Kotlin does not capitalize as others do
+
+interface Elegant {
+    @OnlyAdmins
+    val élan: String
+}
+
+@Introspected
+class Reticule(val label: String) : Elegant {
+    @get:GraphQLName("body")
+    override val élan: String = "gold"
 }
 
 // a type that only an administrator may read, but for its label
@@ -338,6 +408,17 @@ class Casket(@get:Everyone val label: String) : Dresser() {
     fun getContent(): String = "gold"
 }
 
+open class Shelf {
+    @field:Everyone
+    open val content: String = "straw"
+}
+
+@OnlyAdmins
+class Vault(@get:Everyone val label: String) : Shelf() {
+    override val content: String
+        get() = "gold"
+}
+
 @OnlyAdmins
 class Treasury(@get:Everyone val ofGetter: String, @field:Everyone val ofField: String, val content: String) {
     @Everyone
@@ -345,6 +426,11 @@ class Treasury(@get:Everyone val ofGetter: String, @field:Everyone val ofField: 
 
     @Everyone
     internal val ofInternal: String = "label"
+
+    @Everyone
+    private val ofPrivate: String = "label"
+
+    fun length() = ofPrivate.length
 
     @Everyone
     val ofCode: Code = Code("label")

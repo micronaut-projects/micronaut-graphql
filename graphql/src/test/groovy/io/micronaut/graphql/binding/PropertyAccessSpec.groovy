@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding
 
 import com.fasterxml.jackson.annotation.JsonCreator
 import graphql.schema.DataFetchingEnvironment
+import io.micronaut.core.annotation.AccessorsStyle
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
@@ -24,6 +25,7 @@ import io.micronaut.core.beans.BeanConstructor
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.MappedCreator
 import io.micronaut.graphql.ReplacedCreator
+import io.micronaut.graphql.WithPackageScopedGetter
 import io.micronaut.security.annotation.Secured
 import jakarta.annotation.Nonnull
 import jakarta.annotation.Nullable
@@ -229,6 +231,14 @@ class PropertyAccessSpec extends Specification {
         WithLazy             | "content"
         WithTrait            | "content"
         WithTraitOfUnderscores | "content"
+        // it takes the first letter after the prefix, or of the method, in lower case
+        WithOtherCase        | "content"
+        WithOtherCase        | "active"
+        WithOtherCase        | "name"
+        // the constant of an interface is a field of every class that implements it
+        WithRestrictedConstant | "content"
+        // the introspection of a type may have other getters
+        WithReadPrefix       | "content"
     }
 
     void "a method that takes another argument, or that a property only starts with the name of, restricts nothing: #property"() {
@@ -259,7 +269,10 @@ class PropertyAccessSpec extends Specification {
         where:
         type << [LockedWithFieldOfOtherName, LockedWithFieldOfDollar, LockedWithFieldOfGetter, LockedWithOtherGetter,
                  LockedWithHiddenField, LockedWithComponentOfGetter, LockedWithOtherSignature, LockedWithConstant,
-                 LockedWithHiddenFieldOnly, LockedWithFieldBesideInheritedGetter, LockedWithFieldThatHidesAnother]
+                 LockedWithHiddenFieldOnly, LockedWithFieldBesideInheritedGetter, LockedWithFieldThatHidesAnother,
+                 LockedWithOverriddenGetter, LockedWithGetterOfProtectedField, LockedWithOtherCase, LockedWithStaticOfInterface,
+                 LockedWithPackageScopedGetter, LockedWithPrivateGetter, LockedWithStaticField, LockedWithInheritedPublicField,
+                 LockedWithStaticGetter, LockedWithLowerCaseGetter]
     }
 
     void "what a property is read from permits everyone to read it, also if the type is restricted: #type.simpleName.#property"() {
@@ -274,13 +287,25 @@ class PropertyAccessSpec extends Specification {
         LockedWithPermissions | "ofField"
         LockedWithPermissions | "ofFieldOnly"
         LockedWithPermissions | "ofSuperclass"
-        LockedWithPermissions | "ofProtectedField"
         LockedWithPermissions | "ofProtectedFieldOnly"
+        LockedWithPermissions | "ofSuperclassBehindInterface"
+        LockedWithPermissions | "ofPrivateGetter"
+        LockedWithPermissions | "ofStatic"
+        LockedWithPermissions | "ofEmpty"
+        LockedWithPermissions | "ofOpen"
         LockedWithPermissions | "ofInterface"
         LockedWithPermissions | "ofAnonymous"
         LockedWithPermissions | "ofActive"
         LockedRecord          | "ofComponent"
         LockedRecord          | "ofAccessor"
+    }
+
+    void "a method that no property is read with restricts none: #property"() {
+        expect:
+        !PropertyAccess.isRestricted(WithMethodsThatReadNothing, property)
+
+        where:
+        property << ["empty", "open", "land"]
     }
 
     void "the field of another name restricts a property only if Groovy gives it that name: #type.simpleName"() {
@@ -987,6 +1012,61 @@ class PropertyAccessSpec extends Specification {
         String label = "label"
     }
 
+    static class WithOtherCase {
+        String label = "label"
+
+        // has no upper case of a single letter
+        private String ßX = "label"
+
+        @AdminOnly
+        String getcontent() { "gold" }
+
+        @AdminOnly
+        boolean isactive() { true }
+
+        @AdminOnly
+        String Name() { "gold" }
+    }
+
+    static interface RestrictedConstant {
+        @AdminOnly
+        String content = "gold"
+    }
+
+    static class WithRestrictedConstant implements RestrictedConstant {
+        String label = "label"
+    }
+
+    static interface Readable {
+        @AdminOnly
+        String readContent()
+    }
+
+    @AccessorsStyle(readPrefixes = ["read", ""])
+    static class WithReadPrefix implements Readable {
+        String label = "label"
+
+        @Override
+        String readContent() { "gold" }
+    }
+
+    static class WithMethodsThatReadNothing {
+        boolean isEmpty() { true }
+
+        @AdminOnly
+        static WithMethodsThatReadNothing empty() { new WithMethodsThatReadNothing() }
+
+        boolean isOpen() { true }
+
+        @AdminOnly
+        void open() { }
+
+        String getLand() { "land" }
+
+        @AdminOnly
+        String island() { "gold" }
+    }
+
     static class WithFieldOfOtherName {
         @AdminOnly
         private String audit__content = "gold"
@@ -1117,6 +1197,118 @@ class PropertyAccessSpec extends Specification {
         String getContent(DataFetchingEnvironment environment) { "straw" }
     }
 
+    static class WithPermittedField {
+        @Everyone
+        private String content = "straw"
+
+        String getContent() { content }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithOverriddenGetter extends WithPermittedField {
+        @Everyone
+        String getLabel() { "label" }
+
+        @Override
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithGetterOfProtectedField extends WithContentOfAnyone {
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithOtherCase {
+        @Everyone
+        String getLabel() { "label" }
+
+        @Everyone
+        String getContent() { "straw" }
+
+        String Content() { "gold" }
+    }
+
+    static interface WithStaticGetter {
+        @Everyone
+        static String getContent() { "straw" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithStaticOfInterface implements WithStaticGetter {
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithPackageScopedGetter extends WithPackageScopedGetter {
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    static class WithPrivateGetter {
+        private String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithPrivateGetter extends WithPrivateGetter {
+        @Everyone
+        private String content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithStaticField extends WithContentOfAnyone {
+        private static String content = "gold"
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithStaticGetter {
+        @Everyone
+        private String content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        static String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithLowerCaseGetter {
+        @Everyone
+        private String content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getcontent() { "gold" }
+    }
+
+    static class WithPublicField {
+        public String content = "gold"
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithInheritedPublicField extends WithPublicField {
+        @Everyone
+        private String content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
     static interface WithConstant {
         @Everyone
         String content = "straw"
@@ -1135,21 +1327,46 @@ class PropertyAccessSpec extends Specification {
         protected String ofProtectedFieldOnly = "straw"
 
         @Everyone
-        protected String ofProtectedField = "straw"
-
-        @Everyone
         private String ofSuperclass = "straw"
 
         String getOfSuperclass() { ofSuperclass }
+
+        @Everyone
+        private String ofSuperclassBehindInterface = "straw"
+
+        String getOfSuperclassBehindInterface() { ofSuperclassBehindInterface }
     }
 
     static interface Permitted {
         @Everyone
         String getOfInterface()
+
+        String getOfSuperclassBehindInterface()
+    }
+
+    static abstract class WithInterface extends WithPermissions implements Permitted {
     }
 
     @RolesAllowed("ADMIN")
-    static class LockedWithPermissions extends WithPermissions implements Permitted {
+    static class LockedWithPermissions extends WithInterface implements Permitted {
+        @Everyone
+        private String getOfPrivateGetter() { "straw" }
+
+        @Everyone
+        static String ofStatic = "straw"
+
+        @Everyone
+        boolean isOfEmpty() { true }
+
+        private String ofGetter() { "straw" }
+
+        static LockedWithPermissions ofEmpty() { new LockedWithPermissions() }
+
+        @Everyone
+        boolean isOfOpen() { true }
+
+        void ofOpen() { }
+
         @Everyone
         String ofField = "straw"
 
@@ -1161,8 +1378,6 @@ class PropertyAccessSpec extends Specification {
 
         @Everyone
         String getOfEnvironment(DataFetchingEnvironment environment) { "straw" }
-
-        String getOfProtectedField() { ofProtectedField }
 
         @Override
         String getOfInterface() { "straw" }

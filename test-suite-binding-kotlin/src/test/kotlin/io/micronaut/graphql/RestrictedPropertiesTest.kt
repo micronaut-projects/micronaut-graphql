@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql
 
+import example.kotlin.Attic
 import example.kotlin.Bag
 import example.kotlin.Barrel
 import example.kotlin.Basket
@@ -22,11 +23,13 @@ import example.kotlin.Bin
 import example.kotlin.Binder
 import example.kotlin.Box
 import example.kotlin.Bucket
+import example.kotlin.Cabinet
 import example.kotlin.Can
 import example.kotlin.Capsule
 import example.kotlin.Carton
 import example.kotlin.Cask
 import example.kotlin.Casket
+import example.kotlin.Cellar
 import example.kotlin.Code
 import example.kotlin.Coffer
 import example.kotlin.Compartment
@@ -41,19 +44,23 @@ import example.kotlin.Folder
 import example.kotlin.Gate
 import example.kotlin.Hamper
 import example.kotlin.Hatbox
+import example.kotlin.Hutch
 import example.kotlin.Jar
 import example.kotlin.Jug
 import example.kotlin.Keg
 import example.kotlin.Lamp
+import example.kotlin.Larder
 import example.kotlin.Letter
 import example.kotlin.Locker
 import example.kotlin.Packet
 import example.kotlin.Pan
 import example.kotlin.Pannier
+import example.kotlin.Pantry
 import example.kotlin.Parcel
 import example.kotlin.Pitcher
 import example.kotlin.Pot
 import example.kotlin.Pouch
+import example.kotlin.Reticule
 import example.kotlin.Safe
 import example.kotlin.Scale
 import example.kotlin.Strongbox
@@ -61,6 +68,7 @@ import example.kotlin.Switch
 import example.kotlin.Tin
 import example.kotlin.Treasury
 import example.kotlin.Trunk
+import example.kotlin.Vault
 import example.kotlin.Vial
 import example.kotlin.Warehouse
 import graphql.GraphQL
@@ -90,9 +98,11 @@ class RestrictedPropertiesTest {
         Bag("label"), Basket("label"), Bucket("label", GOLD), Bin("label"), Box("label", GOLD), Carton("label", GOLD), Safe("label", GOLD),
         Vial("label", Code(GOLD)), Flask("label", GOLD), Drawer("label"), Jar("label", GOLD), Pot("label", GOLD),
         Switch("label", true), Lamp("label", true), Flagon("label"), Pitcher("label"), Cask("label"), Crock("label", GOLD),
-        Jug("label", GOLD), Keg("label", GOLD), Hamper("label"), Hatbox("label").apply { content = GOLD }, Pannier(1),
+        Jug("label", GOLD), Keg("label", GOLD), Hamper("label"), Hatbox("label").apply { content = GOLD }, Pannier(1), Hutch("label"),
+        // it is on the property of a companion object
+        Larder("label"), Cellar("label"), Pantry("label"), Attic("label"),
         // it is on the type, and another member has one that permits everyone
-        Coffer("label", GOLD), Strongbox("label"), Casket("label"), Treasury("label", "label", GOLD)
+        Coffer("label", GOLD), Strongbox("label"), Casket("label"), Treasury("label", "label", GOLD), Vault("label")
     )
 
     @Test
@@ -106,7 +116,7 @@ class RestrictedPropertiesTest {
             Safe("label", GOLD), Vial("label", Code(GOLD)), Flask("label", GOLD), Drawer("label"), Jar("label", GOLD), Pot("label", GOLD),
             Switch("label", true), Lamp("label", true), Flagon("label"), Pitcher("label"), Cask("label"), Crock("label", GOLD),
             Jug("label", GOLD), Keg("label", GOLD), Hatbox("label").apply { content = GOLD }, Coffer("label", GOLD), Strongbox("label"),
-            Casket("label"), Creel("label"), Tin("label", GOLD), Can("label", GOLD), Pan("label"),
+            Casket("label"), Vault("label"), Creel("label"), Hutch("label"), Larder("label"), Cellar("label"), Pantry("label"), Attic("label"), Reticule("label"), Tin("label", GOLD), Can("label", GOLD), Pan("label"),
             // the introspection describes every constructor, so it has the names of their parameters
             Pouch("label", GOLD))
 
@@ -131,13 +141,15 @@ class RestrictedPropertiesTest {
     fun aRestrictedGetterRestrictsItsOwnPropertyOnly() {
         assertTrue(PropertyAccess.isRestricted(Etui::class.java, "élan")) { "Kotlin does not capitalize its first letter" }
         assertFalse(PropertyAccess.isRestricted(Etui::class.java, "label"))
+        assertTrue(PropertyAccess.isRestricted(Reticule::class.java, "élan"))
         assertTrue(PropertyAccess.isRestricted(Gate::class.java, "isLocked"))
         assertFalse(PropertyAccess.isRestricted(Gate::class.java, "open"))
+        assertFalse(PropertyAccess.isRestricted(Cabinet::class.java, "motto"))
     }
 
     @Test
     fun aPropertyOfARestrictedTypeIsReadIfItsOwnAnnotationPermitsIt() {
-        val permitted = listOf("ofGetter", "ofField", "ofProperty", "ofInternal", "ofCode")
+        val permitted = listOf("ofGetter", "ofField", "ofProperty", "ofInternal", "ofPrivate", "ofCode")
 
         assertEquals(permitted, permitted.filter { read(Treasury("label", "label", GOLD), it) == "label" })
     }
@@ -154,7 +166,7 @@ class RestrictedPropertiesTest {
         val type = if (source is Switch || source is Lamp) "Boolean" else "String"
         val definitions = SchemaParser().parse("""
             type Query { item: Item }
-            type Item { ${listOf("ofGetter", "ofField", "ofProperty", "ofInternal", "ofCode").joinToString(" ") { "$it: String" }}
+            type Item { ${listOf("ofGetter", "ofField", "ofProperty", "ofInternal", "ofPrivate", "ofCode").joinToString(" ") { "$it: String" }}
                 label: String body: String content: $type getContent: $type isContent: $type }
         """)
         val schema = SchemaGenerator().makeExecutableSchema(definitions, wiring)
