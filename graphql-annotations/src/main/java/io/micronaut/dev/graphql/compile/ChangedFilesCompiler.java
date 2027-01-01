@@ -126,13 +126,13 @@ public final class ChangedFilesCompiler {
     /**
      * @param option A processor option that names a directory, absolute or relative to the project directory
      * @param unless Another processor option, with which the processor may not read the directory
-     * @param value The value of the other option with which it does not
+     * @param value The value of the other option with which it does not, which the processor reads without the spaces around it
      * @return The directories that the option names for the sources of the application, except those of a language whose
      * other option has the value
      */
     public Set<Path> directories(String option, String unless, String value) {
         return Stream.of(SourceKind.values())
-            .filter(kind -> values(kind, unless).noneMatch(value::equals))
+            .filter(kind -> values(kind, unless).map(String::trim).noneMatch(value::equals))
             .flatMap(kind -> directories(kind, option))
             .collect(Collectors.toCollection(LinkedHashSet::new));
     }

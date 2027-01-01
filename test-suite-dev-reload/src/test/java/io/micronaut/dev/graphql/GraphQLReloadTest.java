@@ -1063,6 +1063,36 @@ class GraphQLReloadTest {
     }
 
     @Test
+    void theFileThatASchemaFileBecameALinkToIsAppliedInPlace() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("graphql.schema.locations", "classpath:" + SCHEMA_FILE);
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA);
+            harness.property("micronaut.server.port", "-1");
+            harness.source("example.Book", BOOK);
+            harness.source("example.BookApi", BOOK_API.formatted("one"));
+            harness.start();
+            int generation = harness.generation();
+            // the links are looked for when another file changes, and there is none yet
+            harness.resource("static/site.css", "body { }");
+            harness.reload();
+            assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+
+            Path schema = project.resolve("src/main/resources").resolve(SCHEMA_FILE);
+            Files.delete(schema);
+            Path shared = linkSchemaFile(harness, "shared/book.sdl");
+            harness.runtime().changed(Set.of(schema), Set.of());
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+
+            Files.writeString(shared, BOOK_SCHEMA_WITH_PAGES);
+            harness.runtime().changed(Set.of(shared), Set.of());
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            assertEquals(generation, harness.generation());
+        }
+    }
+
+    @Test
     void theFileThatASchemaFileTheApplicationParsesIsALinkToIsAppliedInPlace() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.property("graphql.schema.locations", "classpath:" + SCHEMA_FILE);
@@ -1127,9 +1157,9 @@ class GraphQLReloadTest {
     @Test
     void aSchemaFileAddedToAModuleThatIsSetToBeCodeFirstIsNotCompiled() throws Exception {
         ListAppender<ILoggingEvent> appender = attachAppender();
-        // the directory that the other option names is not read either
+        // the directory that the other option names is not read either, and the processor trims the mode
         try (ReloadHarness harness = startCompiledByTheBuildTool(
-                "-Amicronaut.graphql.schema.mode=code-first,-Amicronaut.graphql.schema.dir=src/main/resources/sdl")) {
+                "-Amicronaut.graphql.schema.mode= code-first,-Amicronaut.graphql.schema.dir=src/main/resources/sdl")) {
             int generation = harness.generation();
             harness.resource(SCHEMA_FILE, BOOK_SCHEMA);
             harness.resource("sdl/schema.graphqls", BOOK_SCHEMA);

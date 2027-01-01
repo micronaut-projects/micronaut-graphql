@@ -16,13 +16,16 @@
 package io.micronaut.dev.graphql.compile;
 
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Stream;
 
 /**
  * Follows the symbolic links by which the annotation processor may read a file: the development runtime tells of a change
@@ -73,12 +76,13 @@ public final class SymbolicLinks {
         if (!Files.isDirectory(directory)) {
             return List.of();
         }
-        try (Stream<Path> paths = Files.walk(directory)) {
-            return paths.filter(Files::isSymbolicLink).toList();
-        } catch (IOException | UncheckedIOException _) {
+        Links links = new Links();
+        try {
+            Files.walkFileTree(directory, links);
+        } catch (IOException _) {
             // deleted since
-            return List.of();
         }
+        return List.copyOf(links.found);
     }
 
     private static Path follow(Path path, int links) {
@@ -102,6 +106,31 @@ public final class SymbolicLinks {
                 }
             }
             return real;
+        }
+    }
+
+    /**
+     * Finds the links, whatever was deleted meanwhile or cannot be read.
+     */
+    private static final class Links extends SimpleFileVisitor<Path> {
+        private final List<Path> found = new ArrayList<>();
+
+        @Override
+        public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+            if (attributes.isSymbolicLink()) {
+                found.add(file);
+            }
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult visitFileFailed(Path file, IOException e) {
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult postVisitDirectory(Path directory, @Nullable IOException e) {
+            return FileVisitResult.CONTINUE;
         }
     }
 }

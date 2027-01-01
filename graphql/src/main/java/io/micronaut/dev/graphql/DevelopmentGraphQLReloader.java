@@ -223,6 +223,7 @@ final class DevelopmentGraphQLReloader {
      * The resource roots of every kind, as the watches tell them.
      */
     private final Set<Path> roots = ConcurrentHashMap.newKeySet();
+    private final SchemaLinks links = new SchemaLinks(DevelopmentGraphQLReloader::isSchemaFile);
 
     /**
      * @param beanContext The context, watched when it can be
@@ -254,7 +255,9 @@ final class DevelopmentGraphQLReloader {
     private void onResourceChange(ResourceChange change) {
         roots.addAll(change.roots());
         if (!change.initial()) {
-            List<Path> files = schemaFiles(Stream.concat(change.changed().stream(), change.removed().stream()).toList());
+            List<Path> resources = Stream.concat(change.changed().stream(), change.removed().stream()).toList();
+            links.update(resources);
+            List<Path> files = schemaFiles(resources);
             if (!files.isEmpty()) {
                 onSchemaChange(files);
             }
@@ -268,10 +271,12 @@ final class DevelopmentGraphQLReloader {
         if (resources.stream().allMatch(DevelopmentGraphQLReloader::isSchemaFile)) {
             return resources;
         }
-        // looked for once for all the files, of which there may be many
-        Set<Path> targets = Stream.concat(roots.stream(), optionDirectories().stream())
+        // the watches do not tell of the links of a schema directory outside the resource roots, which holds little else
+        Stream<Path> unwatched = optionDirectories().stream()
+            .filter(directory -> roots.stream().noneMatch(directory::startsWith))
             .flatMap(directory -> SymbolicLinks.in(directory).stream())
-            .filter(DevelopmentGraphQLReloader::isSchemaFile)
+            .filter(DevelopmentGraphQLReloader::isSchemaFile);
+        Set<Path> targets = Stream.concat(links.in(roots).stream(), unwatched)
             .map(SymbolicLinks::follow)
             .collect(Collectors.toSet());
         return resources.stream()
