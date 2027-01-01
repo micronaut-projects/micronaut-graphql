@@ -150,6 +150,14 @@ final class KotlinClasses {
     }
 
     /**
+     * @param method the name of a method
+     * @return whether it is only there for the annotations of a property
+     */
+    static boolean isOfAnnotations(String method) {
+        return method.endsWith(ANNOTATIONS);
+    }
+
+    /**
      * @param property the name of a property
      * @return the name that Kotlin gives its getter, unless it is told another one
      */

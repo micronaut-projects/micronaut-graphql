@@ -315,6 +315,23 @@ class Larder(val label: String) {
     }
 }
 
+class Scullery(val label: String) {
+    companion object {
+        @get:OnlyAdmins
+        @get:JvmName("fetchContent")
+        val content: String = "gold"
+    }
+}
+
+class Loft(val label: String) {
+    companion object {
+        @JvmStatic
+        @OnlyAdmins
+        val content: String
+            get() = "gold"
+    }
+}
+
 class Attic(val label: String) {
     @OnlyAdmins
     companion object {
@@ -338,7 +355,33 @@ interface Stocked {
     }
 }
 
+@ReflectiveAccess
 class Pantry(val label: String) : Stocked
+
+open class Cupboard {
+    companion object {
+        @OnlyAdmins
+        val label: String = "gold"
+    }
+}
+
+@ReflectiveAccess
+class Dumbwaiter(val label: String) : Cupboard()
+
+class Niche(@JvmField val label: String) {
+    companion object {
+        @OnlyAdmins
+        val label: String
+            get() = "gold"
+    }
+}
+
+class Bureau(private val label: String) {
+    fun label(): String = label
+
+    @OnlyAdmins
+    fun describe(): String = "gold"
+}
 
 class Cabinet(val label: String) {
     @OnlyAdmins
@@ -406,6 +449,93 @@ open class Dresser {
 @OnlyAdmins
 class Casket(@get:Everyone val label: String) : Dresser() {
     fun getContent(): String = "gold"
+}
+
+@OnlyAdmins
+class Reliquary(@get:Everyone val label: String, private val content: String) : Dresser() {
+    fun length() = content.length
+}
+
+@OnlyAdmins
+class Tabernacle(@get:Everyone val label: String) {
+    val content: String = "gold"
+
+    companion object {
+        @field:Everyone
+        val content: String = "straw"
+    }
+}
+
+abstract class Lined<T>(@field:Everyone val label: T)
+
+interface Labelled {
+    val label: String
+}
+
+@OnlyAdmins
+class Ark : Lined<String>("label"), Labelled {
+    val content: String = "gold"
+}
+
+@OnlyAdmins
+class Beacon {
+    @get:Everyone
+    val isContent: Boolean = true
+
+    @get:Everyone
+    val label: String = "label"
+
+    companion object {
+        @JvmStatic
+        val content: String = "gold"
+    }
+}
+
+@OnlyAdmins
+@Introspected(annotationMetadata = false)
+class Lighthouse(@get:Everyone val label: String) {
+    @get:Everyone
+    val isLit: Boolean = true
+}
+
+@OnlyAdmins
+class Chalice {
+    @field:Everyone
+    @Deprecated("Kotlin gives this annotation to a method of its own")
+    @JvmField
+    val label: String = "label"
+
+    val content: String = "gold"
+}
+
+interface Inscribed {
+    @Everyone
+    val label: String
+}
+
+@OnlyAdmins
+class Monstrance(override val label: String) : Inscribed {
+    fun getContent(): String = "gold"
+
+    @Everyone
+    fun getContent(level: Int): String = "straw $level"
+}
+
+@OnlyAdmins
+class Shrine {
+    @get:Everyone
+    val label: String = lazy { "label" }.value
+
+    val content: String = "gold"
+}
+
+@OnlyAdmins
+object Sanctum {
+    @JvmStatic
+    @Everyone
+    val label: String = "label"
+
+    val content: String = "gold"
 }
 
 open class Shelf {
