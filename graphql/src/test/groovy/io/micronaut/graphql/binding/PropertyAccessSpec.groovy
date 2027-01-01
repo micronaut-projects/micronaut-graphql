@@ -24,8 +24,10 @@ import io.micronaut.core.beans.BeanConstructor
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.MappedCreator
 import io.micronaut.graphql.ReplacedCreator
+import io.micronaut.security.annotation.Secured
 import jakarta.annotation.Nonnull
 import jakarta.annotation.Nullable
+import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 import jakarta.json.bind.annotation.JsonbCreator
 import org.bson.codecs.pojo.annotations.BsonCreator
@@ -226,6 +228,7 @@ class PropertyAccessSpec extends Specification {
         // Groovy gives the annotation to the field only, and the field another name
         WithLazy             | "content"
         WithTrait            | "content"
+        WithTraitOfUnderscores | "content"
     }
 
     void "a method that takes another argument, or that a property only starts with the name of, restricts nothing: #property"() {
@@ -246,6 +249,46 @@ class PropertyAccessSpec extends Specification {
     void "an annotation whose value is an array of others that it is not the container of restricts nothing"() {
         expect:
         !PropertyAccess.isRestricted(WithListOfAnnotations, "content")
+    }
+
+    void "what only looks like a part of a property permits nobody to read it, if the type is restricted: #type.simpleName"() {
+        expect:
+        PropertyAccess.isRestricted(type, "content")
+        !PropertyAccess.isRestricted(type, "label")
+
+        where:
+        type << [LockedWithFieldOfOtherName, LockedWithFieldOfDollar, LockedWithFieldOfGetter, LockedWithOtherGetter,
+                 LockedWithHiddenField, LockedWithComponentOfGetter, LockedWithOtherSignature, LockedWithConstant,
+                 LockedWithHiddenFieldOnly, LockedWithFieldBesideInheritedGetter, LockedWithFieldThatHidesAnother]
+    }
+
+    void "what a property is read from permits everyone to read it, also if the type is restricted: #type.simpleName.#property"() {
+        expect:
+        !PropertyAccess.isRestricted(type, property)
+        PropertyAccess.isRestricted(type, "content")
+
+        where:
+        type                  | property
+        LockedWithPermissions | "ofGetter"
+        LockedWithPermissions | "ofEnvironment"
+        LockedWithPermissions | "ofField"
+        LockedWithPermissions | "ofFieldOnly"
+        LockedWithPermissions | "ofSuperclass"
+        LockedWithPermissions | "ofProtectedField"
+        LockedWithPermissions | "ofProtectedFieldOnly"
+        LockedWithPermissions | "ofInterface"
+        LockedWithPermissions | "ofAnonymous"
+        LockedWithPermissions | "ofActive"
+        LockedRecord          | "ofComponent"
+        LockedRecord          | "ofAccessor"
+    }
+
+    void "the field of another name restricts a property only if Groovy gives it that name: #type.simpleName"() {
+        expect:
+        !PropertyAccess.isRestricted(type, "content")
+
+        where:
+        type << [WithFieldOfOtherName, WithFieldOfOtherTrait, WithFieldOfDollar]
     }
 
     void "a restriction may be what a processor makes of the annotation of a method's parameter"() {
@@ -940,6 +983,213 @@ class PropertyAccessSpec extends Specification {
         String label = "label"
     }
 
+    static class WithTraitOfUnderscores implements Contained__Twice {
+        String label = "label"
+    }
+
+    static class WithFieldOfOtherName {
+        @AdminOnly
+        private String audit__content = "gold"
+
+        String getContent() { "straw" }
+    }
+
+    static class WithFieldOfOtherTrait implements Empty {
+        @AdminOnly
+        private String io_micronaut_graphql_binding_Contained__content = "gold"
+
+        String getContent() { "straw" }
+    }
+
+    static class WithFieldOfDollar {
+        private String content = "straw"
+
+        @AdminOnly
+        private String $content = "gold"
+
+        String getContent() { content }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithFieldOfOtherName {
+        @Everyone
+        private String audit__content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithFieldOfDollar {
+        @Everyone
+        private String $content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithFieldOfGetter {
+        @Everyone
+        private boolean isContent = true
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithOtherGetter {
+        @Everyone
+        String getLabel() { "label" }
+
+        @Everyone
+        boolean isContent() { true }
+
+        String getContent() { "gold" }
+    }
+
+    static class WithHiddenField {
+        @Everyone
+        private String content = "straw"
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithHiddenField extends WithHiddenField {
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithHiddenFieldOnly extends WithHiddenField {
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    static class WithContentOfAnyone {
+        @Everyone
+        protected String content = "straw"
+    }
+
+    static class WithGetter {
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithFieldBesideInheritedGetter extends WithGetter {
+        @Everyone
+        protected String content = "straw"
+
+        @Everyone
+        String getLabel() { "label" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithFieldThatHidesAnother extends WithContentOfAnyone {
+        private String content = "gold"
+
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { content }
+    }
+
+    @RolesAllowed("ADMIN")
+    static record LockedWithComponentOfGetter(@Everyone String label, @Everyone boolean isContent) {
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithOtherSignature {
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+
+        @Everyone
+        String getContent(DataFetchingEnvironment environment) { "straw" }
+    }
+
+    static interface WithConstant {
+        @Everyone
+        String content = "straw"
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithConstant implements WithConstant {
+        @Everyone
+        String getLabel() { "label" }
+
+        String getContent() { "gold" }
+    }
+
+    static class WithPermissions {
+        @Everyone
+        protected String ofProtectedFieldOnly = "straw"
+
+        @Everyone
+        protected String ofProtectedField = "straw"
+
+        @Everyone
+        private String ofSuperclass = "straw"
+
+        String getOfSuperclass() { ofSuperclass }
+    }
+
+    static interface Permitted {
+        @Everyone
+        String getOfInterface()
+    }
+
+    @RolesAllowed("ADMIN")
+    static class LockedWithPermissions extends WithPermissions implements Permitted {
+        @Everyone
+        String ofField = "straw"
+
+        @Everyone
+        private String ofFieldOnly = "straw"
+
+        @Everyone
+        String getOfGetter() { "straw" }
+
+        @Everyone
+        String getOfEnvironment(DataFetchingEnvironment environment) { "straw" }
+
+        String getOfProtectedField() { ofProtectedField }
+
+        @Override
+        String getOfInterface() { "straw" }
+
+        @Secured("isAnonymous()")
+        String getOfAnonymous() { "straw" }
+
+        @Everyone
+        boolean isOfActive() { true }
+
+        String getContent() { "gold" }
+    }
+
+    @RolesAllowed("ADMIN")
+    static record LockedRecord(@Everyone String ofComponent, String ofAccessor, String content) {
+        @Everyone
+        String ofAccessor() { ofAccessor }
+    }
+
+    /**
+     * Unlike the annotation it is annotated with, it may be on a field.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @PermitAll
+    static @interface Everyone {
+    }
+
     static class WithOtherMethods {
         @AdminOnly
         private String land
@@ -1029,4 +1279,12 @@ class PropertyAccessSpec extends Specification {
 trait Contained {
     @PropertyAccessSpec.AdminOnly
     String content = "gold"
+}
+
+trait Contained__Twice {
+    @PropertyAccessSpec.AdminOnly
+    String content = "gold"
+}
+
+trait Empty {
 }

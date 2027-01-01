@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.ReflectiveAccess
 import io.micronaut.graphql.annotation.GraphQLName
+import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 
 // Types whose content only an administrator may read, each with the annotation somewhere else. Everyone
@@ -223,6 +224,8 @@ class Cask(val label: String) {
 class Crock(@JvmField val label: String, private val content: String) {
     @OnlyAdmins
     fun describe(): String = content
+
+    fun isLabelled(label: String) = this.label == label
 }
 
 class Jug(val label: String, private val content: String) {
@@ -255,3 +258,94 @@ class Switch(val label: String, @param:OnlyAdmins val isContent: Boolean)
 
 @Introspected
 class Lamp(val label: String, @field:OnlyAdmins val isContent: Boolean)
+
+// a getter with the name of a method that reads another property
+
+class Hamper(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("label")
+    val content: String = "gold"
+}
+
+// a field that others may set, whose getter Kotlin names otherwise
+
+class Hatbox(val label: String) {
+    @get:OnlyAdmins
+    @get:JvmName("fetchContent")
+    lateinit var content: String
+}
+
+// a getter with the name of that of another property, which has none
+
+class Pannier(private val count: Int) {
+    @get:OnlyAdmins
+    @get:JvmName("getCount")
+    val content: String = "gold"
+
+    fun isEmpty() = count == 0
+}
+
+// a field that others may set and that has no getter
+
+class Creel(@JvmField var label: String) {
+    @OnlyAdmins
+    fun describe(): String = "gold"
+}
+
+// a getter whose name Kotlin does not capitalize as others do
+
+class Etui(private val label: String, @get:OnlyAdmins val élan: String) {
+    fun isEmpty() = label.isEmpty()
+}
+
+// a getter with the name of its property, beside a field that has none
+
+class Gate(private val open: Boolean, @get:OnlyAdmins val isLocked: Boolean) {
+    fun isPassable() = if (open) "yes" else "no"
+}
+
+// a type that only an administrator may read, but for its label
+
+/**
+ * An annotation that permits everyone, wherever it is.
+ */
+@PermitAll
+annotation class Everyone
+
+@OnlyAdmins
+class Coffer(@get:Everyone val label: String, private val content: String) {
+    @Everyone
+    fun describe(): String = "a coffer"
+
+    fun length() = content.length
+}
+
+@OnlyAdmins
+class Strongbox(@field:Everyone val label: String) {
+    val content: String = "gold"
+
+    @field:Everyone
+    val isContent: Boolean = true
+}
+
+open class Dresser {
+    @Everyone
+    private val content: String = "straw"
+}
+
+@OnlyAdmins
+class Casket(@get:Everyone val label: String) : Dresser() {
+    fun getContent(): String = "gold"
+}
+
+@OnlyAdmins
+class Treasury(@get:Everyone val ofGetter: String, @field:Everyone val ofField: String, val content: String) {
+    @Everyone
+    val ofProperty: String = "label"
+
+    @Everyone
+    internal val ofInternal: String = "label"
+
+    @Everyone
+    val ofCode: Code = Code("label")
+}
