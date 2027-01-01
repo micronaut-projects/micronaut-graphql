@@ -19,3 +19,8 @@ dependencies {
     testImplementation(projects.micronautGraphqlClient)
     testImplementation(mn.micronaut.jackson.databind)
 }
+
+tasks.withType<JavaCompile>().configureEach {
+    // the processor reads the schemas of the clients from the project directory
+    inputs.dir("src/main/resources/graphql-client")
+}

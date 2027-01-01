@@ -47,6 +47,9 @@ class AccessAnnotationsFeatureSpec extends Specification {
         ByMetaAnnotation     | true
         OnEnvironmentGetter  | true
         Repeated             | true
+        // whose properties have their fields in the class itself
+        OnCompanion          | true
+        OfCompanion          | false
         // its supertypes are looked at for themselves
         Inheriting           | false
         OnMethodWithArgument | false
@@ -195,6 +198,23 @@ class AccessAnnotationsFeatureSpec extends Specification {
     static class Permitted {
         @PermitAll
         String getContent() { "straw" }
+    }
+
+    static class OnCompanion {
+        static final Companion Companion = new Companion()
+
+        static class Companion {
+            @RolesAllowed("ADMIN")
+            String getContent() { "gold" }
+        }
+    }
+
+    static class OfCompanion {
+        static final Companion Companion = new Companion()
+
+        static class Companion {
+            String getContent() { "straw" }
+        }
     }
 
     @OnlyManagers
