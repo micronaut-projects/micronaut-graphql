@@ -901,6 +901,15 @@ public final class PropertyAccess {
     }
 
     /**
+     * @param alias          an alias of a member of an annotation
+     * @param annotationType the type of that annotation
+     * @return the access that the annotation that it is for sets
+     */
+    static Access access(AliasFor alias, Class<? extends Annotation> annotationType) {
+        return aliased(alias, annotationType, new HashSet<>());
+    }
+
+    /**
      * Adds an annotation type and those that it is annotated with.
      */
     static void addTypes(Class<? extends Annotation> annotationType, Set<Class<?>> types) {

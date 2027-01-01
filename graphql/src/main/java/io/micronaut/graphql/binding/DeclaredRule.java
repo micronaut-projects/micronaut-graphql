@@ -98,12 +98,13 @@ final class DeclaredRule {
     }
 
     /**
-     * Adds what a member sets of other annotations.
+     * Adds what a member sets of access annotations, rather than of others, which say nothing about the access.
      *
      * @param aliased the names of those that it is set for, which an annotation of the annotation does not say then
      */
     private boolean addAliased(Annotation annotation, Method member, Set<String> aliased) {
-        List<AliasFor> aliases = aliases(member).toList();
+        List<AliasFor> aliases = aliases(member)
+                .filter(alias -> PropertyAccess.access(alias, annotation.annotationType()) != PropertyAccess.Access.NONE).toList();
         if (aliases.isEmpty()) {
             return true;
         }

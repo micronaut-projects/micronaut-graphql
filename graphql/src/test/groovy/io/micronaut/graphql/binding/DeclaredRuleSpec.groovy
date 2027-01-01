@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.binding
 
+import com.fasterxml.jackson.annotation.JsonProperty
 import io.micronaut.context.annotation.AliasFor
 import io.micronaut.security.annotation.Secured
 import jakarta.annotation.security.DenyAll
@@ -58,6 +59,7 @@ class DeclaredRuleSpec extends Specification {
         "byAliasSetToDefault"       | ADMIN
         "byAliasOfSameName"         | ADMIN
         "byAnnotationWithOwnAlias"  | ADMIN
+        "byAliasWithOtherAliases"   | ADMIN
         "byAliasLeftOutAlike"       | PERMIT
         "repeated"                  | ADMIN
         "annotatedWithItself"       | ADMIN
@@ -145,6 +147,8 @@ class DeclaredRuleSpec extends Specification {
         @SameName("ADMIN") void byAliasOfSameName() { }
 
         @Administrators(name = "a") void byAnnotationWithOwnAlias() { }
+
+        @NamedRoles(roles = "ADMIN", name = "a", reason = "b") void byAliasWithOtherAliases() { }
 
         @RolesAllowed("USER") @RuledByAnother("ADMIN") void byAliasOfAnotherValue() { }
 
@@ -266,6 +270,18 @@ class DeclaredRuleSpec extends Specification {
         String name() default ""
 
         String value() default ""
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface NamedRoles {
+        @AliasFor(annotation = RolesAllowed, member = "value")
+        String[] roles()
+
+        @AliasFor(annotation = JsonProperty, member = "value")
+        String name()
+
+        @AliasFor(annotationName = "example.Missing", member = "value")
+        String reason()
     }
 
     @Retention(RetentionPolicy.RUNTIME)

@@ -18,11 +18,13 @@ package example.security;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.GraphQLError;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.binding.PropertyAccess;
@@ -83,7 +85,9 @@ class IntrospectedAccessTest {
                 .execute(ExecutionInput.newExecutionInput(query)
                         .graphQLContext(Map.of(GraphQLRequest.class, GraphQLRequest.builder(query).build())).build());
         Object content = result.<Map<String, Object>>getData().get("content");
-        assertEquals(content == null ? 1 : 0, result.getErrors().size());
+        // a fetcher that fails gives no value either
+        assertEquals(content == null ? List.of(List.of("content")) : List.of(), result.getErrors().stream().map(GraphQLError::getPath).toList());
+        assertEquals(content == null ? List.of(GraphQLErrorType.FORBIDDEN) : List.of(), result.getErrors().stream().map(GraphQLError::getErrorType).toList());
         return content != null;
     }
 }
