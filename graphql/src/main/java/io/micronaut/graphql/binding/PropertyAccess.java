@@ -47,16 +47,12 @@ import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -158,11 +154,21 @@ public final class PropertyAccess {
             ImageAccessAnnotations.check();
         }
         Set<Class<?>> hierarchy = hierarchy(type);
-        Set<String> styled = styledGetters(hierarchy, propertyName);
-        return hierarchy.stream().anyMatch(current -> isRestrictedBy(current, propertyName, styled))
+        Property property = property(type, hierarchy, propertyName);
+        return hierarchy.stream().anyMatch(current -> isRestrictedBy(current, property))
                 // the annotation of a property takes precedence over an annotation of the type
                 || hierarchy.stream().anyMatch(current -> access(current) == Access.RESTRICTED)
-                        && !isPermitted(type, hierarchy, propertyName, styled);
+                        && !PropertyPermission.isPermitted(type, hierarchy, property);
+    }
+
+    private static Property property(Class<?> type, Set<Class<?>> hierarchy, String name) {
+        boolean introspected = BeanIntrospector.SHARED.findIntrospection(type)
+                .flatMap(introspection -> introspection.getProperty(name)).isPresent();
+        Property property = new Property(name, styledGetters(hierarchy, name), introspected, false);
+        boolean called = hierarchy.stream()
+                .flatMap(current -> ifRegistered(() -> declaredGetters(current, property).toList(), List.<Method>of()).stream())
+                .anyMatch(getter -> isCalled(getter, type, property));
+        return new Property(name, property.styled(), introspected, called);
     }
 
     /**
@@ -178,7 +184,7 @@ public final class PropertyAccess {
                 .collect(Collectors.toSet());
     }
 
-    private static String capitalize(String name) {
+    static String capitalize(String name) {
         return name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
     }
 
@@ -202,7 +208,7 @@ public final class PropertyAccess {
      * @return the names of the methods of the class that may read it, whose property may have the name of
      * its getter with what Kotlin adds to it
      */
-    private static Set<String> getters(String name, boolean kotlin) {
+    static Set<String> getters(String name, boolean kotlin) {
         Set<String> getters = getters(name);
         String declared = kotlin ? KotlinClasses.nameOf(name) : name;
         if (!declared.equals(name)) {
@@ -258,19 +264,23 @@ public final class PropertyAccess {
      * or a constructor parameter that a class itself declares, or on what Kotlin has of the property. What
      * only may be one of these restricts it too
      */
-    private static boolean isRestrictedBy(Class<?> type, String propertyName, Set<String> styled) {
+    private static boolean isRestrictedBy(Class<?> type, Property property) {
         return ifRegistered(() -> {
-            if (hasRestriction(declaredGetters(type, propertyName, styled))) {
+            if (hasRestriction(declaredGetters(type, property))) {
                 return true;
             }
+            if (type.isInterface() && property.called()) {
+                // a class has the constants of an interface as fields, which are not read then
+                return false;
+            }
             boolean kotlin = KotlinClasses.isKotlin(type);
-            Set<String> getters = getters(propertyName, kotlin);
+            Set<String> getters = getters(property.name(), kotlin);
+            List<Field> fields = Arrays.stream(type.getDeclaredFields()).filter(field -> isReadBy(getters, type, field, kotlin)).toList();
             return type.isRecord() && hasRestriction(Arrays.stream(recordComponents(type))
                             .filter(component -> isReadBy(getters, component.getName())))
-                    || Arrays.stream(type.getDeclaredFields())
-                            .filter(field -> isReadBy(getters, type, field, kotlin))
-                            .anyMatch(field -> access(field) == Access.RESTRICTED
-                                    || kotlin && (isRestrictedByCompanion(type, field) || isRestrictedByRenamedGetter(type, getters, field)))
+                    || hasRestriction(fields.stream())
+                    || kotlin && fields.stream().anyMatch(field -> !isOfCompanion(type, field) && isRestrictedByRenamedGetter(type, property, field))
+                    || kotlin && !property.called() && isRestrictedByCompanion(type, property, fields)
                     || isRestrictedByConstructor(type, getters);
         }, false);
     }
@@ -280,125 +290,95 @@ public final class PropertyAccess {
     }
 
     /**
-     * Whether everyone may read a property of a type that is restricted, as an access annotation of the
-     * property permits it. Only what the property is read from tells: each of its getters, with an
-     * annotation of its own, of one that it overrides, or of the field of its very name beside it, or
-     * without a getter that field. What only may belong to the property permits nobody, such as a field of
-     * another name, or one that the getter does not read, as a class overrides the getter beside it.
-     */
-    private static boolean isPermitted(Class<?> type, Set<Class<?>> hierarchy, String propertyName, Set<String> styled) {
-        Set<String> names = getters(propertyName, true);
-        names.addAll(styled);
-        Map<String, Access> getters = new HashMap<>();
-        Set<String> called = new HashSet<>();
-        List<Access> fields = new ArrayList<>();
-        for (Class<?> current : hierarchy) {
-            Field field = ifRegistered(() -> declaredField(current, propertyName), null);
-            Access ofField = field == null ? Access.NONE : access(field);
-            for (Method getter : calledGetters(current, propertyName, styled)) {
-                String signature = signature(type, getter);
-                boolean readsField = !current.isInterface() && called.add(signature) && mayReadField(getter, field, names);
-                getters.merge(signature, readsField ? access(getter).and(ofField) : access(getter), Access::and);
-            }
-            if (field != null && (current == type || !Modifier.isPrivate(field.getModifiers()))) {
-                fields.add(ofField);
-            }
-        }
-        Collection<Access> read = getters.isEmpty() ? fields : getters.values();
-        return !read.isEmpty() && read.stream().allMatch(access -> access == Access.PERMITTED);
-    }
-
-    /**
-     * @return what a getter has in common with those that it overrides, and with the method that has the
-     * annotations of its property in Kotlin. One that takes the environment is another method, and a
-     * method that cannot be overridden has nothing in common with any other
-     */
-    private static String signature(Class<?> type, Method getter) {
-        String name = KotlinClasses.annotatedBy(getter.getName());
-        int modifiers = getter.getModifiers();
-        boolean isInherited = Modifier.isPublic(modifiers) || Modifier.isProtected(modifiers)
-                || !Modifier.isPrivate(modifiers) && getter.getDeclaringClass().getPackage() == type.getPackage();
-        boolean isOverridden = isInherited && (!Modifier.isStatic(modifiers) || !name.equals(getter.getName()));
-        return name + getter.getParameterCount() + (isOverridden ? "" : getter.getDeclaringClass().getName());
-    }
-
-    private static List<Method> calledGetters(Class<?> type, String propertyName, Set<String> styled) {
-        return ifRegistered(() -> declaredGetters(type, propertyName, styled)
-                // GraphQL Java calls a method of the name of the property only if it is public
-                .filter(getter -> Modifier.isPublic(getter.getModifiers()) || !getter.getName().equals(propertyName)
-                        || styled.contains(propertyName))
-                .toList(), List.of());
-    }
-
-    /**
-     * @param names the names that a getter of the property has, without what Kotlin adds to it
-     * @return whether a getter may read the field of a property beside it, rather than something else: a
-     * static one does not, unless the field is, and neither may one of another name that GraphQL Java
-     * takes for a getter
-     */
-    private static boolean mayReadField(Method getter, @Nullable Field field, Set<String> names) {
-        return field != null && names.contains(KotlinClasses.nameOf(getter.getName()))
-                && (Modifier.isStatic(field.getModifiers()) || !Modifier.isStatic(getter.getModifiers())
-                        || !KotlinClasses.annotatedBy(getter.getName()).equals(getter.getName()));
-    }
-
-    private static @Nullable Field declaredField(Class<?> type, String name) {
-        return Arrays.stream(type.getDeclaredFields()).filter(field -> field.getName().equals(name)).findFirst().orElse(null);
-    }
-
-    /**
      * @return the methods that may read a property and that a class itself declares, and those that have
      * the annotations of the property in Kotlin
      */
-    private static Stream<Method> declaredGetters(Class<?> type, String propertyName, Set<String> styled) {
+    static Stream<Method> declaredGetters(Class<?> type, Property property) {
         boolean kotlin = KotlinClasses.isKotlin(type);
         Class<?> annotated = type.isInterface() ? ifRegistered(() -> KotlinClasses.defaultImpls(type), null) : null;
         List<Method> methods = Stream.concat(Arrays.stream(type.getDeclaredMethods()),
                         annotated == null ? Stream.empty() : Arrays.stream(annotated.getDeclaredMethods()))
-                .filter(method -> mayRead(method, propertyName))
+                .filter(method -> mayRead(method, property))
                 .toList();
         // GraphQL Java reads a property content with Content(), and, without any of these, with getcontent()
-        Set<String> names = getters(propertyName, kotlin);
-        names.add(capitalize(propertyName));
-        names.addAll(styled);
+        Set<String> names = getters(property.name(), kotlin);
+        names.add(capitalize(property.name()));
+        names.addAll(property.styled());
         List<Method> getters = methods.stream().filter(method -> isNamed(method, names, kotlin)).toList();
-        Set<String> others = Set.of("get" + propertyName, "is" + propertyName);
+        Set<String> others = Set.of("get" + property.name(), "is" + property.name());
         return getters.isEmpty() ? methods.stream().filter(method -> isNamed(method, others, kotlin)) : getters.stream();
     }
 
     /**
      * @return whether a method may read a property, if it has the name of a getter of it, or has the
-     * annotations of a property in Kotlin: it returns something, and GraphQL Java does not call a static
-     * one of the name of the property
+     * annotations of a property in Kotlin. GraphQL Java calls one that returns nothing, too, unlike an
+     * introspection, but not a static one of the name of the property, which may be that of a field
      */
-    private static boolean mayRead(Method method, String propertyName) {
+    private static boolean mayRead(Method method, Property property) {
         String name = method.getName();
-        return isGetter(method) && (!KotlinClasses.annotatedBy(name).equals(name)
-                || method.getReturnType() != void.class
-                        && !(Modifier.isStatic(method.getModifiers()) && (name.equals(propertyName) || name.equals(capitalize(propertyName)))));
+        if (!isGetter(method) || KotlinClasses.isOfAnnotations(name)) {
+            return isGetter(method);
+        }
+        if (Modifier.isStatic(method.getModifiers()) && (name.equals(property.name()) || name.equals(capitalize(property.name())))) {
+            return declaredField(method.getDeclaringClass(), property.name()) != null;
+        }
+        return method.getReturnType() != void.class || !property.introspected();
     }
 
     /**
+     * @param getter   a method that may read a property
+     * @param type     the type of the object
+     * @param property the property
+     * @return whether it is called, or another public one, rather than a field read, whatever the type of
+     * the property is in the schema, and also in a native image: {@code getContent()} or {@code content()},
+     * which GraphQL Java finds in something public. It calls {@code isContent()} only for a Boolean there
+     */
+    private static boolean isCalled(Method getter, Class<?> type, Property property) {
+        if (!isOfInstance(getter)) {
+            return false;
+        }
+        Class<?> declaring = getter.getDeclaringClass();
+        String name = getter.getName();
+        if (property.introspected()) {
+            return getter.getParameterCount() == 0
+                    && (!property.isAccessor(name) || declaring.isRecord() || property.styled().contains(name));
+        }
+        boolean found = Modifier.isPublic(type.getModifiers()) || Modifier.isPublic(declaring.getModifiers());
+        return found && (name.equals(property.getter()) || name.equals(property.name()) && getter.getParameterCount() == 0);
+    }
+
+    /**
+     * @return whether a method is public and is called on an instance
+     */
+    static boolean isOfInstance(Method method) {
+        return Modifier.isPublic(method.getModifiers()) && !Modifier.isStatic(method.getModifiers());
+    }
+
+    static @Nullable Field declaredField(Class<?> type, String name) {
+        return Arrays.stream(type.getDeclaredFields()).filter(field -> field.getName().equals(name)).findFirst().orElse(null);
+    }
+
+    /**
+     * @param declaring the class that declares the property: that of its field, or its companion object
      * @return whether an access annotation restricts a method of a Kotlin class that may be the getter of
      * a property with another name, which {@code @JvmName} gives it, and nothing tells at run time: one
      * that returns the type of its field, if the property has no getter by its own name, and that is not
      * the one that Kotlin gives another property. GraphQL Java reads the field then
      */
-    private static boolean isRestrictedByRenamedGetter(Class<?> type, Set<String> getters, Field field) {
-        Method[] methods = type.getDeclaredMethods();
-        if (isOfCompanion(type, field) || !mayHaveGetter(field, methods)) {
+    private static boolean isRestrictedByRenamedGetter(Class<?> declaring, Property property, Field field) {
+        Method[] methods = declaring.getDeclaredMethods();
+        if (!mayHaveGetter(field, methods)) {
             return false;
         }
         List<Method> candidates = Arrays.stream(methods)
                 .filter(method -> method.getParameterCount() == 0 && method.getReturnType() == field.getType()).toList();
         Set<String> getter = Set.of(KotlinClasses.getterOf(KotlinClasses.nameOf(field.getName())));
-        // a function of the name of the property is not its getter, but what is read if it is public
-        if (candidates.stream().anyMatch(method -> isNamed(method, getter, true)
-                || Modifier.isPublic(method.getModifiers()) && isNamed(method, getters, true))) {
+        // a function of the name of the property is not its getter, but what is read if it can be called
+        if (candidates.stream().anyMatch(method -> isNamed(method, getter, true) || isOfInstance(method) && method.getName().equals(property.name()))) {
             return false;
         }
         Set<String> names = candidates.stream().map(method -> KotlinClasses.nameOf(method.getName())).collect(Collectors.toSet());
-        for (Field other : type.getDeclaredFields()) {
+        for (Field other : field.getDeclaringClass().getDeclaredFields()) {
             if (!other.equals(field) && other.getType() == field.getType()) {
                 names.remove(KotlinClasses.getterOf(other.getName()));
             }
@@ -417,17 +397,25 @@ public final class PropertyAccess {
     }
 
     /**
-     * @return whether an access annotation restricts a property of the companion object of a Kotlin class,
-     * or the companion object, as the field is in the class itself, without the annotations of either
+     * @param fields the fields of a Kotlin class that a property may be read from
+     * @return whether an access annotation restricts a property of its companion object, or that object,
+     * as the class itself has the field, or a static getter, without the annotations of either
      */
-    private static boolean isRestrictedByCompanion(Class<?> type, Field field) {
-        String name = KotlinClasses.nameOf(field.getName());
-        return isOfCompanion(type, field) && hasRestriction(companions(type)
-                .flatMap(companion -> hierarchy(companion).stream())
-                .flatMap(declaring -> Stream.concat(Stream.of(declaring), declaredGetters(declaring, name, Set.of()))));
+    private static boolean isRestrictedByCompanion(Class<?> type, Property property, List<Field> fields) {
+        List<Field> ofCompanion = fields.stream().filter(field -> isOfCompanion(type, field)).toList();
+        if (ofCompanion.isEmpty() && declaredGetters(type, property)
+                .noneMatch(getter -> Modifier.isStatic(getter.getModifiers()) && !KotlinClasses.isOfAnnotations(getter.getName()))) {
+            return false;
+        }
+        return companions(type).anyMatch(companion -> hasRestriction(hierarchy(companion).stream()
+                        .flatMap(declaring -> Stream.concat(Stream.of(declaring), declaredGetters(declaring, property))))
+                || ofCompanion.stream().anyMatch(field -> isRestrictedByRenamedGetter(companion, property, field)));
     }
 
-    private static boolean isOfCompanion(Class<?> type, Field field) {
+    /**
+     * @return whether a field of a class is that of a property of its Kotlin companion object
+     */
+    static boolean isOfCompanion(Class<?> type, Field field) {
         return Modifier.isStatic(field.getModifiers()) && companions(type).findAny().isPresent();
     }
 
@@ -436,7 +424,7 @@ public final class PropertyAccess {
      * @param otherwise the result if the class is not registered in a native image, as it has no access
      *                  annotation then
      */
-    private static <T extends @Nullable Object> T ifRegistered(Supplier<T> lookup, T otherwise) {
+    static <T extends @Nullable Object> T ifRegistered(Supplier<T> lookup, T otherwise) {
         try {
             return lookup.get();
         } catch (LinkageError e) {
@@ -824,5 +812,31 @@ public final class PropertyAccess {
      */
     public @Nullable DataFetcherResult<Object> check(@Nullable GraphQLRolesResolver rolesResolver, DataFetchingEnvironment environment) {
         return SecuredDataFetcher.check(rule, rolesResolver, environment);
+    }
+
+    /**
+     * A property that is looked for.
+     *
+     * @param name         its name
+     * @param styled       the names of its getters if the type sets other prefixes than {@code get}
+     * @param introspected whether the introspection of the type reads it, rather than GraphQL Java
+     * @param called       whether a public getter is called for sure, rather than a field read
+     */
+    record Property(String name, Set<String> styled, boolean introspected, boolean called) {
+
+        /**
+         * @return the name of the getter that GraphQL Java calls for a property of any type
+         */
+        String getter() {
+            return "get" + capitalize(name);
+        }
+
+        /**
+         * @return whether a method has the name of the property, unless that is the one of its getter, as
+         * Kotlin has for the property {@code isActive}
+         */
+        boolean isAccessor(String method) {
+            return method.equals(name) && !method.equals(KotlinClasses.getterOf(name));
+        }
     }
 }

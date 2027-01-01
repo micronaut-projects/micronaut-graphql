@@ -15,14 +15,17 @@
  */
 package io.micronaut.graphql
 
+import example.kotlin.Ark
 import example.kotlin.Attic
 import example.kotlin.Bag
 import example.kotlin.Barrel
 import example.kotlin.Basket
+import example.kotlin.Beacon
 import example.kotlin.Bin
 import example.kotlin.Binder
 import example.kotlin.Box
 import example.kotlin.Bucket
+import example.kotlin.Bureau
 import example.kotlin.Cabinet
 import example.kotlin.Can
 import example.kotlin.Capsule
@@ -30,12 +33,14 @@ import example.kotlin.Carton
 import example.kotlin.Cask
 import example.kotlin.Casket
 import example.kotlin.Cellar
+import example.kotlin.Chalice
 import example.kotlin.Code
 import example.kotlin.Coffer
 import example.kotlin.Compartment
 import example.kotlin.Creel
 import example.kotlin.Crock
 import example.kotlin.Drawer
+import example.kotlin.Dumbwaiter
 import example.kotlin.Envelope
 import example.kotlin.Etui
 import example.kotlin.Flagon
@@ -51,7 +56,11 @@ import example.kotlin.Keg
 import example.kotlin.Lamp
 import example.kotlin.Larder
 import example.kotlin.Letter
+import example.kotlin.Lighthouse
 import example.kotlin.Locker
+import example.kotlin.Loft
+import example.kotlin.Monstrance
+import example.kotlin.Niche
 import example.kotlin.Packet
 import example.kotlin.Pan
 import example.kotlin.Pannier
@@ -60,11 +69,16 @@ import example.kotlin.Parcel
 import example.kotlin.Pitcher
 import example.kotlin.Pot
 import example.kotlin.Pouch
+import example.kotlin.Reliquary
 import example.kotlin.Reticule
 import example.kotlin.Safe
+import example.kotlin.Sanctum
 import example.kotlin.Scale
+import example.kotlin.Scullery
+import example.kotlin.Shrine
 import example.kotlin.Strongbox
 import example.kotlin.Switch
+import example.kotlin.Tabernacle
 import example.kotlin.Tin
 import example.kotlin.Treasury
 import example.kotlin.Trunk
@@ -100,9 +114,11 @@ class RestrictedPropertiesTest {
         Switch("label", true), Lamp("label", true), Flagon("label"), Pitcher("label"), Cask("label"), Crock("label", GOLD),
         Jug("label", GOLD), Keg("label", GOLD), Hamper("label"), Hatbox("label").apply { content = GOLD }, Pannier(1), Hutch("label"),
         // it is on the property of a companion object
-        Larder("label"), Cellar("label"), Pantry("label"), Attic("label"),
+        Larder("label"), Cellar("label"), Pantry("label"), Attic("label"), Scullery("label"), Loft("label"),
         // it is on the type, and another member has one that permits everyone
-        Coffer("label", GOLD), Strongbox("label"), Casket("label"), Treasury("label", "label", GOLD), Vault("label")
+        Coffer("label", GOLD), Strongbox("label"), Casket("label"), Treasury("label", "label", GOLD), Vault("label"),
+        Reliquary("label", GOLD), Tabernacle("label"), Ark(), Shrine(), Sanctum, Beacon(), Chalice(),
+        Monstrance("label")
     )
 
     @Test
@@ -116,7 +132,9 @@ class RestrictedPropertiesTest {
             Safe("label", GOLD), Vial("label", Code(GOLD)), Flask("label", GOLD), Drawer("label"), Jar("label", GOLD), Pot("label", GOLD),
             Switch("label", true), Lamp("label", true), Flagon("label"), Pitcher("label"), Cask("label"), Crock("label", GOLD),
             Jug("label", GOLD), Keg("label", GOLD), Hatbox("label").apply { content = GOLD }, Coffer("label", GOLD), Strongbox("label"),
-            Casket("label"), Vault("label"), Creel("label"), Hutch("label"), Larder("label"), Cellar("label"), Pantry("label"), Attic("label"), Reticule("label"), Tin("label", GOLD), Can("label", GOLD), Pan("label"),
+            Casket("label"), Vault("label"), Creel("label"), Hutch("label"), Larder("label"), Cellar("label"), Pantry("label"), Attic("label"), Scullery("label"), Loft("label"),
+            Dumbwaiter("label"), Reliquary("label", GOLD), Tabernacle("label"), Ark(), Shrine(), Sanctum, Beacon(), Chalice(),
+            Monstrance("label"), Niche("label"), Bureau("label"), Reticule("label"), Tin("label", GOLD), Can("label", GOLD), Pan("label"),
             // the introspection describes every constructor, so it has the names of their parameters
             Pouch("label", GOLD))
 
@@ -145,6 +163,7 @@ class RestrictedPropertiesTest {
         assertTrue(PropertyAccess.isRestricted(Gate::class.java, "isLocked"))
         assertFalse(PropertyAccess.isRestricted(Gate::class.java, "open"))
         assertFalse(PropertyAccess.isRestricted(Cabinet::class.java, "motto"))
+        assertFalse(PropertyAccess.isRestricted(Lighthouse::class.java, "isLit")) { "its getter has its name" }
     }
 
     @Test
