@@ -48,6 +48,7 @@ import example.kotlin.Crock
 import example.kotlin.Drawer
 import example.kotlin.Dumbwaiter
 import example.kotlin.Envelope
+import example.kotlin.Etagere
 import example.kotlin.Etui
 import example.kotlin.Flagon
 import example.kotlin.Flask
@@ -56,6 +57,7 @@ import example.kotlin.Footlocker
 import example.kotlin.Gate
 import example.kotlin.Hamper
 import example.kotlin.Hatbox
+import example.kotlin.Highboy
 import example.kotlin.Hutch
 import example.kotlin.Jar
 import example.kotlin.Jug
@@ -106,6 +108,7 @@ import graphql.schema.idl.SchemaParser
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.binding.PropertyAccess
 import io.micronaut.graphql.security.GraphQLRolesResolver
+import jakarta.annotation.security.RolesAllowed
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -206,11 +209,29 @@ class RestrictedPropertiesTest {
         assertEquals(listOf("USER"), readers(Footlocker("label", GOLD), "label"))
         assertFalse("USER" in readers(Tallboy(), "content")) { "users may set it only" }
         assertFalse("USER" in readers(Lowboy(), "content")) { "the getter is for admins, unlike the field" }
+        assertFalse("USER" in readers(Highboy("label", GOLD), "content")) { "users may set it only" }
         listOf(Credenza("label"), Armoire("label", GOLD)).forEach {
             // kapt does not see the annotation of a property in the class
             val carried = BeanIntrospection.getIntrospection(it.javaClass).getRequiredProperty("content", String::class.java).hasAnnotation(OnlyUsers::class.java)
             assertEquals(if (carried) listOf("USER") else emptyList<String>(), readers(it, "content"))
         }
+    }
+
+    @Test
+    fun aClassOfAdminsKeepsThePropertyOfItsSuperclassForUsersUnlessItOverridesIt() {
+        val content = BeanIntrospection.getIntrospection(Etagere::class.java).getRequiredProperty("content", String::class.java)
+        assertTrue(PropertyAccess.isRestricted(OverridingEtagere::class.java, "content", content)) { "its getter has no annotation" }
+        // kapt does not see the annotation of a property in the class
+        assertEquals(!content.hasAnnotation(OnlyUsers::class.java), PropertyAccess.isRestricted(InheritingEtagere::class.java, "content", content))
+    }
+
+    @RolesAllowed("ADMIN")
+    private class InheritingEtagere : Etagere("label", GOLD)
+
+    @RolesAllowed("ADMIN")
+    private class OverridingEtagere : Etagere("label", "straw") {
+        override val content: String
+            get() = GOLD
     }
 
     /**
