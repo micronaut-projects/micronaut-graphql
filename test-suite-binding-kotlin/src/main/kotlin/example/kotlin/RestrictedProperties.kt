@@ -669,6 +669,26 @@ class Credenza(override val label: String) : Tagged {
 @RolesAllowed("ADMIN")
 open class Armoire(override val label: String, @OnlyUsers val content: String) : Tagged
 
+// the parameter of the constructor is not the property, which a superclass has
+
+open class WithSetter {
+    @set:OnlyUsers
+    open var content: String = "gold"
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Highboy(override val label: String, @OnlyUsers content: String) : WithSetter(), Tagged {
+    init {
+        this.content = content
+    }
+}
+
+// a class that is not introspected is read through the introspection of its superclass
+
+@Introspected
+open class Etagere(override val label: String, @OnlyUsers open val content: String) : Tagged
+
 // the constructor parameter has the annotation
 
 @Introspected
