@@ -16,6 +16,7 @@
 package example.kotlin
 
 import graphql.schema.DataFetchingEnvironment
+import io.micronaut.core.annotation.AccessorsStyle
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.ReflectiveAccess
@@ -683,6 +684,73 @@ class Highboy(override val label: String, @OnlyUsers content: String) : WithSett
         this.content = content
     }
 }
+
+// the parameter of the constructor only has the name of the property, which has the annotation of a member that
+// does not read it
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Vitrine(val label: String, @OnlyUsers content: String) {
+    @set:OnlyUsers
+    var content: String = content
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Escritoire(val label: String, @OnlyUsers isContent: Boolean) {
+    @set:OnlyUsers
+    var isContent: Boolean = isContent
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Secretaire(val label: String, @OnlyUsers content: String) {
+    @set:OnlyUsers
+    @set:OnlyAdmins
+    var content: String = content
+}
+
+open class WithMethod<T> {
+    @OnlyUsers
+    fun withContent(content: String): WithMethod<T> = this
+}
+
+@Introspected
+@AccessorsStyle(writePrefixes = ["with"])
+@RolesAllowed("ADMIN")
+class Davenport(val label: String, @OnlyUsers content: String) : WithMethod<String>() {
+    val content: String = content
+}
+
+open class WithField {
+    @field:OnlyUsers
+    @JvmField
+    protected var content: String = "straw"
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Settle(val label: String, @OnlyUsers content: String) : WithField() {
+    private val held = content
+
+    fun getContent(): String = held
+}
+
+// the parameter of the constructor is the property
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Ottoman(override val label: String, @OnlyUsers @set:OnlyAdmins var content: String) : Tagged
+
+open class Annotated {
+    @OnlyUsers
+    @get:OnlyUsers
+    open val content: String = "straw"
+}
+
+@Introspected
+@RolesAllowed("ADMIN")
+class Divan(override val label: String, @OnlyUsers override val content: String) : Annotated(), Tagged
 
 // the constructor parameter has the annotation
 
