@@ -30,7 +30,7 @@ class HiddenConstructorTest {
     fun aParameterOfAConstructorThatKotlinHidesHasItsName() {
         val added = Capsule::class.java.declaredConstructors.single { it.isSynthetic }
         assertTrue(added.parameters.none { it.isNamePresent })
-        assertTrue(PropertyAccess.isRestricted(Capsule::class.java, "content"))
-        assertFalse(PropertyAccess.isRestricted(Capsule::class.java, "label"))
+        assertTrue(PropertyAccess.isRestricted(Capsule::class.java, "content", null))
+        assertFalse(PropertyAccess.isRestricted(Capsule::class.java, "label", null))
     }
 }

@@ -20,6 +20,7 @@ import example.kotlin.Crate
 import example.kotlin.Locker
 import example.kotlin.ShelfFilter
 import example.kotlin.Trunk
+import io.micronaut.graphql.InputValue
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -37,26 +38,26 @@ class KotlinClassesTest {
     @Test
     fun aRestrictedConstructorParameterRestrictsThePropertyOfItsName() {
         assertFalse(Chest::class.java.declaredConstructors.single().parameters[1].isNamePresent)
-        assertTrue(PropertyAccess.isRestricted(Chest::class.java, "content"))
-        assertFalse(PropertyAccess.isRestricted(Chest::class.java, "label"))
+        assertTrue(PropertyAccess.isRestricted(Chest::class.java, "content", null))
+        assertFalse(PropertyAccess.isRestricted(Chest::class.java, "label", null))
     }
 
     @Test
     fun aMethodOfTheCompanionObjectThatIsNoCreatorDoesNotHideTheConstructor() {
         assertEquals("gold", Crate.of("crate", "gold").content)
-        assertTrue(PropertyAccess.isRestricted(Crate::class.java, "content"))
-        assertFalse(PropertyAccess.isRestricted(Crate::class.java, "label"))
+        assertTrue(PropertyAccess.isRestricted(Crate::class.java, "content", null))
+        assertFalse(PropertyAccess.isRestricted(Crate::class.java, "label", null))
     }
 
     @Test
     fun aConstructorParameterIsNotNamedAsThatOfTheCompanionObject() {
         assertEquals("gold", Locker.of("locker", "gold").content)
-        assertTrue(PropertyAccess.isRestricted(Locker::class.java, "content"))
+        assertTrue(PropertyAccess.isRestricted(Locker::class.java, "content", null))
     }
 
     @Test
     fun aConstructorParameterIsNotNamedAsThatOfAGenericMethodThatTheCompanionObjectInherits() {
         assertEquals("gold", Trunk.of("trunk", "gold").content)
-        assertTrue(PropertyAccess.isRestricted(Trunk::class.java, "content"))
+        assertTrue(PropertyAccess.isRestricted(Trunk::class.java, "content", null))
     }
 }

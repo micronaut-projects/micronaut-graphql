@@ -21,6 +21,12 @@ import spock.lang.Specification
 
 class AccessRuleSpec extends Specification {
 
+    static final Map<String, String> ANNOTATIONS = [
+            PermitAll   : "jakarta.annotation.security.PermitAll",
+            DenyAll     : "jakarta.annotation.security.DenyAll",
+            RolesAllowed: "jakarta.annotation.security.RolesAllowed",
+            Secured     : "io.micronaut.security.annotation.Secured"]
+
     void "#description: #roles is #decision"() {
         expect:
         rule.decide(roles) == decision
@@ -35,6 +41,32 @@ class AccessRuleSpec extends Specification {
         "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | ["USER", "ADMIN"]   | AccessRule.Decision.ALLOWED
         "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | ["USER"]            | AccessRule.Decision.FORBIDDEN
         "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | null                | AccessRule.Decision.UNAUTHORIZED
+    }
+
+    void "the annotations of a method give its rule: #annotations"() {
+        given:
+        def metadata = new MutableAnnotationMetadata()
+        annotations.each { name, values -> metadata.addDeclaredAnnotation(ANNOTATIONS[name], values == null ? [:] : [value: values as String[]]) }
+
+        expect:
+        AccessRule.of(metadata).orElse(null) == rule
+
+        where:
+        annotations                                                       | rule
+        [:]                                                               | null
+        [PermitAll: null]                                                 | new AccessRule(true, false, false, Set.of())
+        [DenyAll: null]                                                   | new AccessRule(false, true, false, Set.of())
+        [DenyAll: null, RolesAllowed: ["USER"]]                           | new AccessRule(false, true, false, Set.of())
+        [RolesAllowed: ["USER", "ADMIN"]]                                 | new AccessRule(false, false, false, Set.of("USER", "ADMIN"))
+        [RolesAllowed: []]                                                | new AccessRule(false, true, false, Set.of())
+        [Secured: ["USER", "ADMIN"]]                                      | new AccessRule(false, false, false, Set.of("USER", "ADMIN"))
+        [Secured: ["isAuthenticated()"]]                                  | new AccessRule(false, false, true, Set.of())
+        [Secured: ["isAuthenticated()", "ADMIN"]]                         | new AccessRule(false, false, true, Set.of("ADMIN"))
+        [Secured: ["isAnonymous()"]]                                      | new AccessRule(true, false, false, Set.of())
+        [Secured: ["denyAll()"]]                                          | new AccessRule(false, true, false, Set.of())
+        [Secured: ["isAnonymous()", "denyAll()"]]                         | new AccessRule(false, true, false, Set.of())
+        [Secured: []]                                                     | new AccessRule(false, true, false, Set.of())
+        [Secured: ["ADMIN"], PermitAll: null]                             | new AccessRule(false, false, false, Set.of("ADMIN"))
     }
 
     void "the @Secured values that Micronaut Security maps from @RolesAllowed are role names: #secured"() {

@@ -72,7 +72,7 @@ class IntrospectedAccessTest {
     private static boolean isRead(BeanIntrospection<?> introspection, Object source, String role) {
         BeanProperty<Object, String> property = (BeanProperty<Object, String>) introspection.getRequiredProperty("content", String.class);
         PropertyAccess access = PropertyAccess.of(introspection, property,
-                () -> PropertyAccess.isRestricted(source.getClass(), "content") ? PropertyAccess.denyAll() : null);
+                () -> PropertyAccess.isRestricted(source.getClass(), "content", null) ? PropertyAccess.denyAll() : null);
         RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
                 .type("Query", builder -> builder.dataFetcher("content", environment -> {
                     Object denied = access == null ? null : access.check((request, context) -> List.of(role), environment);

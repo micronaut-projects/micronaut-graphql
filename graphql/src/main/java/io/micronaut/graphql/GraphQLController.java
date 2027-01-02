@@ -310,8 +310,8 @@ public class GraphQLController {
      * request reports to interceptors: the operation that executes decides the response.
      */
     private boolean isSubscription(Map<?, ?> map) {
-        // the keyword cannot be escaped, so most documents need no second parse
-        if (!(map.get(QUERY) instanceof String document) || !document.contains("subscription")
+        // most documents have no subscription, and need no second parse
+        if (!(map.get(QUERY) instanceof String document) || !SubscriptionScanner.mayHaveSubscription(document)
                 || maxDocumentLength != null && document.length() > maxDocumentLength) {
             return false;
         }
@@ -834,7 +834,7 @@ public class GraphQLController {
                 if (e == null) {
                     return result.toSpecification();
                 }
-                Throwable cause = GraphQLErrorMapper.unwrap(e);
+                Throwable cause = StreamErrors.unwrap(e);
                 if (cause instanceof CancellationException cancellation) {
                     throw cancellation;
                 }

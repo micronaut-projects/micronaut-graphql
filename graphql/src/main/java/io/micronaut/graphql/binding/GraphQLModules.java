@@ -16,109 +16,62 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.io.service.SoftServiceLoader;
-import io.micronaut.graphql.annotation.GraphQLModule;
+import org.jspecify.annotations.Nullable;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.TreeSet;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
- * The modules compiled with the GraphQL annotation processor, as their indexes describe them. Each
- * module has a service entry of {@link GraphQLModule} that names the class the processor
- * generated for it, and its resources in a directory of its own, so that no two modules write the
- * same resource, which would hide one of them in an application packaged as a single jar.
+ * The modules compiled with the GraphQL annotation processor. The processor generates a class for
+ * each module, {@link GeneratedGraphQLModule}, registered as a service, which holds the
+ * definitions of the module's SDL files, the digests of the files, the enum values its Java enums
+ * bind, the properties that the fields of its types bind and its resolver methods. The runtime
+ * reads no resource of a module.
  *
- * @param id    the module's id
- * @param files the SDL files the module was compiled with
+ * @param id         the module's id
+ * @param files      the SDL files the module was compiled with
  * @param enumValues the enum values its Java enums bind, as {@code Enum.VALUE=CONSTANT}
- * @param root  the classpath path of the module's schema directory, if the index records it
+ * @param fieldProperties the property that each field of an object type that no resolver method
+ *                   resolves is read from, as {@code class#field=property}
+ * @param inputProperties the constructor parameter or property that each field of an input type
+ *                   sets, as {@code inputType|class#field=property}
+ * @param generated  the generated class of the module
+ * @param root       the classpath path of the module's schema directory, if it has SDL files
  * @since 6.0.0
  */
 @Internal
-record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, @Nullable String root) {
-
-    private static final String ROOT_LINE = "root ";
-    private static final String FILE_LINE = "file ";
-    private static final String ENUM_LINE = "enum ";
+record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, List<String> fieldProperties,
+                      List<String> inputProperties, GeneratedGraphQLModule generated, @Nullable String root) {
 
     /**
-     * @return the classpath directory of the module's resources
+     * @param module the generated class of a module
+     * @return the module it describes
      */
-    String resources() {
-        return GraphQLModule.RESOURCES + id + "/";
-    }
-
-    /**
-     * @param file an SDL file of the module
-     * @return the classpath path of the copy of the file that the module was compiled with
-     */
-    String copy(SchemaFile file) {
-        return resources() + "files/" + file.sha256() + ".graphqls";
+    static GraphQLModules of(GeneratedGraphQLModule module) {
+        String[] paths = module.files();
+        String[] hashes = module.hashes();
+        List<SchemaFile> files = new ArrayList<>(paths.length);
+        for (int i = 0; i < paths.length; i++) {
+            files.add(new SchemaFile(paths[i], hashes[i]));
+        }
+        return new GraphQLModules(module.id(), files, List.of(module.enumValues()), List.of(module.fieldProperties()),
+                List.of(module.inputProperties()), module, module.root());
     }
 
     /**
      * @param classLoader the class loader
-     * @return the modules on the classpath, ordered by id
+     * @return the modules on the classpath, ordered by id, a module that is on the classpath twice
+     * once
      */
     static List<GraphQLModules> load(ClassLoader classLoader) {
-        List<String> classes = new ArrayList<>();
-        SoftServiceLoader.newCollector(GraphQLModule.class.getName(), line -> true, classLoader, name -> name).collect(classes, false);
-        List<GraphQLModules> modules = new ArrayList<>();
-        for (String className : new TreeSet<>(classes)) {
-            String simpleName = className.substring(className.lastIndexOf('.') + 1);
-            if (!simpleName.startsWith(GraphQLModule.CLASS_PREFIX)) {
-                continue;
-            }
-            String id = simpleName.substring(GraphQLModule.CLASS_PREFIX.length());
-            String index = GraphQLModule.RESOURCES + id + "/index";
-            URL url = classLoader.getResource(index);
-            if (url != null) {
-                modules.add(read(id, url));
-            }
+        Map<String, GraphQLModules> modules = new TreeMap<>();
+        for (GeneratedGraphQLModule module : SoftServiceLoader.load(GeneratedGraphQLModule.class, classLoader).disableFork().collectAll()) {
+            modules.putIfAbsent(module.id(), of(module));
         }
-        return modules;
-    }
-
-    private static GraphQLModules read(String id, URL index) {
-        List<SchemaFile> files = new ArrayList<>();
-        List<String> enumValues = new ArrayList<>();
-        String root = null;
-        for (String line : lines(index)) {
-            int hash = line.lastIndexOf(' ');
-            if (line.startsWith(FILE_LINE) && hash > FILE_LINE.length()) {
-                files.add(new SchemaFile(line.substring(FILE_LINE.length(), hash), line.substring(hash + 1)));
-            } else if (line.startsWith(ENUM_LINE)) {
-                enumValues.add(line.substring(ENUM_LINE.length()));
-            } else if (line.startsWith(ROOT_LINE) && line.length() > ROOT_LINE.length()) {
-                // "/" is the root of the classpath
-                String value = line.substring(ROOT_LINE.length());
-                root = "/".equals(value) ? "" : value;
-            }
-        }
-        return new GraphQLModules(id, files, enumValues, root);
-    }
-
-    private static List<String> lines(URL url) {
-        List<String> lines = new ArrayList<>();
-        try (InputStream stream = url.openStream();
-             BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            reader.lines()
-                    .map(String::trim)
-                    .filter(line -> !line.isEmpty() && !line.startsWith("#"))
-                    .forEach(lines::add);
-        } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + url, e);
-        }
-        return lines;
+        return List.copyOf(modules.values());
     }
 
     /**

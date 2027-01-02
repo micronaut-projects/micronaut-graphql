@@ -61,7 +61,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     private AutomaticConfiguration automatic = new AutomaticConfiguration();
 
     /**
-     * @return whether persisted documents are turned on. Default {@code false}, or {@code true}
+     * @return whether persisted documents are turned on. Default false, or true
      * when only trusted documents may be executed
      */
     @Override
@@ -81,8 +81,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
     /**
      * @return the manifests of the documents the application trusts, such as
-     * {@code classpath:graphql/persisted-documents.json}, or {@code null} to read
-     * {@value #DEFAULT_MANIFEST} if it exists
+     * classpath:graphql/persisted-documents.json, or null to read
+     * classpath:META-INF/graphql/persisted-documents.json if it exists
      */
     public @Nullable List<String> getManifests() {
         return manifests;
@@ -119,7 +119,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
     /**
      * @return whether the documents of the manifests are validated against the schema when the
-     * application starts, which fails to start if one is not valid. Default {@code true}
+     * application starts, which fails to start if one is not valid. Default true
      */
     public boolean isValidate() {
         return validate;
@@ -194,10 +194,9 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         private int maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
 
         /**
-         * @return the configured flag for whether clients may register documents. Default
-         * {@code true}. It is returned as configured even when {@code trusted-only} is
-         * {@code true}: only trusted documents may then be executed, and no client registers a
-         * document, whatever this flag says
+         * @return the configured flag for whether clients may register documents. Default true.
+         * It is returned as configured even when trusted-only is true: only trusted documents may
+         * then be executed, and no client registers a document, whatever this flag says
          */
         @Override
         public boolean isEnabled() {
@@ -207,7 +206,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         /**
          * Sets whether automatic persisted queries may register documents dynamically.
          * Default {@code true}. When {@code trusted-only} is {@code true}, no client registers a
-         * document, whatever this is set to, and {@link #isEnabled()} still returns the value set.
+         * document, whatever this is set to.
          *
          * @param enabled whether clients may register documents
          */
@@ -217,7 +216,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
         /**
          * @return how many registered documents are kept: the least recently used is dropped
-         * first. Default {@value #DEFAULT_MAX_SIZE}
+         * first. Default 1000
          */
         public int getMaxSize() {
             return maxSize;
@@ -245,7 +244,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
          * Sets the maximum total length, in characters, of the dynamically registered APQ documents
          * to keep in memory. No more than {@code max-size} documents are kept either. A document
          * that is longer than the total is rejected as one longer than {@code max-document-length}
-         * is. Default {@value #DEFAULT_MAX_WEIGHT}.
+         * is. Default 1048576.
          *
          * @param maxWeight the maximum total length of the registered documents
          */
@@ -258,7 +257,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
         /**
          * @return the maximum length of a document registered via automatic persisted queries.
-         * Default {@value #DEFAULT_MAX_DOCUMENT_LENGTH}
+         * Default 65536
          */
         public int getMaxDocumentLength() {
             return maxDocumentLength;
@@ -266,7 +265,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
         /**
          * Sets the maximum length in characters of a document registered via automatic persisted queries.
-         * Default {@value #DEFAULT_MAX_DOCUMENT_LENGTH}.
+         * Default 65536.
          *
          * @param maxDocumentLength the maximum document length
          */

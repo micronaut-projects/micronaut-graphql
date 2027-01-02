@@ -15,6 +15,10 @@
  */
 package example.security;
 
+import io.micronaut.aop.Around;
+import io.micronaut.context.annotation.Prototype;
+import io.micronaut.core.annotation.Introspected;
+import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
 
 import java.lang.annotation.Retention;
@@ -128,4 +132,57 @@ class Crate {
 }
 
 record Parcel(String content) {
+}
+
+@Introspected
+class PlainSafe {
+    public String getContent() {
+        return "gold";
+    }
+}
+
+class PlainSubtype extends PlainSafe {
+}
+
+@RolesAllowed("ADMIN")
+class LockedSafe extends PlainSafe {
+}
+
+class Chest extends PlainSafe {
+    private final String content;
+
+    Chest(@OnlyAdmins String content) {
+        this.content = content;
+    }
+
+    @Override
+    public String getContent() {
+        return content;
+    }
+}
+
+@Introspected
+class OpenSafe {
+    @PermitAll
+    public String getContent() {
+        return "gold";
+    }
+}
+
+@RolesAllowed("ADMIN")
+class LockedOpenSafe extends OpenSafe {
+}
+
+@Around
+@Retention(RetentionPolicy.RUNTIME)
+@interface Advised {
+}
+
+@Prototype
+@Advised
+@Introspected
+class AdvisedSafe {
+    public String getContent() {
+        return "gold";
+    }
 }

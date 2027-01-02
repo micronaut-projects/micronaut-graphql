@@ -17,15 +17,20 @@ package io.micronaut.graphql.binding
 
 import graphql.GraphqlErrorException
 import graphql.Scalars
+import graphql.schema.GraphQLInputObjectField
+import graphql.schema.GraphQLInputObjectType
 import graphql.schema.GraphQLInputType
 import graphql.schema.GraphQLList
 import graphql.schema.GraphQLNonNull
 import io.micronaut.core.annotation.Creator
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.convert.ConversionService
+import io.micronaut.core.convert.format.Format
 import io.micronaut.core.type.Argument
 import io.micronaut.graphql.GraphQLErrorType
+import io.micronaut.graphql.InputValue
 import io.micronaut.graphql.annotation.GraphQLIgnore
+import io.micronaut.graphql.annotation.GraphQLInputDefault
 import io.micronaut.graphql.annotation.GraphQLName
 import org.jspecify.annotations.Nullable
 import spock.lang.Shared
@@ -33,12 +38,14 @@ import spock.lang.Specification
 
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZonedDateTime
 
 class InputConverterSpec extends Specification {
 
     static final OffsetDateTime DATE_TIME = OffsetDateTime.parse("2026-12-11T10:15:30+01:00")
+    static final BigInteger TOO_LARGE = 2G ** 64 + 1
 
     @Shared
     InputConverter converter = new InputConverter(ConversionService.SHARED)
@@ -68,6 +75,12 @@ class InputConverterSpec extends Specification {
         Argument.of(Instant)                                          | DATE_TIME | DATE_TIME.toInstant()
         Argument.of(ZonedDateTime)                                    | DATE_TIME | DATE_TIME.toZonedDateTime()
         Argument.of(OffsetDateTime)                                   | DATE_TIME | DATE_TIME
+        // the scalar that MicroProfile GraphQL maps long and Long to
+        Argument.of(Long)                                             | 7G    | 7L
+        Argument.of(long)                                             | 7G    | 7L
+        Argument.of(OptionalLong)                                     | 7G    | OptionalLong.of(7L)
+        Argument.of(SortedSet, Long)                                  | [9G, 7G] | new TreeSet<>([7L, 9L])
+        Argument.of(Deque, Long)                                      | [9G, 7G] | new LinkedList<>([9L, 7L])
     }
 
     void "a value that was omitted is told from null only by an InputValue: #target.typeName"() {
@@ -97,6 +110,7 @@ class InputConverterSpec extends Specification {
         Shade     | ["LIGHT"]    | [Shade.LIGHT]
         String    | []           | []
         long[]    | [[1], ["2"]] | [[1L] as long[], [2L] as long[]]
+        long      | [1G, 2G]     | [1L, 2L]
     }
 
     void "a list converts its elements into a #collection.simpleName"() {
@@ -218,6 +232,125 @@ class InputConverterSpec extends Specification {
         [:]                                                                      | [true, 1, 1L, 1d, 1f, (short) 1, (byte) 1, "a" as char]
     }
 
+    void "a null takes the default value of the field for a primitive, or with @DefaultValue of MicroProfile GraphQL: #type.simpleName"() {
+        given:
+        GraphQLInputObjectType inputType = GraphQLInputObjectType.newInputObject().name("DefaultsInput")
+                .field(field("size", Scalars.GraphQLInt).defaultValueProgrammatic(5))
+                .field(field("count", Scalars.GraphQLInt))
+                .field(field("note", Scalars.GraphQLString).defaultValueProgrammatic("from the schema"))
+                .field(field("label", Scalars.GraphQLString).defaultValueProgrammatic("from the schema"))
+                .build()
+
+        when:
+        def defaults = converter.convert(true, [size: null, count: null, note: null, label: null], Argument.of(type), inputType)
+
+        then:
+        [defaults.size, defaults.count, defaults.note, defaults.label] == [5, 0, null, "from the schema"]
+
+        when: "the GraphQL type is not known"
+        defaults = converter.convert([size: null, count: null, note: null, label: null], Argument.of(type))
+
+        then:
+        [defaults.size, defaults.count, defaults.note, defaults.label] == [0, 0, null, null]
+
+        where:
+        type << [DefaultProperties, DefaultParameters]
+    }
+
+    void "the elements of a list are parsed in the format of the property, whatever its type: #property"() {
+        when:
+        Formatted formatted = (Formatted) converter.convert([(property): value], Argument.of(Formatted))
+
+        then:
+        formatted[property] as List == expected
+
+        where:
+        property    | value                        | expected
+        "days"      | ["03/02/2026", "01/02/2026"] | [LocalDate.of(2026, 2, 3), LocalDate.of(2026, 2, 1)]
+        "optionals" | ["03/02/2026", null]         | [Optional.of(LocalDate.of(2026, 2, 3)), Optional.empty()]
+        "lists"     | [["03/02/2026"], []]         | [[LocalDate.of(2026, 2, 3)], []]
+        "sorted"    | ["03/02/2026", "01/02/2026"] | [LocalDate.of(2026, 2, 1), LocalDate.of(2026, 2, 3)]
+        "latest"    | ["03/02/2026", null]         | [LocalDate.of(2026, 2, 3), null]
+        "amounts"   | ["1 EUR", "2 EUR"]           | [1, 2]
+    }
+
+    void "a value that its type or format refuses gives the client the place and the reason: #location"() {
+        when:
+        converter.convertArgument("input", true, value, target, null, null)
+
+        then:
+        def e = thrown(GraphqlErrorException)
+        e.message == "Invalid value for " + location + ": " + reason
+        e.errorType == GraphQLErrorType.BAD_REQUEST
+        e.extensions == [argument: location, expectedType: expected]
+        e.cause != null
+
+        where:
+        target                     | value                          | location           | expected    | reason
+        Argument.of(Long)          | TOO_LARGE                      | "input"            | "Long"      | "expected a 64-bit integer"
+        Argument.of(long[])        | [1G, TOO_LARGE]                | "input[1]"         | "long"      | "expected a 64-bit integer"
+        Argument.of(long[])        | [1G, null]                     | "input[1]"         | "long"      | "expected long"
+        Argument.of(SortedSet, Long) | [TOO_LARGE]                  | "input[0]"         | "Long"      | "expected a 64-bit integer"
+        Argument.of(Formatted)     | [days: ["03/02/2026", "x"]]    | "input.days[1]"    | "LocalDate" | "Text 'x' could not be parsed at index 0"
+        Argument.of(Formatted)     | [sorted: ["x"]]                | "input.sorted[0]"  | "LocalDate" | "Text 'x' could not be parsed at index 0"
+        Argument.of(Formatted)     | [sorted: ["03/02/2026", null]] | "input.sorted"     | "SortedSet" | "expected SortedSet"
+        Argument.of(Formatted)     | [amounts: ["1 EUR", null]]     | "input.amounts[1]" | "int"       | "expected int"
+        Argument.of(Formatted)     | [amounts: ["1 USD"]]           | "input.amounts[0]" | "int"       | "'1 USD' does not match the number format '0 EUR'"
+    }
+
+    void "an input field sets the property that the processor bound it to, for the input type or else for the class: #inputType"() {
+        given:
+        InputConverter converter = new InputConverter(ConversionService.SHARED, InputConverter.boundProperties([
+                "ThemeInput|" + Settings.name + "#tone=colour",
+                Settings.name + "#dimension=size",
+                Settings.name + "#remark=note"]))
+        GraphQLInputType type = inputType == null ? null
+                : GraphQLInputObjectType.newInputObject().name(inputType).field(field("tone", Scalars.GraphQLString)).build()
+
+        when:
+        Settings settings = (Settings) converter.convert(true, values, Argument.of(Settings), type)
+
+        then:
+        settings.size == size
+        settings.colour == colour
+        settings.note == note
+
+        where:
+        inputType    | values                                    || size | colour      | note
+        "ThemeInput" | [tone: "DARK", size: 3]                   || 3    | Shade.DARK  | InputValue.omitted()
+        "OtherInput" | [dimension: 3, remark: "n"]               || 3    | Shade.LIGHT | InputValue.of("n")
+        null         | [dimension: 3, color: "DARK", tone: "no"] || 3    | Shade.DARK  | InputValue.omitted()
+    }
+
+    void "a property or parameter whose name is that of a field bound to another is not set: #type.simpleName"() {
+        given:
+        InputConverter converter = new InputConverter(ConversionService.SHARED, InputConverter.boundProperties([type.name + "#second=first"]))
+
+        when:
+        def pair = converter.convert([second: "a"], Argument.of(type))
+
+        then:
+        pair.first == "a"
+        pair.second == null
+
+        where:
+        type << [PairProperties, PairParameters]
+    }
+
+    void "the fields that modules bind to different properties, and lines that are not complete, bind none: #lines"() {
+        expect:
+        InputConverter.boundProperties(lines) == expected
+
+        where:
+        lines                                          | expected
+        []                                             | [:]
+        ["C#a=x", "C#b=y", "I|C#a=z"]                  | [C: [a: "x", b: "y"], "I|C": [a: "z"]]
+        ["C#a=x", "C#a=x"]                             | [C: [a: "x"]]
+        ["C#a=x", "C#a=y", "C#b=z"]                    | [C: [b: "z"]]
+        ["C#a=x", "C#a=y"]                             | [:]
+        ["", "C", "C#a", "C#a=", "C#=x", "#a=x", "=x"] | [:]
+    }
+
     void "an input object is built by the static method that creates it, or by its builder: #type.simpleName"() {
         expect:
         converter.convert([name: "a"], Argument.of(type)).name == expected
@@ -285,7 +418,7 @@ class InputConverterSpec extends Specification {
         Argument.of(Short)                                  | -32769                          | "input"          | "Short"
         Argument.of(int)                                    | 2147483648L                     | "input"          | "int"
         Argument.of(Integer)                                | -2147483649G                    | "input"          | "Integer"
-        Argument.of(long)                                   | 9223372036854775808G            | "input"          | "long"
+        Argument.of(long)                                   | 9223372036854775808.0G          | "input"          | "long"
         Argument.of(Long)                                   | 9223372036854775808d            | "input"          | "Long"
         Argument.of(Long)                                   | new BigDecimal("1e1000000000")  | "input"          | "Long"
         // a fraction for an integer
@@ -452,6 +585,10 @@ class InputConverterSpec extends Specification {
         e.message == "The input type " + NotIntrospected.name + " has no bean introspection. Annotate it with @Introspected or @Serdeable"
     }
 
+    private static GraphQLInputObjectField.Builder field(String name, GraphQLInputType type) {
+        return GraphQLInputObjectField.newInputObjectField().name(name).type(type)
+    }
+
     static enum Shade {
         LIGHT, DARK
     }
@@ -478,6 +615,63 @@ class InputConverterSpec extends Specification {
         short s = 1
         byte y = 1
         char c = 'a'
+    }
+
+    @Introspected
+    static class DefaultProperties {
+        int size = 10
+        int count = 10
+        @Nullable String note = "initial"
+        @GraphQLInputDefault('"from the schema"')
+        @Nullable String label = "initial"
+    }
+
+    @Introspected
+    static class DefaultParameters {
+        final int size
+        final int count
+        final @Nullable String note
+        final @Nullable String label
+
+        DefaultParameters(int size, int count, @Nullable String note, @GraphQLInputDefault('"from the schema"') @Nullable String label) {
+            this.size = size
+            this.count = count
+            this.note = note
+            this.label = label
+        }
+    }
+
+    @Introspected
+    static class Formatted {
+        @Format("dd/MM/yyyy")
+        LocalDate[] days
+        @Format("dd/MM/yyyy")
+        Optional<LocalDate>[] optionals
+        @Format("dd/MM/yyyy")
+        List<LocalDate>[] lists
+        @Format("dd/MM/yyyy")
+        SortedSet<LocalDate> sorted
+        @Format("dd/MM/yyyy")
+        Deque<LocalDate> latest
+        @Format("0 EUR")
+        int[] amounts
+    }
+
+    @Introspected
+    static class PairProperties {
+        @Nullable String first
+        @Nullable String second
+    }
+
+    @Introspected
+    static class PairParameters {
+        final @Nullable String first
+        final @Nullable String second
+
+        PairParameters(@Nullable String first, @Nullable String second) {
+            this.first = first
+            this.second = second
+        }
     }
 
     @Introspected

@@ -32,6 +32,7 @@ import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
+import graphql.schema.validation.InvalidSchemaException;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -49,6 +50,11 @@ import java.util.TreeMap;
  * @since 6.0.0
  */
 final class SchemaMerger {
+
+    /**
+     * How the messages about the merged schema start.
+     */
+    private static final String INVALID = "The GraphQL schema is invalid: ";
 
     private final SchemaFiles files;
     private final Problems problems;
@@ -88,14 +94,18 @@ final class SchemaMerger {
             try {
                 parsed.merge(file);
             } catch (SchemaProblem e) {
-                problems.fail(e.getErrors(), "The GraphQL schema is invalid: ");
+                problems.fail(e.getErrors(), INVALID);
                 return null;
             }
         }
         try {
             new SchemaGenerator().makeExecutableSchema(parsed, RuntimeWiring.MOCKED_WIRING);
         } catch (SchemaProblem e) {
-            problems.fail(e.getErrors(), "The GraphQL schema is invalid: ");
+            problems.fail(e.getErrors(), INVALID);
+            return null;
+        } catch (InvalidSchemaException e) {
+            // the rules of the built schema, such as that a default value suits its type, which have no SDL location
+            problems.fail(INVALID + e.getMessage(), null);
             return null;
         }
         return parsed;

@@ -32,14 +32,18 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
 import java.util.Locale;
 import java.util.Map;
@@ -50,7 +54,8 @@ import java.util.function.Function;
  * not cover, among them {@link GraphQLUploadScalar#UPLOAD} for the files of multipart requests.
  * Each is wired when the schema declares a scalar of its name, unless a
  * {@link RuntimeWiringConfigurer} wires its own. Numbers are written as JSON numbers, and dates
- * and times as ISO-8601 strings.
+ * and times as ISO-8601 strings, as their {@code toString} writes them, but with the seconds also
+ * when they are zero, which RFC 3339 requires of a date and time with an offset.
  *
  * @since 6.0.0
  */
@@ -65,7 +70,8 @@ final class BuiltInScalars {
             "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger, false),
             "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal, true),
             "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse, LocalDate.class),
-            "Time", temporal("Time", "An ISO-8601 local time, such as 10:15:30", LocalTime::parse, LocalTime.class),
+            "Time", temporal("Time", "An ISO-8601 time, with an offset, such as 10:15:30Z, or without one, such as 10:15:30",
+                    text -> DateTimeFormatter.ISO_TIME.parseBest(text, OffsetTime::from, LocalTime::from), LocalTime.class, OffsetTime.class),
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
                     LocalDateTime::parse, LocalDateTime.class),
             "DateTime", temporal("DateTime", "An ISO-8601 date and time with an offset, such as 2026-12-11T10:15:30Z",
@@ -78,7 +84,14 @@ final class BuiltInScalars {
      */
     static final int MAX_DIGITS = 1000;
 
+    /**
+     * The most characters the text of a number may have: its digits, sign, decimal point and exponent.
+     */
+    static final int MAX_LENGTH = MAX_DIGITS + 16;
+
     private static final int MAX_DESCRIBED = 64;
+
+    private static final String BUT_WAS = " but was ";
 
     private BuiltInScalars() {
     }
@@ -141,8 +154,13 @@ final class BuiltInScalars {
         return (long) decimal.precision() - decimal.scale();
     }
 
-    private static @Nullable BigDecimal toBigDecimal(Object value) {
-        if (value instanceof String string && string.length() > MAX_DIGITS + 16) {
+    /**
+     * @param value a number, or its text
+     * @return the decimal number that it is, or null if it is not one, or has more digits or a
+     * larger scale than {@link #MAX_DIGITS}
+     */
+    static @Nullable BigDecimal toBigDecimal(Object value) {
+        if (value instanceof String string && string.length() > MAX_LENGTH) {
             return null;
         }
         BigDecimal decimal = decimal(value);
@@ -165,18 +183,34 @@ final class BuiltInScalars {
                 case String string -> new BigDecimal(string.trim());
                 default -> null;
             };
-        } catch (NumberFormatException e) {
+        } catch (RuntimeException e) {
+            // not the text of a number, or a Number whose toString fails
             return null;
         }
     }
 
     private static String expected(String what, Object actual) {
-        return "Expected a " + what + " but was " + describe(actual);
+        return "Expected a " + what + BUT_WAS + describe(actual);
     }
 
     private static String describe(Object value) {
         String text = String.valueOf(value);
         return value.getClass().getSimpleName() + " " + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+    }
+
+    /**
+     * @param expected what the scalar writes
+     * @param value    the value of the server that it cannot write
+     * @return the error, which the client receives: it has the type of the value, but not the value
+     */
+    private static CoercingSerializeException unwritable(String expected, Object value) {
+        String type = value.getClass().getSimpleName();
+        if (type.isEmpty()) {
+            // an anonymous class
+            type = value.getClass().getName();
+        }
+        return new CoercingSerializeException("Expected " + expected + BUT_WAS
+                + (value instanceof String ? "a String that is not one" : type));
     }
 
     /**
@@ -198,7 +232,7 @@ final class BuiltInScalars {
         public Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             Object value = convert.apply(dataFetcherResult);
             if (value == null) {
-                throw new CoercingSerializeException(expected(name, dataFetcherResult));
+                throw unwritable("a " + name, dataFetcherResult);
             }
             return value;
         }
@@ -252,13 +286,13 @@ final class BuiltInScalars {
         @Override
         public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             if (isTemporal(dataFetcherResult)) {
-                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
-                return value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime().toString() : value.toString();
+                Object value = dataFetcherResult instanceof Instant instant ? atUtc(instant) : dataFetcherResult;
+                return write((TemporalAccessor) (value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime() : value));
             }
             if (dataFetcherResult instanceof String string) {
-                return parse(string, CoercingSerializeException::new).toString();
+                return write(parse(string, message -> unwritable(string)));
             }
-            throw new CoercingSerializeException(expected(name, dataFetcherResult));
+            throw unwritable(dataFetcherResult);
         }
 
         @Override
@@ -285,6 +319,30 @@ final class BuiltInScalars {
             return new StringValue(serialize(input, context, locale));
         }
 
+        private OffsetDateTime atUtc(Instant instant) {
+            try {
+                return instant.atOffset(ZoneOffset.UTC);
+            } catch (DateTimeException e) {
+                // beyond the years that a date and time has
+                throw unwritable(instant);
+            }
+        }
+
+        private CoercingSerializeException unwritable(Object value) {
+            return BuiltInScalars.unwritable("an ISO-8601 " + name, value);
+        }
+
+        /**
+         * {@code toString} leaves out seconds and a fraction that are both zero.
+         */
+        private static String write(TemporalAccessor value) {
+            if (value.isSupported(ChronoField.SECOND_OF_MINUTE) && value.get(ChronoField.SECOND_OF_MINUTE) == 0
+                    && value.get(ChronoField.NANO_OF_SECOND) == 0) {
+                return (value.isSupported(ChronoField.YEAR) ? DateTimeFormatter.ISO_DATE_TIME : DateTimeFormatter.ISO_TIME).format(value);
+            }
+            return value.toString();
+        }
+
         /**
          * @return whether the value has one of the Java types of the scalar
          */
@@ -302,7 +360,7 @@ final class BuiltInScalars {
                 return parser.apply(value);
             } catch (DateTimeParseException e) {
                 String snippet = value.length() > MAX_DESCRIBED ? value.substring(0, MAX_DESCRIBED) + "..." : value;
-                throw error.apply("Expected an ISO-8601 " + name + " but was " + snippet);
+                throw error.apply("Expected an ISO-8601 " + name + BUT_WAS + snippet);
             }
         }
     }

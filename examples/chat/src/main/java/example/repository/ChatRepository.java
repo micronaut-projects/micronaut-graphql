@@ -53,7 +53,7 @@ public class ChatRepository {
 
     public Iterable<ChatMessage> findAfter(ZonedDateTime after) {
         return chats.stream()
-            .filter(chat -> chat.getTime().isAfter(after))
+            .filter(chat -> chat.time().isAfter(after))
             .toList();
     }
 

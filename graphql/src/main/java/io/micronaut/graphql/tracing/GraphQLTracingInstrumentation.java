@@ -39,6 +39,7 @@ import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.GraphQLRequestObserver;
 import io.micronaut.graphql.GraphQLRequestOutcome;
 import io.micronaut.graphql.OperationPropagatedContext;
+import io.micronaut.graphql.StreamErrors;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -57,7 +58,6 @@ import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -243,11 +243,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
      * @param error the exception
      */
     static void failed(Span span, Throwable error) {
-        Throwable cause = error;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        span.setAttribute(EXCEPTION_TYPE, cause.getClass().getName());
+        span.setAttribute(EXCEPTION_TYPE, StreamErrors.unwrap(error).getClass().getName());
         span.setStatus(StatusCode.ERROR);
     }
 

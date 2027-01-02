@@ -241,8 +241,8 @@ class PropertyAccessSpec extends Specification {
 
     void "a property is restricted by what GraphQL Java may read it from: #type.simpleName.#property"() {
         expect:
-        PropertyAccess.isRestricted(type, property)
-        !PropertyAccess.isRestricted(type, "label")
+        PropertyAccess.isRestricted(type, property, null)
+        !PropertyAccess.isRestricted(type, "label", null)
 
         where:
         type                 | property
@@ -278,7 +278,7 @@ class PropertyAccessSpec extends Specification {
 
     void "a method that takes another argument, or that a property only starts with the name of, restricts nothing: #property"() {
         expect:
-        !PropertyAccess.isRestricted(type, property)
+        !PropertyAccess.isRestricted(type, property, null)
 
         where:
         type             | property
@@ -293,13 +293,13 @@ class PropertyAccessSpec extends Specification {
 
     void "an annotation whose value is an array of others that it is not the container of restricts nothing"() {
         expect:
-        !PropertyAccess.isRestricted(WithListOfAnnotations, "content")
+        !PropertyAccess.isRestricted(WithListOfAnnotations, "content", null)
     }
 
     void "what only looks like a part of a property permits nobody to read it, if the type is restricted: #type.simpleName"() {
         expect:
-        PropertyAccess.isRestricted(type, "content")
-        !PropertyAccess.isRestricted(type, "label")
+        PropertyAccess.isRestricted(type, "content", null)
+        !PropertyAccess.isRestricted(type, "label", null)
 
         where:
         type << [LockedWithFieldOfOtherName, LockedWithFieldOfDollar, LockedWithFieldOfGetter, LockedWithOtherGetter,
@@ -317,8 +317,8 @@ class PropertyAccessSpec extends Specification {
 
     void "what a property is read from permits everyone to read it, also if the type is restricted: #type.simpleName.#property"() {
         expect:
-        !PropertyAccess.isRestricted(type, property)
-        PropertyAccess.isRestricted(type, "content")
+        !PropertyAccess.isRestricted(type, property, null)
+        PropertyAccess.isRestricted(type, "content", null)
 
         where:
         type                  | property
@@ -361,7 +361,7 @@ class PropertyAccessSpec extends Specification {
 
     void "a permission that a getter does not inherit lifts no restriction of the class that overrides it: #type.simpleName.#property"() {
         expect:
-        PropertyAccess.isRestricted(type, property) == restricted
+        PropertyAccess.isRestricted(type, property, null) == restricted
 
         where:
         type                            | property            | restricted
@@ -381,8 +381,8 @@ class PropertyAccessSpec extends Specification {
     void "what an introspection may read from a field is permitted by the annotation of the field only, if the type is restricted: #type.simpleName"() {
         expect: "the field is read, rather than the getter beside it"
         BeanIntrospection.getIntrospection(type).getRequiredProperty("content", String).get(type.newInstance()) == "gold"
-        PropertyAccess.isRestricted(type, "content")
-        !PropertyAccess.isRestricted(type, "label")
+        PropertyAccess.isRestricted(type, "content", null)
+        !PropertyAccess.isRestricted(type, "label", null)
 
         where:
         type << [IntrospectedFieldBesideGetter, IntrospectedPrivateFieldBesideGetter, IntrospectedInheritedFieldBesideGetter,
@@ -395,8 +395,8 @@ class PropertyAccessSpec extends Specification {
     void "the getter that an introspection reads a property with permits everyone to read it, whatever its field says: #type.simpleName"() {
         expect:
         BeanIntrospection.getIntrospection(type).getRequiredProperty("label", String).get(type.newInstance()) == "label"
-        !PropertyAccess.isRestricted(type, "label")
-        PropertyAccess.isRestricted(type, "content")
+        !PropertyAccess.isRestricted(type, "label", null)
+        PropertyAccess.isRestricted(type, "content", null)
 
         where:
         type << [IntrospectedGetter, IntrospectedGetterByMetaAnnotation, IntrospectedGetterOfPackage, IntrospectedGetterOfMarkedField,
@@ -408,7 +408,7 @@ class PropertyAccessSpec extends Specification {
         BeanIntrospection<?> introspection = BeanIntrospection.getIntrospection(IntrospectedWithCompiledAnnotation)
 
         expect:
-        PropertyAccess.isRestricted(IntrospectedWithCompiledAnnotation, "label")
+        PropertyAccess.isRestricted(IntrospectedWithCompiledAnnotation, "label", null)
         PropertyAccess.of(introspection, introspection.getRequiredProperty("label", String), { null }) != null
         PropertyAccess.of(introspection, introspection.getRequiredProperty("content", String), { null }) != null
     }
@@ -438,7 +438,7 @@ class PropertyAccessSpec extends Specification {
 
         expect: "the rule of the type applies, or nobody may read it"
         property.get(type.getDeclaredConstructor().newInstance()) == "gold"
-        PropertyAccess.of(introspection, property, { PropertyAccess.isRestricted(type, "content") ? PropertyAccess.denyAll() : null }) != null
+        PropertyAccess.of(introspection, property, { PropertyAccess.isRestricted(type, "content", null) ? PropertyAccess.denyAll() : null }) != null
 
         where:
         type << [LibraryField, LibraryStyled, LibraryFluent, LibraryPrefixed, WithoutMetadata]
@@ -493,12 +493,12 @@ class PropertyAccessSpec extends Specification {
     void "a restricted method that an introspection of another class may read a property with restricts it, whatever it returns"() {
         expect: "the property has the type of its setter"
         BeanIntrospection.getIntrospection(LibraryPrefixedOptional).getRequiredProperty("content", String) != null
-        PropertyAccess.isRestricted(LibraryPrefixedOptional, "content")
+        PropertyAccess.isRestricted(LibraryPrefixedOptional, "content", null)
     }
 
     void "a type with an annotation whose value permits everyone is not restricted: #type.simpleName"() {
         expect:
-        PropertyAccess.isRestricted(type, "content") == restricted
+        PropertyAccess.isRestricted(type, "content", null) == restricted
 
         where:
         type                 | restricted
@@ -521,7 +521,7 @@ class PropertyAccessSpec extends Specification {
 
     void "a method that no property is read with restricts none: #property"() {
         expect:
-        !PropertyAccess.isRestricted(WithMethodsThatReadNothing, property)
+        !PropertyAccess.isRestricted(WithMethodsThatReadNothing, property, null)
 
         where:
         property << ["empty", "land"]
@@ -529,21 +529,31 @@ class PropertyAccessSpec extends Specification {
 
     void "the constant of an interface does not restrict a property that is read with a getter"() {
         expect:
-        PropertyAccess.isRestricted(WithRestrictedConstant, "content")
-        !PropertyAccess.isRestricted(WithGetterBesideConstant, "content")
+        PropertyAccess.isRestricted(WithRestrictedConstant, "content", null)
+        !PropertyAccess.isRestricted(WithGetterBesideConstant, "content", null)
     }
 
     void "the introspection of a type does not read a property with a method that returns nothing"() {
+        given:
+        Class<?> withoutIntrospection = new WithIntrospectedAction() {
+            @Override
+            @AdminOnly
+            void open() { }
+        }.getClass()
+
         expect:
-        !PropertyAccess.isRestricted(WithIntrospectedAction, "open")
-        !PropertyAccess.isRestricted(LockedWithIntrospectedAction, "open")
-        PropertyAccess.isRestricted(LockedWithAction, "open")
-        PropertyAccess.isRestricted(LockedWithActionBesideField, "open")
+        !PropertyAccess.isRestricted(WithIntrospectedAction, "open", null)
+        !PropertyAccess.isRestricted(LockedWithIntrospectedAction, "open", null)
+        !PropertyAccess.isRestricted(withoutIntrospection, "open",
+                BeanIntrospection.getIntrospection(WithIntrospectedAction).getRequiredProperty("open", boolean))
+        PropertyAccess.isRestricted(withoutIntrospection, "open", null)
+        PropertyAccess.isRestricted(LockedWithAction, "open", null)
+        PropertyAccess.isRestricted(LockedWithActionBesideField, "open", null)
     }
 
     void "the field of another name restricts a property only if Groovy gives it that name: #type.simpleName"() {
         expect:
-        !PropertyAccess.isRestricted(type, "content")
+        !PropertyAccess.isRestricted(type, "content", null)
 
         where:
         type << [WithFieldOfOtherName, WithFieldOfOtherTrait, WithFieldOfDollar]

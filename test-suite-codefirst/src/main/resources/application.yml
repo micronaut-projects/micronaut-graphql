@@ -1,3 +1,7 @@
 micronaut:
   application:
     name: codefirst
+graphql:
+  schema:
+    inert-directives:
+      - key

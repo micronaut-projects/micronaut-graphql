@@ -8,14 +8,41 @@ type Query {
     postmarks(letters: [LetterInput!]!): [String!]!
     shelf: [Book!]!
     slowGreeting: String!
+    search(filter: SearchFilter!): TaggedItem!
+    price: Price!
     opposite(marked: MarkedInput!): Marked!
     reversed(shades: [Shade!]!): [Shade!]!
     toggled(drafts: [DraftInput!]!): [Draft!]!
+    ordered(by: Sorting!): Order!
     resumedValue: String!
     resumedFlow: [String!]!
     resumedFlux: [String!]!
     executorThreads: [String!]!
     switchedThreads: [String!]!
+}
+
+input Sorting {
+    first: Order = NEWEST
+    then: Order
+}
+
+enum Order {
+    NEWEST
+    OLDEST
+}
+
+type Price {
+    amount: String!
+}
+
+input SearchFilter {
+    query: String! = "all"
+    limit: Int
+}
+
+type TaggedItem {
+    id: ID!
+    label: String!
 }
 
 type Subscription {

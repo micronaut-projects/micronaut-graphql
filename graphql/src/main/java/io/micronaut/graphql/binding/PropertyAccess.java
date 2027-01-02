@@ -273,28 +273,57 @@ public final class PropertyAccess {
      *
      * @param type         the type
      * @param propertyName the name of the property
+     * @param checked      the property of the introspection of a supertype whose access annotations,
+     *                     and those of its supertypes, are checked otherwise, so that only those that
+     *                     the type adds count, or {@code null} if there is none
      * @return whether an access annotation restricts the property
      */
-    public static boolean isRestricted(Class<?> type, String propertyName) {
+    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable BeanProperty<?, ?> checked) {
         if (NativeImageUtils.inImageRuntimeCode()) {
             ImageAccessAnnotations.check();
         }
         Set<Class<?>> hierarchy = hierarchy(type);
-        Property property = property(type, hierarchy, propertyName);
-        return hierarchy.stream().anyMatch(current -> isRestrictedBy(current, property))
+        // the rule of that property, or of the supertype, applies anyway
+        PropertyAccess applied = checked == null ? null : of(checked.getAnnotationMetadata(), checked.getDeclaringBean().getAnnotationMetadata());
+        Property property = property(type, hierarchy, propertyName, checked == null ? null : checked.getDeclaringBean(),
+                applied == null ? Set.of() : Set.of(applied.rule));
+        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked.getDeclaringBean().getBeanType());
+        List<Class<?>> added = hierarchy.stream().filter(current -> !checkedTypes.contains(current)).toList();
+        return added.stream().anyMatch(current -> isRestrictedBy(current, property))
                 // the annotation of a property takes precedence over an annotation of the type
-                || hierarchy.stream().anyMatch(current -> access(current) == Access.RESTRICTED)
+                || hasRestriction(added.stream(), property.applied())
+                        && !(checked != null && isOfRead(type, hierarchy, property, checked, added))
                         && !PropertyPermission.isPermitted(type, hierarchy, property);
     }
 
-    private static Property property(Class<?> type, Set<Class<?>> hierarchy, String name) {
-        BeanIntrospection<?> reader = BeanIntrospector.SHARED.findIntrospection(type)
+    /**
+     * @param checked the property of the introspection of a supertype
+     * @param added   the types of the hierarchy that the supertype does not have
+     * @return whether the introspection has an access annotation for the property, whatever it says, and has
+     * it from what it reads from an object of the type, which may override the getter
+     */
+    private static boolean isOfRead(Class<?> type, Set<Class<?>> hierarchy, Property property, BeanProperty<?, ?> checked, List<Class<?>> added) {
+        BeanIntrospection<?> introspection = checked.getDeclaringBean();
+        return AccessRule.ofProperty(checked.getAnnotationMetadata(), AnnotationMetadata.EMPTY_METADATA)
+                .filter(rule -> ifRegistered(() -> {
+                    IntrospectedProperty read = new IntrospectedProperty(type, hierarchy, property, introspection);
+                    return isChecked(introspection) && !read.isOf(added)
+                            || read.hasRule(rule, isOfConstructor(introspection, property.name(), rule));
+                }, false)).isPresent();
+    }
+
+    /**
+     * @param inherited the introspection of a supertype that the property is read through, or {@code null}
+     * @param applied   the rules that apply anyway
+     */
+    private static Property property(Class<?> type, Set<Class<?>> hierarchy, String name, @Nullable BeanIntrospection<?> inherited, Set<AccessRule> applied) {
+        BeanIntrospection<?> reader = inherited != null ? inherited : BeanIntrospector.SHARED.findIntrospection(type)
                 .filter(introspection -> introspection.getProperty(name).isPresent()).orElse(null);
-        Property property = new Property(name, styledGetters(hierarchy, name, reader), reader, false, Set.of());
+        Property property = new Property(name, styledGetters(hierarchy, name, reader), reader, false, applied);
         boolean called = hierarchy.stream()
                 .flatMap(current -> ifRegistered(() -> declaredGetters(current, property).toList(), List.<Method>of()).stream())
                 .anyMatch(getter -> isCalled(getter, type, property));
-        return new Property(name, property.styled(), reader, called, Set.of());
+        return new Property(name, property.styled(), reader, called, applied);
     }
 
     /**
@@ -449,7 +478,7 @@ public final class PropertyAccess {
         if (access(element) != Access.RESTRICTED) {
             return false;
         }
-        AccessRule rule = applied.isEmpty() ? null : DeclaredRule.of(Arrays.asList(element.getAnnotations()));
+        AccessRule rule = applied.isEmpty() ? null : DeclaredRule.of(Arrays.asList(element.getDeclaredAnnotations()));
         return rule == null || !applied.contains(rule);
     }
 
@@ -877,7 +906,8 @@ public final class PropertyAccess {
      */
     static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
-        for (Annotation annotation : element.getAnnotations()) {
+        // not those that a class inherits, which are those of its superclass
+        for (Annotation annotation : element.getDeclaredAnnotations()) {
             access = access.and(access(annotation));
         }
         return access;

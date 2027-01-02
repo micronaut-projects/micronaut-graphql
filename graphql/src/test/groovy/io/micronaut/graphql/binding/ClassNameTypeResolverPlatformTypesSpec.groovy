@@ -36,11 +36,11 @@ class ClassNameTypeResolverPlatformTypesSpec extends Specification {
             type Base { id: ID }
             union Anything = Record | Enum | Object | Serializable | Comparable | GroovyObject | Base
             type Query { anything: Anything }
-        """), RuntimeWiring.newRuntimeWiring().type("Anything") { it.typeResolver(ClassNameTypeResolver.INSTANCE) }.build())
+        """), RuntimeWiring.newRuntimeWiring().type("Anything") { it.typeResolver(new ClassNameTypeResolver([:])) }.build())
 
     void "a value is not resolved to a schema type named after a platform type: #value.class.simpleName"() {
         expect:
-        ClassNameTypeResolver.INSTANCE.getType(environment(value)) == null
+        new ClassNameTypeResolver([:]).getType(environment(value)) == null
 
         where:
         value << [new Unnamed("1"), Shade.DARK, new SerializableThing(), new Object()]
@@ -48,7 +48,7 @@ class ClassNameTypeResolverPlatformTypesSpec extends Specification {
 
     void "the classes and interfaces of the application are still searched"() {
         expect:
-        ClassNameTypeResolver.INSTANCE.getType(environment(new Derived())).name == "Base"
+        new ClassNameTypeResolver([:]).getType(environment(new Derived())).name == "Base"
     }
 
     private TypeResolutionEnvironment environment(Object value) {

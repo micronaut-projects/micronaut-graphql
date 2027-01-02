@@ -38,7 +38,8 @@ import java.util.Collection;
 
 /**
  * Serves the schema of the {@link GraphQL} bean as SDL at the GraphQL path followed by
- * {@code /schema}, when {@value GraphQLSchemaConfiguration#PRINTER_ENABLED_CONFIG} is set.
+ * {@code /schema}, and by {@code /schema.graphql}, where MicroProfile GraphQL serves it, when
+ * {@value GraphQLSchemaConfiguration#PRINTER_ENABLED_CONFIG} is set.
  * Access obeys the configured {@link GraphQLExecutionConfiguration.IntrospectionConfiguration} policy.
  *
  * @since 6.0.0
@@ -52,15 +53,6 @@ public class GraphQLSchemaController {
     private final @Nullable GraphQLRolesResolver rolesResolver;
     @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable CachedSchema cachedSchema;
-
-    /**
-     * @param graphQL the GraphQL bean, resolved on each request so that a refreshed bean is printed
-     * @deprecated Use {@link #GraphQLSchemaController(BeanProvider, GraphQLExecutionConfiguration, GraphQLRolesResolver)}
-     */
-    @Deprecated(since = "6.0.0", forRemoval = true)
-    public GraphQLSchemaController(BeanProvider<GraphQL> graphQL) {
-        this(graphQL, new GraphQLExecutionConfiguration(), null);
-    }
 
     /**
      * @param graphQL                the GraphQL bean, resolved on each request so that a refreshed bean is printed
@@ -87,7 +79,7 @@ public class GraphQLSchemaController {
      * @param httpRequest the HTTP request
      * @return the schema as SDL, or 401/403 if disallowed by introspection policy
      */
-    @Get(uri = "/schema", produces = MediaType.TEXT_PLAIN + ";charset=utf-8")
+    @Get(uris = {"/schema", "/schema.graphql"}, produces = MediaType.TEXT_PLAIN + ";charset=utf-8")
     public HttpResponse<String> schema(HttpRequest<?> httpRequest) {
         GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = executionConfiguration.getIntrospection();
         if (!introspection.isEnabled()) {

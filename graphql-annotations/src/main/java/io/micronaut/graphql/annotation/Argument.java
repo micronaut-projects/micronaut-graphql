@@ -25,7 +25,8 @@ import java.lang.annotation.Target;
  * Binds a parameter to a field argument.
  *
  * <p>Parameters bind to the argument of the same name without this annotation, since the
- * compiler records parameter names. Use it to bind to an argument with another name.</p>
+ * compiler records parameter names. Use it to bind to an argument with another name, or to give
+ * the argument of a generated schema a default value.</p>
  *
  * @since 6.0.0
  */
@@ -38,4 +39,14 @@ public @interface Argument {
      * @return the argument name, or empty to use the parameter name
      */
     String value() default "";
+
+    /**
+     * The default value of the argument in a schema that is generated from the resolver methods,
+     * as a GraphQL value, such as {@code 10}, {@code "fiction"}, {@code FICTION} or
+     * {@code [1, 2]}. A schema file gives the defaults of its own arguments.
+     *
+     * @return the default value, or empty for none
+     * @since 6.0.0
+     */
+    String defaultValue() default "";
 }

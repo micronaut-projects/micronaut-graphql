@@ -54,6 +54,7 @@ import example.kotlin.Drawer
 import example.kotlin.Dumbwaiter
 import example.kotlin.Envelope
 import example.kotlin.Escritoire
+import example.kotlin.Etagere
 import example.kotlin.Etui
 import example.kotlin.Flagon
 import example.kotlin.Flask
@@ -118,6 +119,7 @@ import graphql.schema.idl.SchemaParser
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.binding.PropertyAccess
 import io.micronaut.graphql.security.GraphQLRolesResolver
+import jakarta.annotation.security.RolesAllowed
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -194,13 +196,13 @@ class RestrictedPropertiesTest {
 
     @Test
     fun aRestrictedGetterRestrictsItsOwnPropertyOnly() {
-        assertTrue(PropertyAccess.isRestricted(Etui::class.java, "élan")) { "Kotlin does not capitalize its first letter" }
-        assertFalse(PropertyAccess.isRestricted(Etui::class.java, "label"))
-        assertTrue(PropertyAccess.isRestricted(Reticule::class.java, "élan"))
-        assertTrue(PropertyAccess.isRestricted(Gate::class.java, "isLocked"))
-        assertFalse(PropertyAccess.isRestricted(Gate::class.java, "open"))
-        assertFalse(PropertyAccess.isRestricted(Cabinet::class.java, "motto"))
-        assertFalse(PropertyAccess.isRestricted(Lighthouse::class.java, "isLit")) { "its getter has its name" }
+        assertTrue(PropertyAccess.isRestricted(Etui::class.java, "élan", null)) { "Kotlin does not capitalize its first letter" }
+        assertFalse(PropertyAccess.isRestricted(Etui::class.java, "label", null))
+        assertTrue(PropertyAccess.isRestricted(Reticule::class.java, "élan", null))
+        assertTrue(PropertyAccess.isRestricted(Gate::class.java, "isLocked", null))
+        assertFalse(PropertyAccess.isRestricted(Gate::class.java, "open", null))
+        assertFalse(PropertyAccess.isRestricted(Cabinet::class.java, "motto", null))
+        assertFalse(PropertyAccess.isRestricted(Lighthouse::class.java, "isLit", null)) { "its getter has its name" }
     }
 
     @Test
@@ -230,6 +232,23 @@ class RestrictedPropertiesTest {
             val carried = BeanIntrospection.getIntrospection(it.javaClass).getRequiredProperty("content", String::class.java).hasAnnotation(OnlyUsers::class.java)
             assertEquals(if (carried) listOf("USER") else emptyList<String>(), readers(it, "content"))
         }
+    }
+
+    @Test
+    fun aClassOfAdminsKeepsThePropertyOfItsSuperclassForUsersUnlessItOverridesIt() {
+        val content = BeanIntrospection.getIntrospection(Etagere::class.java).getRequiredProperty("content", String::class.java)
+        assertTrue(PropertyAccess.isRestricted(OverridingEtagere::class.java, "content", content)) { "its getter has no annotation" }
+        // kapt does not see the annotation of a property in the class
+        assertEquals(!content.hasAnnotation(OnlyUsers::class.java), PropertyAccess.isRestricted(InheritingEtagere::class.java, "content", content))
+    }
+
+    @RolesAllowed("ADMIN")
+    private class InheritingEtagere : Etagere("label", GOLD)
+
+    @RolesAllowed("ADMIN")
+    private class OverridingEtagere : Etagere("label", "straw") {
+        override val content: String
+            get() = GOLD
     }
 
     /**

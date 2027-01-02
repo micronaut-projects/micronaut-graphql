@@ -100,7 +100,7 @@ class BindingRemediationSpec extends Specification {
                     type Query { node: Node }
                 """),
                 graphql.schema.idl.RuntimeWiring.newRuntimeWiring()
-                        .type("Node") { it.typeResolver(ClassNameTypeResolver.INSTANCE) }
+                        .type("Node") { it.typeResolver(new ClassNameTypeResolver([:])) }
                         .build()
         )
         def proxy = Proxy.newProxyInstance(
@@ -118,8 +118,8 @@ class BindingRemediationSpec extends Specification {
         }
 
         expect:
-        ClassNameTypeResolver.INSTANCE.getType(env1)?.name == "EmptyNamedItem"
-        ClassNameTypeResolver.INSTANCE.getType(env2)?.name == "NamedItem"
+        new ClassNameTypeResolver([:]).getType(env1)?.name == "EmptyNamedItem"
+        new ClassNameTypeResolver([:]).getType(env2)?.name == "NamedItem"
     }
 
     void "graphQL api supports scoped proxies, executable schema factory, registry configurer, batched context and named dataloader"() {

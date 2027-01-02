@@ -146,6 +146,13 @@ final class IntrospectedProperty {
     }
 
     /**
+     * @return whether one of the types has something that it may be read from
+     */
+    boolean isOf(List<Class<?>> types) {
+        return Stream.concat(getters.stream(), fields.stream()).anyMatch(member -> types.contains(member.getDeclaringClass()));
+    }
+
+    /**
      * @return whether an annotation permits everyone to read each getter and each field that may be read
      */
     boolean isPermitted() {

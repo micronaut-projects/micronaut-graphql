@@ -21,7 +21,7 @@ public class DbRepository {
 
     List<Author> findAllAuthors() {
         return books.stream()
-            .map(Book::getAuthor)
+            .map(Book::author)
             .collect(Collectors.toList());
     }
 }

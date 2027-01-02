@@ -5,7 +5,11 @@ plugins {
 description = "Annotations for binding Micronaut beans to a GraphQL schema"
 
 dependencies {
+    annotationProcessor(mnSerde.micronaut.serde.processor)
     api(mn.micronaut.inject)
     compileOnly(mnData.micronaut.data.model)
+    compileOnly(mnSerde.micronaut.serde.api)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
     testImplementation(mnData.micronaut.data.model)
+    testImplementation(mnSerde.micronaut.serde.jackson)
 }

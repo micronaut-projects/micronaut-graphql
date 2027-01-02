@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -29,11 +30,8 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -68,26 +66,23 @@ final class AccessAnnotations {
     }
 
     /**
-     * @param property a property
-     * @return the annotations that decide its access: those of its getter, setter and field, if one
-     * of them declares an access annotation, and otherwise those that they inherit too
+     * @param property a property, or a component of a record
+     * @return the annotations that decide its access: those of its accessors and field, if one of
+     * them declares an access annotation, and otherwise those that they inherit too
      */
-    static AnnotationMetadata deciding(PropertyElement property) {
+    static AnnotationMetadata deciding(ReadableProperties.Property property) {
         AnnotationMetadata own = own(property);
-        return JavaTypes.hasAccessAnnotation(own) ? own : property;
+        return JavaTypes.hasAccessAnnotation(own) ? own : property.element();
     }
 
     /**
-     * @return the annotations that the getter, setter and field of a property declare
+     * @return the annotations that the accessors and the field of a property declare
      */
-    private static AnnotationMetadata own(PropertyElement property) {
-        List<AnnotationMetadata> declared = new ArrayList<>();
-        // the first call leaves out the annotations of the class, the second one those that a method inherits
-        declared.add(property.getDeclaredMetadata().getDeclaredMetadata());
-        Stream.<Optional<? extends MemberElement>>of(property.getReadMethod(), property.getWriteMethod(), property.getField())
-                .flatMap(Optional::stream)
-                .forEach(member -> declared.add(member.getDeclaredMetadata().getDeclaredMetadata()));
-        return new AnnotationMetadataHierarchy(declared.toArray(AnnotationMetadata[]::new));
+    private static AnnotationMetadata own(ReadableProperties.Property property) {
+        return new AnnotationMetadataHierarchy(property.members()
+                // the first call leaves out the annotations of the class, the second one those that a method inherits
+                .map(member -> member.getDeclaredMetadata().getDeclaredMetadata())
+                .toArray(AnnotationMetadata[]::new));
     }
 
     /**
@@ -96,29 +91,36 @@ final class AccessAnnotations {
      * compiles. Groovy and KSP give the property such an annotation, and so may the introspection of a
      * class from a library, whose source is not known.
      *
-     * @param property   a property that a field is read from
-     * @param coordinate the field
-     * @param context    the visitor context
-     * @return why the accessor needs an access annotation, or {@code null} if it does not
+     * @param property a property that a field is read from
+     * @param context  the visitor context
+     * @return whether the accessor needs an access annotation
      */
-    static @Nullable String missingOnAccessor(PropertyElement property, String coordinate, VisitorContext context) {
+    static boolean isMissingOnAccessor(ReadableProperties.Property property, VisitorContext context) {
         if (context.getLanguage() != VisitorContext.Language.JAVA || JavaTypes.hasAccessAnnotation(own(property))) {
-            return null;
+            return false;
         }
-        ClassElement type = property.getDeclaringType();
+        ClassElement type = property.element().getDeclaringType();
         JavaSource source = JavaSource.of(type, context);
         if (source == null) {
-            return null;
+            return false;
         }
-        String name = property.getName();
         if (type.isRecord()) {
-            return !isParameterRestricted(type, name) && !source.isComponentRestricted(name) ? null
-                    : "The component " + name + missingOn("accessor", type, coordinate) + "the accessor method " + name + "()";
+            return isParameterRestricted(type, property.name()) || source.isComponentRestricted(property.name());
         }
-        if (KaptStubs.isKotlin(type.getNativeType()) && (isParameterRestricted(type, name) || isStubRestricted(type, property))) {
-            return "The property " + name + missingOn("getter", type, coordinate) + "the getter, as @get:RolesAllowed";
-        }
-        return null;
+        return KaptStubs.isKotlin(type.getNativeType())
+                && (isParameterRestricted(type, property.name()) || isStubRestricted(type, property.element()));
+    }
+
+    /**
+     * @param property   a property whose accessor needs an access annotation
+     * @param coordinate the field that is read from it
+     * @return what the build fails with
+     */
+    static String missingOnAccessor(ReadableProperties.Property property, String coordinate) {
+        ClassElement type = property.element().getDeclaringType();
+        return type.isRecord()
+                ? "The component " + property.name() + missingOn("accessor", type, coordinate) + "the accessor method " + property.name() + "()"
+                : "The property " + property.name() + missingOn("getter", type, coordinate) + "the getter, as @get:RolesAllowed";
     }
 
     private static String missingOn(String accessor, ClassElement type, String coordinate) {
@@ -139,8 +141,8 @@ final class AccessAnnotations {
      * @return whether an access annotation restricts the method that a stub of kapt has for the
      * annotations of a property
      */
-    private static boolean isStubRestricted(ClassElement type, PropertyElement property) {
-        return property.getReadMethod()
+    private static boolean isStubRestricted(ClassElement type, MemberElement property) {
+        return property instanceof PropertyElement element && element.getReadMethod()
                 .map(getter -> ElementQuery.ALL_METHODS.onlyDeclared().named(getter.getName() + "$annotations"))
                 .stream()
                 .flatMap(query -> type.getEnclosedElements(query).stream())
@@ -149,6 +151,37 @@ final class AccessAnnotations {
 
     private static boolean isRestricted(AnnotationMetadata access) {
         return JavaTypes.hasAccessAnnotation(access) && JavaTypes.restrictsAccess(access);
+    }
+
+    /**
+     * @param method a resolver method
+     * @return the annotations that decide who may read its field, as the runtime takes them: those of
+     * the method, if one of them is an access annotation, and otherwise those of its bean, both with
+     * the ones that they inherit
+     */
+    static AnnotationMetadata deciding(MethodElement method) {
+        AnnotationMetadata own = method.getMethodAnnotationMetadata();
+        return JavaTypes.hasAccessAnnotation(own) ? own : method.getOwningType();
+    }
+
+    /**
+     * @param method a resolver method, whose access annotations were checked
+     * @return the access annotation that decides who may read its field, its own or else that of its
+     * bean, as {@code @Secured["ADMIN"]}, or {@code null} if it has none
+     */
+    static @Nullable String rule(MethodElement method) {
+        AnnotationMetadata access = deciding(method);
+        for (String annotation : JavaTypes.ACCESS_ANNOTATIONS) {
+            if (access.hasStereotype(annotation)) {
+                boolean hasValues = annotation.equals(JavaTypes.SECURED) || annotation.equals(JavaTypes.ROLES_ALLOWED);
+                return "@" + NameUtils.getSimpleName(annotation) + (hasValues ? values(access.stringValues(annotation)) : "");
+            }
+        }
+        return null;
+    }
+
+    private static String values(String[] values) {
+        return Stream.of(values).map(LineText::quote).collect(Collectors.joining(", ", "[", "]"));
     }
 
     static boolean isMixed(AnnotationMetadata metadata) {

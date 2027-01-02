@@ -163,6 +163,17 @@ class KotlinApiTest {
     }
 
     @Test
+    fun anOmittedOptionalEnumTakesTheConstantOfItsDefaultValue() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ omitted: ordered(by: {}) sent: ordered(by: {first: OLDEST}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("omitted" to "NEWEST", "sent" to "OLDEST"), response["data"])
+    }
+
+    @Test
     fun anOmittedInputFieldTakesItsKotlinDefault() {
         val response = client.toBlocking().retrieve(
             HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2, unit: \"#\"}) }")),
@@ -245,5 +256,57 @@ class KotlinApiTest {
             .block()
 
         assertEquals(listOf(1, 2), suspendTicks)
+    }
+
+    @Test
+    fun theFormatOfAConstructorPropertyFormatsItsValue() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ price { amount } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        // the pattern and the locale of the val's annotations, which Kotlin puts on the parameter
+        assertEquals(mapOf("price" to mapOf("amount" to "1.234,50")), response["data"])
+    }
+
+    @Test
+    fun kotlinDefaultParametersConstructorAnnotationsAndSuspendValidationWork() {
+        val defaultsResponse = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ search(filter: {}) { id label } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, defaultsResponse["errors"])
+        assertEquals(
+            mapOf("search" to mapOf("id" to "item-1", "label" to "all:10")),
+            defaultsResponse["data"]
+        )
+
+        val invalidResponse = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ search(filter: { limit: 0 }) { id label } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        val errors = invalidResponse["errors"] as List<*>
+        assertEquals(1, errors.size)
+        // reported by @Min, not by a failure to bind the input or to resolve the field
+        val extensions = (errors[0] as Map<*, *>)["extensions"] as Map<*, *>
+        assertEquals("BAD_REQUEST", extensions["classification"])
+        assertEquals(
+            listOf("filter.limit"),
+            (extensions["violations"] as List<*>).map { (it as Map<*, *>)["path"] }
+        )
+
+        // the default applies when the query is left out, and a null query is not a String
+        val nullQuery = org.junit.jupiter.api.assertThrows<io.micronaut.http.client.exceptions.HttpClientResponseException> {
+            client.toBlocking().retrieve(
+                HttpRequest.POST("/graphql", mapOf("query" to "{ search(filter: { query: null }) { id label } }")),
+                Argument.mapOf(String::class.java, Any::class.java)
+            )
+        }
+        assertEquals(422, nullQuery.status.code)
+        val nullErrors = nullQuery.response.getBody(Argument.mapOf(String::class.java, Any::class.java)).orElseThrow()["errors"] as List<*>
+        assertEquals("ValidationError", ((nullErrors[0] as Map<*, *>)["extensions"] as Map<*, *>)["classification"])
     }
 }

@@ -105,6 +105,25 @@ class GraphQLApiFactorySpec extends Specification {
         "extend schema { mutation: Changes } type Query { a: Int } type Changes { a: Int }"              | [query: "Query", mutation: "Changes"]
     }
 
+    void "an alias that does not give a built-in scalar a name of its own fails: #aliases"() {
+        given:
+        def configuration = new GraphQLSchemaConfiguration.ScalarsConfiguration()
+        configuration.aliases = aliases
+
+        when:
+        GraphQLApiFactory.effectiveScalars(configuration, [])
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message == message
+
+        where:
+        aliases         | message
+        [None: "Alias"] | "Unknown built-in GraphQL scalar 'None' in graphql.schema.scalars.aliases. Known built-in scalars are: BigDecimal, BigInteger, Date, DateTime, LocalDateTime, Long, Time, Upload"
+        [Date: " "]     | "Alias for built-in GraphQL scalar 'Date' in graphql.schema.scalars.aliases must not be blank"
+        [Date: "Time"]  | "Multiple built-in GraphQL scalars are mapped to 'Time' in graphql.schema.scalars.aliases"
+    }
+
     void "the default SDL file is loaded when no module has any, and none is configured"() {
         given:
         Files.createDirectories(dir.resolve("graphql"))

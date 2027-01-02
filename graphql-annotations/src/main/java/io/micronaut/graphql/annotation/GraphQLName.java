@@ -22,7 +22,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Sets the GraphQL name of a type, field, argument or enum value.
+ * Sets the GraphQL name of a type, field, argument or enum value. A class used as an input type
+ * is named by {@link #input()}, or else by its name with {@code Input} appended, so that a class
+ * can be both an object type and an input type.
  *
  * @since 6.0.0
  */
@@ -32,7 +34,14 @@ import java.lang.annotation.Target;
 public @interface GraphQLName {
 
     /**
-     * @return the GraphQL name
+     * @return the GraphQL name, or empty for the default name
      */
-    String value();
+    String value() default "";
+
+    /**
+     * @return on a class, the name of its input type, or empty for its name with {@code Input}
+     * appended; on a property or a constructor parameter, its name as a field of the input type,
+     * or empty for {@link #value()}
+     */
+    String input() default "";
 }

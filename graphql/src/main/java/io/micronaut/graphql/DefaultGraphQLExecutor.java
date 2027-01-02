@@ -257,7 +257,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private CompletionStage<ExecutionResult> execute(GraphQLRequest request, Duration timeout, @Nullable Map<Object, Object> observed) {
         OwnThreads threads = new OwnThreads();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        ExecutionResult timedOut = GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT,
+        ExecutionResult timedOut = errorMapper.notExecutedResult(GraphQLErrorType.TIMEOUT,
                 "The operation did not complete within " + timeout);
         result.completeOnTimeout(timedOut, timeout.toMillis(), TimeUnit.MILLISECONDS);
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> chained = new AtomicReference<>();
@@ -310,7 +310,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         CompletionStage<ExecutionResult> stage = proceed(0, request, request.getAllowedOperations(), proceeded, threads, observed);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
+        stage.whenComplete((executionResult, e) -> {
+            try {
+                // an interceptor may answer with errors of its own, which no execution mapped
+                complete(result, executionResult == null ? null : errorMapper.withCodeExtension(executionResult), e);
+            } catch (RuntimeException | Error failure) {
+                result.completeExceptionally(failure);
+            }
+        });
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 ContextCleanup.run(propagatedContext, () -> {
@@ -340,7 +347,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return CompletableFuture.failedFuture(e);
         }
         if (restricted == null) {
-            return CompletableFuture.completedFuture(GraphQLErrorMapper.notExecuted(GraphQLErrorType.OPERATION_NOT_ALLOWED,
+            return CompletableFuture.completedFuture(errorMapper.notExecutedResult(GraphQLErrorType.OPERATION_NOT_ALLOWED,
                     "This request cannot execute any operation"));
         }
         if (index == interceptors.size()) {
@@ -387,7 +394,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @return the result of a request that names a persisted document, which reaches the execution
      * without its document only when persisted documents are not turned on, or {@code null}
      */
-    private static @Nullable ExecutionResult persistedDocumentNotSupported(GraphQLRequest request) {
+    private @Nullable ExecutionResult persistedDocumentNotSupported(GraphQLRequest request) {
         if (request.getExtensions().get("persistedQuery") != null) {
             // the message and code that clients of automatic persisted queries look for
             return ExecutionResult.newExecutionResult()
@@ -399,7 +406,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     .build();
         }
         if (request.getDocumentId() != null) {
-            return GraphQLErrorMapper.notExecuted(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED,
+            return errorMapper.notExecutedResult(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED,
                     "Persisted documents are not supported");
         }
         return null;
@@ -416,9 +423,45 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 return CompletableFuture.completedFuture(unsupported);
             }
         }
+        OperationDataLoaderSupport.OperationRegistry operationRegistry;
+        try {
+            operationRegistry = dataLoaderSupport.operationRegistry();
+        } catch (Throwable e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        DataLoaderRegistry beanRegistry = operationRegistry.registry();
+        Runnable release = operationRegistry.release();
+        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release, threads, propagatedContext, observed);
+        // the registry is released before the result completes, so that whoever waits for the
+        // result sees it closed; a subscription releases it when its events end
+        CompletableFuture<ExecutionResult> execution = stage.toCompletableFuture();
+        CompletableFuture<ExecutionResult> released = execution.whenComplete((result, error) -> {
+            if (error != null || !isSubscription(result)) {
+                release.run();
+            }
+        });
+        // cancelling the result cancels the execution, and releases the registry: the action above
+        // is skipped once the result it would complete is cancelled
+        released.whenComplete((result, error) -> {
+            if (released.isCancelled()) {
+                execution.cancel(false);
+                release.run();
+            }
+        });
+        return released;
+    }
+
+    private static boolean isSubscription(@Nullable ExecutionResult result) {
+        return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?>;
+    }
+
+    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry,
+                                                            Runnable release, @Nullable OwnThreads threads,
+                                                            @Nullable PropagatedContext propagatedContext,
+                                                            @Nullable Map<Object, Object> observed) {
         ExecutionInput executionInput;
         try {
-            executionInput = executionInput(request);
+            executionInput = executionInput(request, beanRegistry);
         } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
@@ -429,21 +472,21 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class || httpRequest == null) {
             // the built-in customizer returns the input unchanged, and a customizer is given the
             // HTTP request, which a request executed without one, e.g. programmatically, lacks
-            return execute(executionInput, request, threads, propagatedContext);
+            return execute(executionInput, request, release, threads, propagatedContext);
         }
         CompletableFuture<ExecutionInput> customized = customize(executionInput, request, httpRequest, propagatedContext);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         CustomizedExecution execution = new CustomizedExecution(result);
         customized.whenComplete((input, error) -> {
             if (error != null) {
-                result.completeExceptionally(GraphQLErrorMapper.unwrap(error));
+                result.completeExceptionally(StreamErrors.unwrap(error));
             } else if (input == null) {
                 // a customizer that completes empty stops the request, as it did before 6.0
-                result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
+                result.complete(errorMapper.notExecutedResult(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
             } else {
                 continueIn(propagatedContext, result, () -> {
                     carryOverContext(executionInput.getGraphQLContext(), input.getGraphQLContext());
-                    execution.start(input, () -> execute(input, request, threads, propagatedContext));
+                    execution.start(input, () -> execute(input, request, release, threads, propagatedContext));
                 });
             }
         });
@@ -508,7 +551,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
     }
 
-    private ExecutionInput executionInput(GraphQLRequest request) {
+    private ExecutionInput executionInput(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry) {
         ExecutionInput.Builder builder = ExecutionInput.newExecutionInput()
                 .query(request.getDocument())
                 .operationName(request.getOperationName())
@@ -517,7 +560,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (request.getLocale() != null) {
             builder.locale(request.getLocale());
         }
-        dataLoaderSupport.configure(builder, request);
+        dataLoaderSupport.configure(builder, request, beanRegistry);
         Map<Object, Object> context = new HashMap<>(4);
         context.put(GraphQLRequest.class, request);
         if (request.getHttpRequest() != null) {
@@ -566,7 +609,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request,
-                                                       @Nullable OwnThreads threads, @Nullable PropagatedContext propagatedContext) {
+                                                       Runnable release, @Nullable OwnThreads threads,
+                                                       @Nullable PropagatedContext propagatedContext) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         // the pending values of the data fetchers, which cancelling the execution cancels: GraphQL
         // Java's own cancellation only stops it from starting further data fetchers
@@ -596,7 +640,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return result;
         } else if (maxDocumentLength != null && executionInput.getQuery().length() > maxDocumentLength) {
             // checked before the document is parsed
-            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST,
+            result.complete(errorMapper.notExecutedResult(GraphQLErrorType.BAD_REQUEST,
                     "The document is longer than the maximum of " + maxDocumentLength + " characters"));
             return result;
         } else if (threads != null && !threads.isCurrent()) {
@@ -610,7 +654,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         // the exception handlers and resolvers run in the context of the request too, on the thread
         // that completed the last value the execution waited for
         execution.whenComplete((executionResult, e) -> continueIn(propagatedContext, result,
-                () -> completeExecution(result, executionInput, fetches, cancel, executionResult, e)));
+                () -> completeExecution(result, executionInput, fetches, cancel, release, executionResult, e)));
         return result;
     }
 
@@ -652,21 +696,24 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * Completes the result of a request with that of its execution, with its errors mapped.
      */
     private void completeExecution(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput, InFlightFetches fetches,
-                                   Runnable cancel, @Nullable ExecutionResult executionResult, @Nullable Throwable error) {
+                                   Runnable cancel, Runnable release, @Nullable ExecutionResult executionResult,
+                                   @Nullable Throwable error) {
         if (result.isDone()) {
             return;
         }
         try {
             ExecutionResult mapped = error != null
-                    ? errorMapper.failed(GraphQLErrorMapper.unwrap(error))
-                    : errorMapper.mapErrors(withoutCancelledEvents(executionResult, fetches),
+                    ? errorMapper.failed(StreamErrors.unwrap(error))
+                    : errorMapper.mapErrors(withoutCancelledEvents(
+                                    GraphQLErrorMapper.sourceFailuresAsEvents(executionResult, executionInput.getGraphQLContext()), fetches),
                             executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
             if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                 // an event whose errors were being mapped as the subscription was cancelled is not
                 // delivered either
                 Flux<?> cancellable = Flux.from(events)
                         .doOnCancel(cancel)
-                        .filter(event -> !fetches.isCancelled());
+                        .filter(event -> !fetches.isCancelled())
+                        .doFinally(signal -> release.run());
                 mapped = mapped.transform(builder -> builder.data(cancellable));
             }
             result.complete(mapped);

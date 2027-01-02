@@ -50,6 +50,105 @@ abstract class AbstractSampleSpec extends Specification {
         return Files.exists(projectDir.resolve(path))
     }
 
+    /**
+     * @return the paths, relative to the build directory, of the classes and the resources that
+     * the processor generated, in the outputs of the build and of the processor
+     */
+    List<String> generatedOutputs() {
+        Path build = projectDir.resolve("build")
+        return Files.walk(build)
+                .filter { Files.isRegularFile(it) }
+                .collect { build.relativize(it).toString().replace('\\', '/') }
+                .findAll { !it.contains("kspCaches") }
+                .findAll { path -> ["io/micronaut/graphql/generated/", "META-INF/micronaut/graphql/", "io.micronaut.graphql."].any { path.contains(it) } }
+                .sort()
+    }
+
+    /**
+     * @return the list of the resolver methods that the processor wrote for the module
+     */
+    String resolvers() {
+        // the processor's output, and its copies in the compiler's output
+        Set<String> lists = generatedOutputs().findAll { it.endsWith("/resolvers.txt") }.collect { read("build/" + it) } as Set
+        assert lists.size() == 1: generatedOutputs()
+        return lists.first()
+    }
+
+    /**
+     * @param module the directory of a module of the sample, empty for a sample without modules
+     * @return the schema that the processor generated for the module
+     */
+    String outputSchema(String module = "") {
+        Path build = projectDir.resolve(module).resolve("build")
+        // the processor's output, and its copies in the compiler's output, but not in the caches of KSP
+        List<Path> files = Files.walk(build).withCloseable { paths ->
+            paths.filter {
+                // a path on Windows separates its names with backslashes
+                String path = build.relativize(it).toString().replace('\\', '/')
+                path.contains("META-INF/micronaut/graphql/generated/") && path.endsWith("/schema.graphqls") && !path.contains("kspCaches")
+            }.toList()
+        }
+        assert !files.isEmpty(): "No generated schema in $build"
+        // the directory of a schema is the module's id, so one of an earlier build differs even with the same text
+        Set<List<String>> schemas = files.collect { [it.parent.fileName.toString(), Files.readString(it)] } as Set
+        assert schemas.size() == 1: "The generated schemas differ: $files"
+        return schemas.first()[1]
+    }
+
+    /**
+     * @return the id of the module, which names the classes that the processor generated for it
+     */
+    String moduleId() {
+        Set<String> ids = generatedOutputs().collect { (it =~ /GraphQLSchema_([A-Za-z0-9]+)/) }.findAll { it.find() }.collect { it.group(1) } as Set
+        assert ids.size() == 1: generatedOutputs()
+        return ids.first()
+    }
+
+    /**
+     * Adds an SDL file, and the @GraphQLApi class that resolves its field.
+     */
+    void addExtra(String language) {
+        file("src/main/resources/graphql/extra.graphqls", """
+            extend type Query { extra: Int! }
+            """)
+        if (language == "java") {
+            file("src/main/java/app/ExtraApi.java", """
+                package app;
+
+                @io.micronaut.graphql.annotation.GraphQLApi
+                public class ExtraApi {
+                    @io.micronaut.graphql.annotation.Query
+                    public int extra() { return 2; }
+                }
+                """)
+        } else {
+            file("src/main/kotlin/app/ExtraApi.kt", """
+                package app
+
+                @io.micronaut.graphql.annotation.GraphQLApi
+                open class ExtraApi {
+                    @io.micronaut.graphql.annotation.Query
+                    open fun extra(): Int = 2
+                }
+                """)
+        }
+    }
+
+    /**
+     * Checks that the outputs of the module that the build compiled before an SDL file and its
+     * resolver were removed are gone: as the module is named by a hash of its @GraphQLApi
+     * classes, those of the module are now named by another id.
+     */
+    void assertExtraRemoved(String before) {
+        String after = moduleId()
+        List<String> outputs = generatedOutputs()
+        assert after != before
+        assert outputs.every { !it.contains(before) }: outputs
+        // the processor writes no index of the module, and no copies of its SDL files
+        assert outputs.every { !it.contains("META-INF/micronaut/graphql/modules/") }: outputs
+        assert outputs.findAll { it.contains("GraphQLSchema_") && it.endsWith(".class") }.size() == 1: outputs
+    }
+
     void delete(String path) {
         Files.delete(projectDir.resolve(path))
     }

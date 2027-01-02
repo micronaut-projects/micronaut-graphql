@@ -238,7 +238,7 @@ class GraphQLWsConnectionSpec extends Specification {
 
     void "a subscription whose events fail with an HTTP status tells the client the default message, and logs the failure"() {
         given:
-        Logger handlerLog = (Logger) LoggerFactory.getLogger(GraphQLWsHandler)
+        Logger handlerLog = (Logger) LoggerFactory.getLogger("io.micronaut.graphql.GraphQLErrorMapper")
         ListAppender<ILoggingEvent> logged = new ListAppender<>()
         logged.start()
         handlerLog.addAppender(logged)
@@ -257,7 +257,7 @@ class GraphQLWsConnectionSpec extends Specification {
         and: "the failure is no refusal: the client is told the default message, not that of the exception"
         second instanceof ErrorMessage
         second.id == "1"
-        ((ErrorMessage) second).payload == [[message: "Internal server error"]]
+        ((ErrorMessage) second).payload*.message == ["Internal server error"]
         eventually { new ArrayList<>(logged.list).any { it.level == Level.ERROR } }
 
         cleanup:

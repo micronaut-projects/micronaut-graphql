@@ -58,6 +58,14 @@ class GraphQLWsFactory {
                         .build())
                 .type(TypeRuntimeWiring.newTypeWiring("MutationRoot").dataFetcher("change", new Change()))
                 .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("counter", new Counter()))
+                .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("strict", { env -> Flux.just(1, 2, 3) } as DataFetcher))
+                .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("lenient", { env -> Flux.just(1, 2, 3) } as DataFetcher))
+                .type(TypeRuntimeWiring.newTypeWiring("Event").dataFetcher("number", { DataFetchingEnvironment env ->
+                    if (env.source == 2) {
+                        throw new IllegalStateException("the cause")
+                    }
+                    return env.source
+                } as DataFetcher))
                 .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("failing", { env ->
                     // a source whose events fail with an HTTP status, as a client of another service may
                     Flux.just(1).concatWith(Flux.error(new io.micronaut.http.exceptions.HttpStatusException(

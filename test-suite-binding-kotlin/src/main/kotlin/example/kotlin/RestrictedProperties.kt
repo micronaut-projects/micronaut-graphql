@@ -685,6 +685,11 @@ class Highboy(override val label: String, @OnlyUsers content: String) : WithSett
     }
 }
 
+// a class that is not introspected is read through the introspection of its superclass
+
+@Introspected
+open class Etagere(override val label: String, @OnlyUsers open val content: String) : Tagged
+
 // the parameter of the constructor only has the name of the property, which has the annotation of a member that
 // does not read it
 

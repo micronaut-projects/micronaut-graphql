@@ -1,0 +1,20 @@
+With <<annotated-resolvers, annotated resolvers>>, Micronaut GraphQL builds and wires the `graphql.GraphQL` bean for you. When customizing an annotation-driven schema, prefer registering a bean of one of the schema extension hooks instead of replacing the entire `GraphQL` bean:
+
+* api:graphql.binding.TypeDefinitionRegistryConfigurer[] — modifies or merges into the parsed SDL `TypeDefinitionRegistry` before wiring.
+* api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, directives, or fallback data fetchers and type resolvers.
+* api:graphql.binding.ExecutableSchemaFactory[] — takes full control of assembling the `GraphQLSchema` (for example, wrapping it with Apollo Federation subgraph transformations) while keeping annotated resolvers.
+
+If you do not use `@GraphQLApi`, or if you want complete manual control over schema parsing and runtime wiring, declare your own `graphql.GraphQL` bean. Any `GraphQL` bean defined by your application takes precedence over the auto-configured one.
+
+Below is an example using https://docs.micronaut.io/latest/api/io/micronaut/context/annotation/Factory.html[Factory] and https://github.com/graphql-java/graphql-java[GraphQL Java]:
+
+snippet::io.micronaut.graphql.docs.GraphQLFactory[tags="imports,clazz", project-base="docs-examples/hello-world", source="test"]
+
+<1> Annotate the factory class with `@Factory`.
+<2> Declare a `@Singleton` `GraphQL` bean containing your parsed schema and `RuntimeWiring`.
+
+If a schema field uses GraphQL Java's default property lookup rather than an explicit `DataFetcher`, Micronaut GraphQL uses Micronaut bean introspection first before falling back to GraphQL Java's default fetcher. Annotate returned domain classes with `@Introspected` so nested properties work without reflection metadata in native image builds. A property or record component that `@GraphQLName` renames is read by its GraphQL name only through its introspection, which must include it. Without one, the property whose Java name matches the field is read, if there is one. An introspection generated with `annotationMetadata = false` keeps a name given on a constructor parameter, but not one given on a getter, an accessor or a field. The annotation processor fails the build when the type's own `@Introspected` cannot read a renamed property and no other property has the field's name. It warns when the type has no `@Introspected` of its own, because another class may introspect it with `@Introspected(classes = ...)`. Any custom default `DataFetcher` configured on your schema is preserved.
+
+GraphQL Java calls a `DataFetcher` on the thread that completed the value of the parent field. If another thread completed it, `ServerRequestContext.currentRequest()` is empty in the `DataFetcher`: read the HTTP request with `environment.getGraphQlContext().get(HttpRequest.class)` instead. The methods of <<annotated-resolvers, annotated resolvers>> run in the context of the request on every thread. A api:graphql.binding.GraphQLFieldDecorator[] wraps the resolver from outside that context, so the same applies to the `DataFetcher` it returns.
+
+You can browse complete sample projects in the https://github.com/{githubSlug}/tree/6.0.x/examples[examples directory] of the repository.

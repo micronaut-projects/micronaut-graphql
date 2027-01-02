@@ -22,6 +22,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.StreamErrors;
 import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
@@ -45,7 +46,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -281,7 +281,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 }
                 stage.whenComplete((result, error) -> {
                     if (error != null) {
-                        response.completeExceptionally(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+                        response.completeExceptionally(StreamErrors.unwrap(error));
                     } else {
                         response.complete(result);
                     }

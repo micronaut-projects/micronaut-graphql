@@ -197,6 +197,46 @@ class PropertyAccessOfIntrospectionSpec extends AbstractTypeElementSpec {
         "a field that everyone may read, in a type of admins" | ["nobody", "USER", "ADMIN", "BOTH"] | true | '@Introspected(accessKind = Introspected.AccessKind.FIELD) @RolesAllowed("ADMIN") class Account { @Everyone public String content = "gold"; public String getContent() { return "straw"; } }'
     }
 
+    void "the introspection of a supertype that is checked tells what permits a property, unless the class overrides it: #type"() {
+        given: "an annotation that reflection does not find"
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Account", """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import jakarta.annotation.security.PermitAll;
+            import jakarta.annotation.security.RolesAllowed;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+
+            @Retention(RetentionPolicy.CLASS) @PermitAll @interface CompiledEveryone {}
+
+            @Introspected
+            class Account {
+                @CompiledEveryone public String getContent() { return "gold"; }
+            }
+
+            @RolesAllowed("ADMIN")
+            class Inheriting extends Account {
+            }
+
+            @RolesAllowed("ADMIN")
+            class Overriding extends Account {
+                @Override public String getContent() { return "gold"; }
+            }
+            """)
+        BeanProperty<?, ?> property = introspection.getRequiredProperty("content", String)
+        Class<?> subtype = introspection.beanType.classLoader.loadClass("test." + type)
+
+        expect:
+        introspection.hasDeclaredAnnotation(GraphQLAccessChecked)
+        PropertyAccess.isRestricted(subtype, "content", property) == restricted
+
+        where:
+        type         | restricted
+        "Inheriting" | false
+        "Overriding" | true
+    }
+
     /**
      * Reads the property as the default data fetcher does, which does not find an introspection of the class
      * loader of a test.
@@ -204,7 +244,7 @@ class PropertyAccessOfIntrospectionSpec extends AbstractTypeElementSpec {
     private static Object read(BeanIntrospection<?> introspection, Object account, GraphQLRolesResolver resolver) {
         BeanProperty<?, ?> property = introspection.getProperty("content").get()
         PropertyAccess access = PropertyAccess.of(introspection, property,
-                { PropertyAccess.isRestricted(introspection.beanType, "content") ? PropertyAccess.denyAll() : null })
+                { PropertyAccess.isRestricted(introspection.beanType, "content", null) ? PropertyAccess.denyAll() : null })
         RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
                 .type("Query", builder -> builder.dataFetcher("content", env ->
                         access?.check(resolver, env) ?: property.get(account)))

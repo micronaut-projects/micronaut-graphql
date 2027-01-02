@@ -27,7 +27,7 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
-import io.micronaut.graphql.binding.InputValue;
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.pagination.Connection;
 import io.micronaut.graphql.pagination.DataConnections;
 import io.micronaut.graphql.pagination.PageInfo;
@@ -100,6 +100,11 @@ public class CatalogApi {
         return books.stream().filter(book -> !book.published().isBefore(date)).toList();
     }
 
+    @Query
+    public @NonNull String describeSearch(@NonNull BookSearch search) {
+        return search.title() + "|" + search.limit() + "|" + search.genre() + "|" + search.after();
+    }
+
     /**
      * Declares the lists as kapt writes those of Kotlin, whose elements are wildcards.
      */
@@ -140,6 +145,11 @@ public class CatalogApi {
     @Query
     public @NonNull Span longest(@NonNull List<@NonNull Span> spans) {
         return spans.stream().max(Comparator.comparingDouble(Span::length)).orElseThrow();
+    }
+
+    @Query
+    public Shelf.Mark nextMark(Shelf.Mark mark) {
+        return new Shelf.Mark(mark.aisle(), mark.number() + 1);
     }
 
     @Query

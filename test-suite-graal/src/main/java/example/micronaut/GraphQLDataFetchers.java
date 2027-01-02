@@ -1,6 +1,7 @@
 package example.micronaut;
 
 import graphql.schema.DataFetcher;
+import io.micronaut.graphql.pagination.Connection;
 import jakarta.inject.Singleton;
 
 import java.util.Map;
@@ -19,10 +20,15 @@ public class GraphQLDataFetchers {
             String bookId = dataFetchingEnvironment.getArgument("id");
             return dbRepository.findAllBooks()
                 .stream()
-                .filter(book -> book.getId().equals(bookId))
+                .filter(book -> book.id().equals(bookId))
                 .findFirst()
                 .orElse(null);
         };
+    }
+
+    public DataFetcher<Connection<Book>> getBookPageDataFetcher() {
+        return dataFetchingEnvironment -> BookPages.page(dbRepository.findAllBooks(),
+            dataFetchingEnvironment.getArgument("first"), dataFetchingEnvironment.getArgument("after"));
     }
 
     public DataFetcher<Book> getFindBookDataFetcher() {
@@ -30,7 +36,7 @@ public class GraphQLDataFetchers {
             Map<String, Object> by = dataFetchingEnvironment.getArgument("by");
             return dbRepository.findAllBooks()
                 .stream()
-                .filter(book -> book.getId().equals(by.get("id")) || book.getName().equals(by.get("name")))
+                .filter(book -> book.id().equals(by.get("id")) || book.name().equals(by.get("name")))
                 .findFirst()
                 .orElse(null);
         };
@@ -39,10 +45,10 @@ public class GraphQLDataFetchers {
     public DataFetcher<Author> getAuthorDataFetcher() {
         return dataFetchingEnvironment -> {
             Book book = dataFetchingEnvironment.getSource();
-            Author authorBook = book.getAuthor();
+            Author authorBook = book.author();
             return dbRepository.findAllAuthors()
                 .stream()
-                .filter(author -> author.getId().equals(authorBook.getId()))
+                .filter(author -> author.id().equals(authorBook.id()))
                 .findFirst()
                 .orElse(null);
         };

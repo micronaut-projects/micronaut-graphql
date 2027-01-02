@@ -1,0 +1,53 @@
+Micronaut GraphQL ships built-in scalars for common Java types and wires them automatically when declared in a schema or generated in <<code-first, code-first mode>>.
+
+== Built-in scalars
+
+[cols="1,2"]
+|===
+|Scalar |Java types
+
+|`Long`
+|`long`, `Long` (64-bit integer)
+
+|`BigInteger`, `BigDecimal`
+|`BigInteger`, `BigDecimal` (bounded to 1,000 digits and exponents within `[-1000, 1000]`)
+
+|`Date`, `Time`, `LocalDateTime`
+|`LocalDate`, `LocalTime`, `OffsetTime`, `LocalDateTime` (ISO-8601 strings)
+
+|`DateTime`
+|`OffsetDateTime`, `ZonedDateTime`, `Instant` (ISO-8601 strings with offset)
+
+|`Upload`
+|`CompletedFileUpload` in <<multipart, multipart requests>> (arguments and input fields only)
+|===
+
+Temporal scalars accept and emit ISO-8601 values; omitted seconds on input are always emitted on output (e.g. `10:15Z` becomes `10:15:00Z`). Send `BigDecimal` values requiring more than ~15 digits as JSON strings in variables so JSON mappers do not widen them through `double` (or enable `jackson.deserialization-features.use-big-decimal-for-floats` when using Jackson).
+
+== Custom scalars, aliases, and formatting
+
+Register custom scalars (or override built-in ones) via a api:graphql.binding.GraphQLScalarProvider[] bean or a api:graphql.binding.RuntimeWiringConfigurer[] bean:
+
+snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="imports,clazz"]
+
+To rename or disable built-in scalars at runtime, configure `graphql.schema.scalars`:
+
+[configuration]
+----
+graphql:
+  schema:
+    scalars:
+      disabled:
+        - LocalDateTime
+      aliases:
+        Date: LocalDate
+        DateTime: OffsetDateTime
+----
+
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$ScalarsConfiguration.adoc[]
+
+In code-first modules, pass matching compile-time mappings with `-Amicronaut.graphql.schema.scalars=java.time.LocalDate=LocalDate,...` (or annotate with `@GraphQLScalar`, or ship `META-INF/micronaut/graphql/scalars.properties` / `@GraphQLScalars`).
+
+Precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings.
+
+To format a date, time, or number as a `String` using a custom pattern, combine `@GraphQLScalar("String")` with Micronaut's `@Format` (and optional `@GraphQLFormatLocale("de-DE")`). In GraalVM native images, include any non-default locales with `-H:IncludeLocales=de`.

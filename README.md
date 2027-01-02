@@ -17,7 +17,7 @@ See the [Snapshot Documentation](https://micronaut-projects.github.io/micronaut-
 
 ## Examples
 
-Examples can be found in the [examples](https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples) directory.
+The examples of the guide, in Java, Kotlin, Groovy, and Python, live under [`docs-examples/`](docs-examples), and runnable Java applications under [`examples/`](examples).
 
 ## Snapshots and Releases
 

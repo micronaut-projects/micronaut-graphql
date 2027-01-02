@@ -51,6 +51,24 @@ public class BookTest {
     }
 
     @Test
+    void cursorsAndSizesThatNoPageHasAreRefused() {
+        BookPageQueries.refusesInvalidArguments(client);
+    }
+
+    @Test
+    void theSchemaFirstFactoryPagesTheBooks() {
+        Map<String, Object> first = BookPageQueries.page(client, "bookPage(first: 2)");
+        assertEquals(List.of(
+            Map.of("node", Map.of("name", "Harry Potter and the Philosopher's Stone"), "cursor", "0"),
+            Map.of("node", Map.of("name", "Moby Dick"), "cursor", "1")), first.get("edges"));
+        assertEquals(Map.of("hasNextPage", true, "endCursor", "1"), first.get("pageInfo"));
+
+        Map<String, Object> rest = BookPageQueries.page(client, "bookPage(after: \"1\")");
+        assertEquals(List.of(Map.of("node", Map.of("name", "Interview with the vampire"), "cursor", "2")), rest.get("edges"));
+        assertEquals(Map.of("hasNextPage", false, "endCursor", "2"), rest.get("pageInfo"));
+    }
+
+    @Test
     void testOneOfInput() {
         Map<?, ?> result = findBook(Map.of("name", "Moby Dick"));
 

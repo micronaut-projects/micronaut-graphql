@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.graphql.InputValue;
 import jakarta.inject.Singleton;
 import jakarta.validation.valueextraction.ExtractedValue;
 import jakarta.validation.valueextraction.ValueExtractor;

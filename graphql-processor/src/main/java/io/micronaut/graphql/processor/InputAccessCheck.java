@@ -89,9 +89,9 @@ final class InputAccessCheck {
 
     /**
      * @param type     a class that values of an object type of the schema have
-     * @param property a property of it that is read for a field
+     * @param property the name in Java of a property of it that is read for a field
      */
-    void addOutputProperty(ClassElement type, PropertyElement property) {
+    void addOutputProperty(ClassElement type, String property) {
         outputs.add(new OutputUse(type, member(property)));
     }
 
@@ -119,7 +119,7 @@ final class InputAccessCheck {
         if (property != null && JavaTypes.hasAccessAnnotation(property)) {
             List<ClassElement> annotated = annotatedTypes(type, property);
             found.add(new InputAccess("The property " + property.getName() + " of " + type.getName(), input, property, field, annotated,
-                    annotated.stream().map(declaring -> declaring.getName() + member(property)).collect(Collectors.toSet())));
+                    annotated.stream().map(declaring -> declaring.getName() + member(property.getName())).collect(Collectors.toSet())));
             return;
         }
         // the rule of a property is not read from a parameter, so its annotation has no effect on output either
@@ -193,7 +193,7 @@ final class InputAccessCheck {
     }
 
     private static @Nullable PropertyElement property(ClassElement type, String name) {
-        return type.getBeanProperties().stream().filter(property -> property.getName().equals(name)).findFirst().orElse(null);
+        return JavaTypes.beanProperties(type).stream().filter(property -> property.getName().equals(name)).findFirst().orElse(null);
     }
 
     /**
@@ -210,8 +210,8 @@ final class InputAccessCheck {
                 .toList();
     }
 
-    private static String member(PropertyElement property) {
-        return "#" + property.getName();
+    private static String member(String property) {
+        return "#" + property;
     }
 
     /**

@@ -1,0 +1,11 @@
+# The schema of the guide's page on multipart uploads, which extends that of the application.
+
+scalar Upload
+
+input UploadInput {
+  files: [Upload!]!
+}
+
+type Mutation {
+  upload(input: UploadInput!): Boolean!
+}

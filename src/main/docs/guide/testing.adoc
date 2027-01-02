@@ -1,73 +1,52 @@
-The `micronaut-graphql-test` module has a tester that runs GraphQL requests and asserts on their responses. Add it to the dependencies of your tests:
+The `micronaut-graphql-test` module provides a fluent api:graphql.test.GraphQLTester[] API for executing GraphQL documents and asserting response data, errors, and subscriptions:
 
 dependency:micronaut-graphql-test[groupId="io.micronaut.graphql",scope="testImplementation"]
 
-In a `@MicronautTest`, inject the api:graphql.test.GraphQLTester[] bean, which runs requests in process through the api:graphql.GraphQLExecutor[], with the interceptors and instrumentation of the application but without its HTTP layer:
+In a `@MicronautTest`, inject api:graphql.test.GraphQLTester[], which executes requests directly through api:graphql.GraphQLExecutor[] with all configured interceptors and instrumentations, without HTTP overhead:
 
-[source,java]
-----
-@MicronautTest
-class BookTest {
+snippet::io.micronaut.graphql.docs.BookTest[project-base="docs-examples/guide", tags="clazz"]
+<1> Navigate nested response fields (`books[0].author.name`) and deserialize values using your application's `JsonMapper`.
+<2> Load test documents from `src/test/resources/graphql-test/<name>.graphql` (or `.gql`).
 
-    @Inject
-    GraphQLTester tester;
+Assertion failures throw `AssertionError`, working identically with JUnit 5, Spock, Kotlin, and Python tests.
 
-    @Test
-    void books() {
-        tester.document("{ books { title pages } }")
-            .execute()
-            .path("books").entityList(Book.class).hasSize(2) // <1>
-            .contains(new Book("Excession", 451));
-    }
+== Errors
 
-    @Test
-    void booksByName() {
-        tester.documentName("books") // <2>
-            .variable("min", 400)
-            .execute()
-            .path("books[0].title").entity(String.class).isEqualTo("Excession");
-    }
-}
-----
-<1> A path navigates the data of the response, as in `books[0].author.name`. A value is converted to a type with the `JsonMapper` of the application.
-<2> The document `src/test/resources/graphql-test/books.graphql`, or `books.gql`.
+When errors occur in a response, accessing `path(...)` fails unless errors are explicitly expected or filtered:
 
-A failed assertion throws an `AssertionError`, so the tester works with JUnit, Spock or any other test framework.
+snippet::io.micronaut.graphql.docs.ErrorsTest[project-base="docs-examples/guide", tags="errors"]
+<1> Expect at least one matching error.
+<2> Ignore matching errors if present.
+<3> Inspect and verify all errors directly.
+<4> Assert the response contains zero errors.
 
-==== Headers
+== Subscriptions
 
-`header(name, value)` and `headers(map)` add headers to a request:
+Use `executeSubscription()` to receive a subscription stream (`Subscription`) and consume emitted payloads:
 
-[source,java]
-----
-tester.document("{ books { title } }")
-    .header("X-Tenant", "acme")
-    .executeAndVerify();
-----
+snippet::io.micronaut.graphql.docs.SubscriptionTest[project-base="docs-examples/guide", tags="subscription"]
+
+`execute()` gives one response, so it does not run a subscription, whose responses are a stream: it throws an `IllegalStateException` that points at `executeSubscription()`, whichever transport the tester has. The operation is that of the document, or the one `operationName` picks. A request that names a persisted document only by its hash has no document for the tester to read: the server refuses to execute a subscription for it, and `execute()` returns a response with that GraphQL error, which `response.errors()` gives, rather than throwing.
+
+== Testing over HTTP and sending headers
+
+Construct `GraphQLTester` with api:graphql.test.HttpGraphQLTransport[] to exercise HTTP serialization, status codes, content negotiation, SSE subscriptions, and filters end to end:
+
+snippet::io.micronaut.graphql.docs.BookHttpTest[project-base="docs-examples/guide", tags="clazz"]
+
+Use `.header(name, value)` or `.headers(Map)` on `GraphQLTester.Request` to pass request headers (for example authorization tokens, locales, or correlation headers) through `HttpGraphQLTransport` or custom api:graphql.test.GraphQLTransport[] implementations:
+
+snippet::io.micronaut.graphql.docs.BookHttpTest[project-base="docs-examples/guide", tags="headers"]
 
 In process, a request with headers is given an HTTP request that carries them, a `POST` to `/graphql` that is not sent anywhere, so that the interceptors, the execution input customizers and the resolvers read them as they read those of a request that came over HTTP; `ServerRequestContext` gives it as the current request. A request without headers or a user has no HTTP request, as one executed programmatically with the api:graphql.GraphQLExecutor[] has not. A custom api:graphql.test.GraphQLTransport[] that cannot send headers fails a request that has some, rather than sending it without them.
 
-==== Users
+A response with an error status whose body is a GraphQL response, such as that of a document that does not validate, is given with its errors, as one that the tester runs in process is. Any other response with an error status, such as a `404` of a path that is not the GraphQL endpoint, fails the request. The tester reads one result for each response of a query or a mutation, and for each event of a subscription: an incremental delivery response, which a server that supports `@defer` or `@stream` may send as a `multipart/mixed` response or as results that say whether more follow (`hasNext`), fails the request with an `IllegalStateException` that says so, rather than being read as a partial result. Implement api:graphql.test.GraphQLTransport[] to send requests another way.
+
+== Users
 
 A request that the tester runs in process has no HTTP request, so no user: a field with an access annotation such as `@RolesAllowed` or `@Secured` is denied to it. `withUser` gives a tester that runs requests as a user:
 
-[source,java]
-----
-tester.document("{ accounts }") // <1>
-    .execute()
-    .errors()
-    .expect(error -> "UNAUTHORIZED".equals(error.classification()));
-
-tester.withUser("root", "ADMIN") // <2>
-    .document("{ accounts }")
-    .execute()
-    .path("accounts").entity(Integer.class).isEqualTo(42);
-
-tester.withUser(Authentication.build("alice", List.of("USER"))) // <3>
-    .document("{ whoami }")
-    .execute()
-    .path("whoami").entity(String.class).isEqualTo("alice");
-----
+snippet::io.micronaut.graphql.docs.UserApiTest[project-base="docs-examples/security", tags="users"]
 <1> Without a user, the field is denied.
 <2> A user with roles, an `Authentication` of Micronaut Security, which must be on the classpath of the tests.
 <3> Any `java.security.Principal`.
@@ -76,70 +55,6 @@ The request is given an HTTP request whose principal is the user, as the securit
 
 Over HTTP, the user is whoever the credentials of the request authenticate: send them with `header`, such as `.header("Authorization", "Basic " + credentials)`. A tester over HTTP fails a request it is asked to run with `withUser`.
 
-==== Timeouts
+== Timeouts
 
 A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the tester cancels what it waited for. The cancellation is best effort. A tester that runs requests in process cancels the execution: with the built-in transports a data fetcher that is blocked is interrupted, and the execution stops fetching, but the stage of a custom transport may ignore the cancellation, and its work may then go on after the assertion fails. A tester over HTTP cancels its exchange with the server, which closes the connection or stream: the server stops sending, but a resolver that is already running there may go on until it returns.
-
-==== Errors
-
-When a response has errors, the tester fails an access to its data through `path`, unless the test expects or filters them:
-
-[source,java]
-----
-tester.document("{ books { title } partial }")
-    .execute()
-    .errors()
-    .expect(error -> error.message().equals("partial failed")) // <1>
-    .filter(error -> "DataFetchingException".equals(error.classification())) // <2>
-    .path("books").hasValue();
-
-tester.document("{ nope }")
-    .execute()
-    .errors()
-    .satisfy(errors -> assertEquals("ValidationError", errors.get(0).classification())); // <3>
-
-tester.document("{ books { title } }").executeAndVerify(); // <4>
-----
-<1> At least one error must match, and the errors that match are expected.
-<2> The errors that match, if any, are ignored.
-<3> Assertions on all the errors, which are then expected.
-<4> Asserts that the response has no errors.
-
-==== Subscriptions
-
-`executeSubscription()` gives the responses of a subscription, as a `Publisher`, or a number of them:
-
-[source,java]
-----
-List<GraphQLTester.Response> responses = tester.document("subscription { ticks }")
-    .executeSubscription()
-    .take(3);
-----
-
-`execute()` gives one response, so it does not run a subscription, whose responses are a stream: it throws an `IllegalStateException` that points at `executeSubscription()`, whichever transport the tester has. The operation is that of the document, or the one `operationName` picks. A request that names a persisted document only by its hash has no document for the tester to read: the server refuses to execute a subscription for it, and `execute()` returns a response with that GraphQL error, which `response.errors()` gives, rather than throwing.
-
-==== Over HTTP
-
-To test the HTTP layer too, create a tester with an api:graphql.test.HttpGraphQLTransport[], which sends a query or a mutation as a JSON `POST`, and a subscription as a `POST` whose response is a stream of server-sent events, as the GraphQL over HTTP specification defines:
-
-[source,java]
-----
-@MicronautTest
-class BookHttpTest {
-
-    @Inject
-    @Client("/")
-    HttpClient client;
-
-    @Inject
-    JsonMapper jsonMapper;
-
-    @Test
-    void books() {
-        GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper);
-        tester.document("{ books { title } }").executeAndVerify();
-    }
-}
-----
-
-A response with an error status whose body is a GraphQL response, such as that of a document that does not validate, is given with its errors, as one that the tester runs in process is. Any other response with an error status, such as a `404` of a path that is not the GraphQL endpoint, fails the request. The tester reads one result for each response of a query or a mutation, and for each event of a subscription: an incremental delivery response, which a server that supports `@defer` or `@stream` may send as a `multipart/mixed` response or as results that say whether more follow (`hasNext`), fails the request with an `IllegalStateException` that says so, rather than being read as a partial result. Implement api:graphql.test.GraphQLTransport[] to send requests another way.

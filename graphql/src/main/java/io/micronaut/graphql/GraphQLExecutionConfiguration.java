@@ -160,7 +160,7 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
-         * Sets whether parsed and validated documents are cached. Default {@code true}.
+         * Sets whether parsed and validated documents are cached. Default true.
          *
          * @param enabled whether documents are cached
          */
@@ -177,7 +177,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the maximum number of cached documents; the least recently used are evicted first.
-         * Default {@value #DEFAULT_MAXIMUM_SIZE}.
+         * Default 1000.
          *
          * @param maximumSize the maximum number of cached documents
          */
@@ -199,7 +199,7 @@ public class GraphQLExecutionConfiguration {
         /**
          * Sets the maximum total length, in characters, of the cached documents; the least
          * recently used are evicted first. The cache never holds more than the
-         * {@link #getMaximumSize() maximum size} documents either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
+         * {@code maximum-size} documents either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
          *
          * @param maximumWeight the maximum total length of the cached documents in characters
          * @since 6.0.0
@@ -278,6 +278,10 @@ public class GraphQLExecutionConfiguration {
         private @Nullable Integer maxTokens = DEFAULT_MAX_TOKENS;
         private @Nullable Integer maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
         private @Nullable Integer maxErrors = DEFAULT_MAX_ERRORS;
+        private FragmentCounting countFragments = FragmentCounting.EXPANDED;
+        private boolean observeOnly;
+        private boolean observeOnlyDepth;
+        private boolean observeOnlyComplexity;
 
         /**
          * @return the maximum depth of a selection, or {@code null} for no limit
@@ -373,8 +377,104 @@ public class GraphQLExecutionConfiguration {
             this.maxErrors = enabled(maxErrors);
         }
 
+        /**
+         * @return how fragment spreads are counted when measuring depth and complexity
+         * @since 6.0.0
+         */
+        public FragmentCounting getCountFragments() {
+            return countFragments;
+        }
+
+        /**
+         * Sets how fragment spreads are counted when measuring query depth and complexity. Default
+         * {@code expanded}, which counts every spread so reused fragments cannot
+         * bypass limits.
+         *
+         * @param countFragments the fragment counting mode
+         * @since 6.0.0
+         */
+        public void setCountFragments(FragmentCounting countFragments) {
+            this.countFragments = Objects.requireNonNull(countFragments, "countFragments");
+        }
+
+        /**
+         * @return whether both depth and complexity limits run in observe-only mode
+         * @since 6.0.0
+         */
+        public boolean isObserveOnly() {
+            return observeOnly;
+        }
+
+        /**
+         * Sets whether both depth and complexity limits run in observe-only mode: operations
+         * exceeding the configured limit are logged and reported to
+         * {@code GraphQLProtectionListener} beans instead of rejected. Default {@code false}.
+         *
+         * @param observeOnly whether to observe limits without rejecting
+         * @since 6.0.0
+         */
+        public void setObserveOnly(boolean observeOnly) {
+            this.observeOnly = observeOnly;
+        }
+
+        /**
+         * @return whether the depth limit runs in observe-only mode
+         * @since 6.0.0
+         */
+        public boolean isObserveOnlyDepth() {
+            return observeOnly || observeOnlyDepth;
+        }
+
+        /**
+         * Sets whether the depth limit runs in observe-only mode. Default {@code false}.
+         *
+         * @param observeOnlyDepth whether to observe depth without rejecting
+         * @since 6.0.0
+         */
+        public void setObserveOnlyDepth(boolean observeOnlyDepth) {
+            this.observeOnlyDepth = observeOnlyDepth;
+        }
+
+        /**
+         * @return whether the complexity limit runs in observe-only mode
+         * @since 6.0.0
+         */
+        public boolean isObserveOnlyComplexity() {
+            return observeOnly || observeOnlyComplexity;
+        }
+
+        /**
+         * Sets whether the complexity limit runs in observe-only mode. Default {@code false}.
+         *
+         * @param observeOnlyComplexity whether to observe complexity without rejecting
+         * @since 6.0.0
+         */
+        public void setObserveOnlyComplexity(boolean observeOnlyComplexity) {
+            this.observeOnlyComplexity = observeOnlyComplexity;
+        }
+
         private static @Nullable Integer enabled(@Nullable Integer limit) {
             return limit == null || limit < 1 ? null : limit;
+        }
+
+        /**
+         * How fragment spreads are counted when measuring query depth and complexity.
+         *
+         * @since 6.0.0
+         */
+        public enum FragmentCounting {
+            /**
+             * Counts every fragment spread using memoised traversal so reused fragments cannot
+             * bypass limits.
+             */
+            EXPANDED,
+
+            /**
+             * Expands each named fragment definition at most once per operation, matching GraphQL
+             * Java's built-in {@code MaxQueryDepthInstrumentation} and
+             * {@code MaxQueryComplexityInstrumentation}.
+             */
+            DEDUPLICATED
         }
     }
 
@@ -397,6 +497,7 @@ public class GraphQLExecutionConfiguration {
         private List<String> showMessagesFor = List.of();
         private List<String> hideMessagesFor = List.of();
         private String defaultMessage = DEFAULT_MESSAGE;
+        private boolean codeExtension;
 
         /**
          * @return the exception types whose messages are reported to clients
@@ -408,8 +509,8 @@ public class GraphQLExecutionConfiguration {
         /**
          * Sets the exception types, by fully qualified class name, whose messages are reported to
          * clients. Subclasses match too. Other exceptions are reported with the
-         * {@link #getDefaultMessage() default message}, unless they implement
-         * {@link graphql.GraphQLError} or a {@link GraphQLExceptionResolver} handles them.
+         * default message, unless they implement
+         * GraphQLError or a GraphQLExceptionResolver handles them.
          *
          * @param showMessagesFor the exception class names
          */
@@ -426,7 +527,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the exception types, by fully qualified class name, whose messages are never
-         * reported, even when a type in {@link #getShowMessagesFor()} matches. Subclasses match too.
+         * reported, even when a type in show-messages-for matches. Subclasses match too.
          *
          * @param hideMessagesFor the exception class names
          */
@@ -443,12 +544,33 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the message of an error whose exception message is hidden. Default
-         * {@value #DEFAULT_MESSAGE}.
+         * Internal server error.
          *
          * @param defaultMessage the message
          */
         public void setDefaultMessage(String defaultMessage) {
             this.defaultMessage = Objects.requireNonNull(defaultMessage, "defaultMessage");
+        }
+
+        /**
+         * @return whether each error's classification is mirrored into {@code extensions.code}
+         * @since 6.0.0
+         */
+        public boolean isCodeExtension() {
+            return codeExtension;
+        }
+
+        /**
+         * Sets whether each error's {@code ErrorClassification} is mirrored into
+         * {@code extensions.code} when not already set. Useful for clients migrating from
+         * libraries that inspect {@code extensions.code} instead of
+         * {@code extensions.classification}. Default {@code false}.
+         *
+         * @param codeExtension whether to populate {@code extensions.code}
+         * @since 6.0.0
+         */
+        public void setCodeExtension(boolean codeExtension) {
+            this.codeExtension = codeExtension;
         }
     }
 
@@ -476,7 +598,7 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
-         * Sets whether the schema may be introspected. Default {@code true}. GraphiQL and other
+         * Sets whether the schema may be introspected. Default true. GraphiQL and other
          * tools that read the schema need it.
          *
          * @param enabled whether the schema may be introspected
@@ -494,7 +616,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the roles of which a user needs one to introspect the schema. Default empty, for
-         * anyone. The roles are found by the {@code GraphQLRolesResolver} bean, which Micronaut
+         * anyone. The roles are found by the GraphQLRolesResolver bean, which Micronaut
          * Security provides.
          *
          * @param roles the roles

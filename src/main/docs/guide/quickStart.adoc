@@ -1,82 +1,84 @@
-Create your application via the Command Line tool:
+Create a new application with the Micronaut CLI:
 
 [source]
 ----
-mn create-app helloworld --features=graphql
+mn create-app catalog --features=graphql
 ----
 
-If you already have an application, add the micronaut graphql dependency:
+Or add the runtime module and compile-time annotation processor to an existing build:
 
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
-Configure the `/graphql` endpoint by adding to `application.yml`:
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+The example below pages its books with Micronaut Data's `Pageable`, which needs the Micronaut Data model:
+
+dependency:micronaut-data-model[groupId="io.micronaut.data"]
+
+Enable Graph__i__QL in `application.yml` so you can explore and run queries from a browser during development:
+
+.src/main/resources/application.yml
 [configuration]
 ----
 graphql:
   enabled: true
-  graphiql: # enables the /graphiql endpoint to test calls against your graph.
+  graphiql:
     enabled: true
 ----
 
-And then in the `resources` folder, create a file named `schema.graphqls`.
-This file will contain the definition of your GraphQL schema.
-In our case, it will contain the following:
+Define a domain type annotated with `@Serdeable` (or `@Introspected`) so Micronaut GraphQL can map it to a GraphQL type and serialize it without reflection:
 
-[source,graphql]
-----
-type Query {
-    hello(name: String): String!
-}
-----
+snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/code-first", tags="imports,clazz"]
 
-Create a DataFetcher for the `hello` query:
+with the enum of its genres, which becomes a GraphQL enum:
 
-snippet::io.micronaut.graphql.docs.HelloDataFetcher[tags="imports,clazz", project-base="docs-examples/hello-world"]
+snippet::io.micronaut.graphql.docs.Genre[project-base="docs-examples/code-first", tags="clazz"]
 
-And then create the GraphQL bean:
+and the input of the mutation that adds a book, which becomes a GraphQL input type:
 
-snippet::io.micronaut.graphql.docs.GraphQLFactory[tags="imports,clazz", project-base="docs-examples/hello-world"]
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="imports,clazz"]
 
-You should be all set.
-Start your application by running `./gradlew run`, open your browser to your http://localhost:8080/graphiql[local graphiql], and you should be able to run the following queries:
+The books come from a repository. A Micronaut Data repository would do; this one keeps them in memory:
 
-Query without params:
+snippet::io.micronaut.graphql.docs.BookRepository[project-base="docs-examples/code-first", tags="imports,clazz"]
+
+Then write a `@GraphQLApi` controller with `@Query`, `@Mutation`, and `@Field` methods. With no `.graphqls` files on the schema path, the annotation processor derives the schema automatically from your types and resolver signatures and writes it to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` at build time:
+
+snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="imports,clazz"]
+
+NOTE: Prefer wiring a `graphql.GraphQL` bean directly with GraphQL Java instead of using annotations? See <<graphql-bean, Configuring the GraphQL Bean>>.
+
+Start your application (`./gradlew run`), open http://localhost:8080/graphiql[http://localhost:8080/graphiql], and execute a query:
 
 [source,graphql]
 ----
 query {
-    hello
-}
-----
-
-Returns:
-
-[source,json]
-----
-{
-  "data": {
-    "hello": "Hello World!"
+  books(genre: SCIENCE_FICTION) {
+    id
+    title
+    summary
   }
 }
 ----
 
-Query with params:
-
-[source,graphql]
-----
-query {
-    hello(name: "Micronaut")
-}
-----
-
 Returns:
 
 [source,json]
 ----
 {
   "data": {
-    "hello": "Hello Micronaut!"
+    "books": [
+      {
+        "id": "1",
+        "title": "Excession",
+        "summary": "Excession (120000 sold)"
+      },
+      {
+        "id": "3",
+        "title": "Ancillary Justice",
+        "summary": "Ancillary Justice (300000 sold)"
+      }
+    ]
   }
 }
 ----

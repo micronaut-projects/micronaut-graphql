@@ -1,1 +1,10 @@
-Micronaut supports https://graphql.org[GraphQL] via the `micronaut-graphql` module.
+Micronaut integrates with https://graphql.org[GraphQL] using https://github.com/graphql-java/graphql-java[GraphQL Java] via the `micronaut-graphql` module.
+
+It provides:
+
+* *Annotation-driven GraphQL APIs*: bind `@Query`, `@Mutation`, `@Subscription`, and `@Field` methods to an existing SDL schema (`<<annotated-resolvers, Schema-first>>`) or generate the schema directly from your Java, Kotlin, Groovy, or Python code (`<<code-first, Code-first>>`) at compile time with zero runtime reflection.
+* *Spec-compliant transports*: GraphQL over HTTP (`POST`, `GET`, batched requests, Server-Sent Events subscriptions, and multipart file uploads) and GraphQL over WebSocket (`<<graphql-ws, graphql-ws>>`).
+* *Security and protection by default*: resolver-level `@Secured` / Jakarta security rules, role-based introspection policies covering both the `+__schema+` and `+__type+` fields and `/graphql/schema`, query depth and complexity limits, and error message masking, with request timeouts once `graphql.execution.timeout` is set.
+* *Persisted documents*: Automatic Persisted Queries (APQ) and allow-listed trusted document manifests.
+* *Observability and testing*: Micrometer timers and summaries, OpenTelemetry operation, data fetcher, and DataLoader spans, and an in-process/HTTP `GraphQLTester` assertion DSL.
+* *MicroProfile GraphQL & GraalVM Native Image*: build-time mapping of MicroProfile GraphQL annotations and full ahead-of-time bean introspection for reflection-free native executables.
