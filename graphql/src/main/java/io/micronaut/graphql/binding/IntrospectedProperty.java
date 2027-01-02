@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -53,6 +54,7 @@ final class IntrospectedProperty {
 
     private final Class<?> type;
     private final Class<?> introspected;
+    private final Set<Class<?>> hierarchy;
     private final Property property;
     private final List<Method> getters;
     private final List<Field> fields;
@@ -66,6 +68,7 @@ final class IntrospectedProperty {
     IntrospectedProperty(Class<?> type, Set<Class<?>> hierarchy, Property property, BeanIntrospection<?> reader) {
         this.type = type;
         this.introspected = reader.getBeanType();
+        this.hierarchy = hierarchy;
         this.property = property;
         List<Method> named = hierarchy.stream()
                 .flatMap(current -> PropertyPermission.getters(current, property))
@@ -159,13 +162,36 @@ final class IntrospectedProperty {
     /**
      * @param rule          the rule that the introspection has for the property
      * @param ofConstructor whether the constructor parameter that sets the property has it, which is that of the
-     *                      property in Kotlin, if the class with the constructor declares what is read
+     *                      property in Kotlin, if the class with the constructor declares what is read, and
+     *                      no other member may have the rule
      * @return whether it is the rule of all that may be read, so that it does not matter which the introspection reads
      */
     boolean hasRule(AccessRule rule, boolean ofConstructor) {
         List<Read> read = read();
         return !read.isEmpty() && read.stream().allMatch(found -> found.annotations().isEmpty()
-                ? ofConstructor && found.declaring() == introspected : rule.equals(DeclaredRule.of(found.annotations())));
+                ? ofConstructor && found.declaring() == introspected && !isOfOther(rule) : rule.equals(DeclaredRule.of(found.annotations())));
+    }
+
+    /**
+     * @return whether the introspection may have the rule from a member that it does not read: a method that sets the
+     * property, with whatever prefix, or the field of a superclass. Nothing tells at run time whether a constructor
+     * parameter declares the property, or only has its name
+     */
+    private boolean isOfOther(AccessRule rule) {
+        return hierarchy.stream()
+                .flatMap(current -> Stream.concat(Arrays.stream(current.getDeclaredMethods()).filter(this::isSetter),
+                        Stream.ofNullable(PropertyAccess.declaredField(current, property.name()))))
+                .map(member -> annotations(Stream.of(member)))
+                .filter(annotations -> !annotations.isEmpty())
+                .map(DeclaredRule::of)
+                .anyMatch(other -> other == null || rule.equals(other));
+    }
+
+    private boolean isSetter(Method method) {
+        String name = property.name().toLowerCase(Locale.ROOT);
+        return method.getParameterCount() > 0
+                // Kotlin names the setter of isOpen setOpen
+                && KotlinClasses.nameOf(method.getName()).toLowerCase(Locale.ROOT).endsWith(name.startsWith("is") ? name.substring(2) : name);
     }
 
     /**
@@ -230,8 +256,11 @@ final class IntrospectedProperty {
     private static Set<Annotation> annotations(Class<?> declaring, AnnotatedElement element, String getter) {
         Stream<Method> ofProperty = KotlinClasses.isKotlin(declaring) ? Arrays.stream(declaring.getDeclaredMethods())
                 .filter(method -> KotlinClasses.isOfAnnotations(method.getName()) && KotlinClasses.annotatedBy(method.getName()).equals(getter)) : Stream.empty();
-        return Stream.concat(Stream.of(element), ofProperty)
-                .flatMap(annotated -> Arrays.stream(annotated.getDeclaredAnnotations()))
+        return annotations(Stream.concat(Stream.of(element), ofProperty));
+    }
+
+    private static Set<Annotation> annotations(Stream<? extends AnnotatedElement> elements) {
+        return elements.flatMap(annotated -> Arrays.stream(annotated.getDeclaredAnnotations()))
                 .filter(annotation -> PropertyAccess.access(annotation) != Access.NONE).collect(Collectors.toSet());
     }
 
