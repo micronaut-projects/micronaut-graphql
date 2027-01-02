@@ -21,6 +21,8 @@ micronaut-serde = "3.2.6"
 micronaut-reactor = "4.3.0"
 micronaut-validation = "5.2.1"
 micronaut-data = "5.2.5"
+micronaut-micrometer = "6.1.0"
+micronaut-tracing = "8.3.0"
 
 [libraries]
 # Managed
@@ -37,10 +39,15 @@ micronaut-serde = { module = "io.micronaut.serde:micronaut-serde-bom", version.r
 micronaut-reactor = { module = "io.micronaut.reactor:micronaut-reactor-bom", version.ref = "micronaut-reactor" }
 micronaut-validation = { module = "io.micronaut.validation:micronaut-validation-bom", version.ref = "micronaut-validation" }
 micronaut-data = { module = "io.micronaut.data:micronaut-data-bom", version.ref = "micronaut-data" }
+micronaut-micrometer = { module = "io.micronaut.micrometer:micronaut-micrometer-bom", version.ref = "micronaut-micrometer" }
+micronaut-tracing = { module = "io.micronaut.tracing:micronaut-tracing-bom", version.ref = "micronaut-tracing" }
 
 # Other
 spock-core-groovy4 = { module = "org.spockframework:spock-core", version.ref = "spock-groovy4" }
 graal-svm = { module = "org.graalvm.nativeimage:svm", version.ref = "graal-svm" }
+opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api" }
+opentelemetry-sdk = { module = "io.opentelemetry:opentelemetry-sdk" }
+opentelemetry-sdk-testing = { module = "io.opentelemetry:opentelemetry-sdk-testing" }
 
 # Gradle plugins
 shadow-plugin = { module = "com.gradleup.shadow:com.gradleup.shadow.gradle.plugin", version.ref = "shadow" }

@@ -15,7 +15,12 @@
  */
 package io.micronaut.graphql.binding
 
+import example.kotlin.Chest
+import example.kotlin.Crate
+import example.kotlin.Locker
 import example.kotlin.ShelfFilter
+import example.kotlin.Trunk
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -27,5 +32,31 @@ class KotlinClassesTest {
         assertTrue(KotlinClasses.isKotlin(ShelfFilter::class.java))
         // the constructors of a Java class are not looked up, as nothing registers them for a native image
         assertFalse(KotlinClasses.isKotlin(InputValue::class.java))
+    }
+
+    @Test
+    fun aRestrictedConstructorParameterRestrictsThePropertyOfItsName() {
+        assertFalse(Chest::class.java.declaredConstructors.single().parameters[1].isNamePresent)
+        assertTrue(PropertyAccess.isRestricted(Chest::class.java, "content"))
+        assertFalse(PropertyAccess.isRestricted(Chest::class.java, "label"))
+    }
+
+    @Test
+    fun aMethodOfTheCompanionObjectThatIsNoCreatorDoesNotHideTheConstructor() {
+        assertEquals("gold", Crate.of("crate", "gold").content)
+        assertTrue(PropertyAccess.isRestricted(Crate::class.java, "content"))
+        assertFalse(PropertyAccess.isRestricted(Crate::class.java, "label"))
+    }
+
+    @Test
+    fun aConstructorParameterIsNotNamedAsThatOfTheCompanionObject() {
+        assertEquals("gold", Locker.of("locker", "gold").content)
+        assertTrue(PropertyAccess.isRestricted(Locker::class.java, "content"))
+    }
+
+    @Test
+    fun aConstructorParameterIsNotNamedAsThatOfAGenericMethodThatTheCompanionObjectInherits() {
+        assertEquals("gold", Trunk.of("trunk", "gold").content)
+        assertTrue(PropertyAccess.isRestricted(Trunk::class.java, "content"))
     }
 }

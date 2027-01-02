@@ -116,11 +116,23 @@ final class GraphQLMediaTypeNegotiator {
      * The quality the client gives a media type: that of the most specific range that matches it.
      */
     static BigDecimal quality(Collection<MediaType> accept, MediaType type) {
+        return quality(accept, type, ANY);
+    }
+
+    /**
+     * The quality the client gives a media type that it names itself, rather than with a wildcard:
+     * that of the most specific range that names it and matches it, or zero if there is none.
+     */
+    static BigDecimal namedQuality(Collection<MediaType> accept, MediaType type) {
+        return quality(accept, type, NAMED);
+    }
+
+    private static BigDecimal quality(Collection<MediaType> accept, MediaType type, int leastSpecific) {
         BigDecimal quality = BigDecimal.ZERO;
         int specificity = -1;
         for (MediaType range : accept) {
             int rangeSpecificity = specificity(range, type);
-            if (rangeSpecificity < 0) {
+            if (rangeSpecificity < leastSpecific) {
                 continue;
             }
             BigDecimal rangeQuality = parseQuality(range);

@@ -32,8 +32,11 @@ import io.micronaut.inject.ast.WildcardElement;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +49,7 @@ import java.util.StringJoiner;
  */
 final class JavaTypes {
 
+    static final String OBJECT = "java.lang.Object";
     static final String OPTIONAL = "java.util.Optional";
     static final String OPTIONAL_INT = "java.util.OptionalInt";
     static final String OPTIONAL_LONG = "java.util.OptionalLong";
@@ -60,7 +64,30 @@ final class JavaTypes {
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
+    /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
+
+    /**
+     * The Jakarta access annotation that permits everyone.
+     */
+    static final String PERMIT_ALL = "jakarta.annotation.security.PermitAll";
+
+    private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
+
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
 
     private static final String REACTIVE_PUBLISHER = "org.reactivestreams.Publisher";
     private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
@@ -68,6 +95,16 @@ final class JavaTypes {
      * {@link #FLOW_PUBLISHER} by its binary name.
      */
     private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
+
+    /**
+     * The annotations whose access rules are checked for resolver methods, and for the properties
+     * that the default property fetcher reads through bean introspection.
+     */
+    static final List<String> ACCESS_ANNOTATIONS = List.of(
+            SECURED,
+            ROLES_ALLOWED,
+            PERMIT_ALL,
+            DENY_ALL);
 
     /**
      * Types that give one value later.
@@ -330,16 +367,82 @@ final class JavaTypes {
         return false;
     }
 
+    /**
+     * @param element a type, a method or a property, or its annotations
+     * @return whether it has an access annotation, directly or as a stereotype
+     */
+    static boolean hasAccessAnnotation(AnnotationMetadata element) {
+        for (String annotation : ACCESS_ANNOTATIONS) {
+            if (element.hasStereotype(annotation)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param element an element with an access annotation, or its annotations
+     * @return whether its rule keeps any user out, unlike {@code @PermitAll} and
+     * {@code @Secured("isAnonymous()")}
+     */
+    static boolean restrictsAccess(AnnotationMetadata element) {
+        if (element.hasStereotype(DENY_ALL) || element.hasStereotype(ROLES_ALLOWED)) {
+            return true;
+        }
+        return element.hasStereotype(SECURED) && restrictsAccess(List.of(element.stringValues(SECURED)));
+    }
+
+    /**
+     * @param rules the rules of {@code @Secured}
+     * @return whether they keep any user out
+     */
+    static boolean restrictsAccess(List<String> rules) {
+        return rules.contains("denyAll()") || !rules.contains("isAnonymous()");
+    }
+
+    /**
+     * @param type a type
+     * @return the type, its superclasses and its interfaces, and theirs
+     */
+    static Set<ClassElement> hierarchy(ClassElement type) {
+        Set<ClassElement> types = new LinkedHashSet<>();
+        Set<String> seen = new HashSet<>();
+        Deque<ClassElement> pending = new ArrayDeque<>();
+        pending.add(type);
+        while (!pending.isEmpty()) {
+            ClassElement current = pending.poll();
+            if (current.getName().equals(OBJECT) || !seen.add(current.getName())) {
+                continue;
+            }
+            types.add(current);
+            current.getSuperType().ifPresent(pending::add);
+            pending.addAll(current.getInterfaces());
+        }
+        return types;
+    }
+
     static boolean isCollection(ClassElement type) {
         return type.isArray() || type.isAssignable("java.lang.Iterable") && !isMap(type);
     }
 
     static boolean isEnvironment(ClassElement type) {
-        return ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST);
+        return ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST) || isPrincipal(type);
     }
 
     static boolean isBatchEnvironment(ClassElement type) {
-        return BATCH_ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST);
+        return BATCH_ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST) || isPrincipal(type);
+    }
+
+    /**
+     * @param type the type of a parameter
+     * @return whether it is the user of the request, such as an {@code Authentication}, or an
+     * {@code Optional} of one
+     */
+    private static boolean isPrincipal(ClassElement type) {
+        if (type.getName().equals(OPTIONAL)) {
+            return type.getFirstTypeArgument().filter(argument -> argument.isAssignable(PRINCIPAL)).isPresent();
+        }
+        return type.isAssignable(PRINCIPAL);
     }
 
     /**
@@ -430,7 +533,7 @@ final class JavaTypes {
         if (type instanceof GenericPlaceholderElement placeholder) {
             return placeholder.getResolved().map(JavaTypes::isUntyped).orElse(true);
         }
-        return type.getName().equals("java.lang.Object") || type.isTypeVariable();
+        return type.getName().equals(OBJECT) || type.isTypeVariable();
     }
 
     /**
@@ -465,7 +568,7 @@ final class JavaTypes {
             ClassElement bound = lowerBound(type) != null ? null : ((GenericElement) type).getResolved().orElse(null);
             return bound == null || bound == type ? null : bound(bound);
         }
-        return type.getName().equals("java.lang.Object") ? null : type;
+        return type.getName().equals(OBJECT) ? null : type;
     }
 
     /**

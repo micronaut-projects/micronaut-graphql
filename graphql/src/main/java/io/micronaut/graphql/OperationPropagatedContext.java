@@ -1,0 +1,114 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql;
+
+import graphql.GraphQLContext;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+
+/**
+ * The propagated context of an operation: the context it started in, which the executor puts in
+ * the GraphQL context of the operation, with an element of its own, so that the elements that a
+ * data fetcher adds on top of it, such as the span of its field, can be told from those of the
+ * context of whatever else the thread that runs the data fetcher runs.
+ *
+ * @author Graeme Rocher
+ * @since 6.0.0
+ */
+@Internal
+public final class OperationPropagatedContext {
+
+    private OperationPropagatedContext() {
+    }
+
+    /**
+     * @param started the context the operation started in, if any
+     * @return the context of the operation
+     */
+    static PropagatedContext start(@Nullable PropagatedContext started) {
+        return (started == null ? PropagatedContext.empty() : started).plus(new Operation());
+    }
+
+    /**
+     * @param context the GraphQL context of an operation
+     * @return the propagated context of the operation, or else the current one
+     */
+    public static PropagatedContext of(GraphQLContext context) {
+        PropagatedContext operation = context.get(PropagatedContext.class);
+        return operation == null ? PropagatedContext.getOrEmpty() : operation;
+    }
+
+    /**
+     * The context of the operation, with the elements that were added on top of it in the
+     * current one, such as the span of a field, which come last and so take precedence. The
+     * elements of a current context that is not built on that of the operation are not taken:
+     * the thread can be running in the context of something else, such as another request. Nor
+     * are they when the current context is that of another operation started within this one,
+     * whose context is built on this one's: the elements of the inner operation are not this
+     * one's.
+     *
+     * @param operation the context of the operation, or {@code null}
+     * @return the context to run in, or {@code null} to run in the current one
+     */
+    public static @Nullable PropagatedContext withCurrent(@Nullable PropagatedContext operation) {
+        if (operation == null) {
+            return null;
+        }
+        Operation marker = lastOperation(operation.getAllElements());
+        PropagatedContext current = PropagatedContext.getOrEmpty();
+        if (marker == null || current == operation) {
+            return operation;
+        }
+        List<PropagatedContextElement> elements = current.getAllElements();
+        for (int i = elements.size() - 1; i >= 0; i--) {
+            if (elements.get(i) instanceof Operation found) {
+                if (found != marker) {
+                    // the context of another operation, though it may be built on this one
+                    return operation;
+                }
+                PropagatedContext context = operation;
+                for (PropagatedContextElement element : elements.subList(i + 1, elements.size())) {
+                    context = context.plus(element);
+                }
+                return context;
+            }
+        }
+        return operation;
+    }
+
+    /**
+     * @return the marker of the innermost operation of a context, which the operations started
+     * within others add last
+     */
+    private static @Nullable Operation lastOperation(List<PropagatedContextElement> elements) {
+        for (int i = elements.size() - 1; i >= 0; i--) {
+            if (elements.get(i) instanceof Operation operation) {
+                return operation;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Marks the context of one operation. Equal only to itself.
+     */
+    private static final class Operation implements PropagatedContextElement {
+    }
+}

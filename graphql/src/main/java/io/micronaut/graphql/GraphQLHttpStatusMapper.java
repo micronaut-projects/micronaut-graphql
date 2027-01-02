@@ -20,6 +20,7 @@ import graphql.ErrorType;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -67,8 +68,7 @@ final class GraphQLHttpStatusMapper {
     }
 
     int status(ExecutionResult result, GraphQLRequest request, MediaType responseType) {
-        boolean get = HttpMethod.GET.equals(request.getHttpRequest() == null ? null : request.getHttpRequest().getMethod());
-        if (!result.isDataPresent() && get && hasError(result, GraphQLErrorType.OPERATION_NOT_ALLOWED)) {
+        if (!result.isDataPresent() && isGet(request) && hasError(result, GraphQLErrorType.OPERATION_NOT_ALLOWED)) {
             // the method is wrong for the operation, which legacy status codes do not hide
             return HttpStatus.METHOD_NOT_ALLOWED.getCode();
         }
@@ -92,6 +92,21 @@ final class GraphQLHttpStatusMapper {
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
         return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    /**
+     * Keeps a cache from storing the answer to a {@code GET} request for a persisted document that
+     * the server does not have: a client registers the document, and then sends the same request.
+     */
+    void noStoreForMissingDocument(MutableHttpResponse<?> httpResponse, ExecutionResult result, GraphQLRequest request) {
+        if (isGet(request) && (hasError(result, GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND)
+                || hasError(result, GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED))) {
+            httpResponse.getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
+        }
+    }
+
+    private static boolean isGet(GraphQLRequest request) {
+        return request.getHttpRequest() != null && HttpMethod.GET.equals(request.getHttpRequest().getMethod());
     }
 
     /**
@@ -197,21 +212,8 @@ final class GraphQLHttpStatusMapper {
         return errors(defaultMessage);
     }
 
-    /**
-     * The message of an {@link HttpStatusException}: the message it was given, or else its body
-     * when that is text, or else the reason phrase of its status. An exception made with a body,
-     * such as {@code new HttpStatusException(FORBIDDEN, body)}, has no message.
-     */
     private static String message(HttpStatusException statusException) {
-        String message = statusException.getMessage();
-        if (message != null) {
-            return message;
-        }
-        Object body = statusException.getBody().orElse(null);
-        if (body instanceof CharSequence text) {
-            return text.toString();
-        }
-        return statusException.getStatus().getReason();
+        return HttpStatusMessages.message(statusException);
     }
 
     static Map<String, Object> errors(String message) {

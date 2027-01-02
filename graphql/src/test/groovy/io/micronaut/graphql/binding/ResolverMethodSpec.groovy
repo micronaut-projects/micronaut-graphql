@@ -24,10 +24,13 @@ import graphql.schema.GraphQLObjectType
 import graphql.schema.GraphQLSchema
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
+import groovy.transform.CompileStatic
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.NonBlocking
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.ThreadPropagatedContextElement
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -47,6 +50,8 @@ import spock.lang.Specification
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 
@@ -148,6 +153,35 @@ class ResolverMethodSpec extends Specification {
         api.pending.cancelled
     }
 
+    void "an offloaded resolver fails when the context of the operation cannot be restored on its thread"() {
+        given:
+        Thread caller = Thread.currentThread()
+        def element = new ThreadPropagatedContextElement<String>() {
+            @Override
+            String updateThreadContext() {
+                if (Thread.currentThread() != caller) {
+                    throw new IllegalStateException("no context")
+                }
+                return null
+            }
+
+            @Override
+            void restoreThreadContext(String oldState) {
+            }
+        }
+
+        and: "an executor that does not propagate the context itself, as those of Micronaut do"
+        def executor = { Runnable task -> Thread.startVirtualThread(task) } as Executor
+        def method = new ResolverMethod(context.getBeanDefinition(Api).findMethod("offloadedStage").get(), { context.getBean(Api) }, executor)
+
+        when:
+        invoke(method, PropagatedContext.empty().plus(element)).get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.message == "no context"
+    }
+
     void "a subscription gives the events of a #field"() {
         when:
         ExecutionResult result = execute("subscription { $field }")
@@ -176,6 +210,11 @@ class ResolverMethodSpec extends Specification {
 
     private ExecutionResult execute(String query) {
         return context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join()
+    }
+
+    @CompileStatic // which calls the package-private method
+    private static CompletableFuture<?> invoke(ResolverMethod method, PropagatedContext propagatedContext) {
+        return (CompletableFuture<?>) method.invoke(new Object[0], ResolverMethod.ResultAdapter.FIELD_SINGLE, propagatedContext)
     }
 
     private Object fetch(String typeName, String field) {

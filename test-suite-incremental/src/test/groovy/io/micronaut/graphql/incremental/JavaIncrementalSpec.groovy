@@ -91,6 +91,26 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
         "an SDL field renamed"                    | false       | true          | "the build fails"                 | "The schema has no field Query.count"                                                      | { AbstractSampleSpec spec -> spec.file("src/main/resources/graphql/schema.graphqls", "type Query { books: [Book!]! total: Int! }\ntype Book { title: String! }") }
     }
 
+    void "an access annotation of a record component that the accessor does not have fails the build"() {
+        given:
+        file("src/main/java/app/Book.java", """
+            package app;
+
+            import jakarta.annotation.security.*;
+
+            @io.micronaut.core.annotation.Introspected
+            public record Book(@RolesAllowed("ADMIN") String title) {
+                public String title() { return title.trim(); }
+            }
+            """)
+
+        when:
+        def result = fail("compileJava")
+
+        then: "the processor reads the source of the record from the compiler that Gradle runs"
+        result.output.contains("The component title of app.Book has an access annotation that the accessor does not have")
+    }
+
     void "a new SDL field and its resolver are bound"() {
         given:
         build("compileJava")

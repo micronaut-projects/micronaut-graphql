@@ -124,3 +124,44 @@ graphql:
 ----
 <1> Enables/disables batched requests. When disabled an array is rejected with `400 Bad Request`. Default `false`.
 <2> The maximum number of operations in a batch. Default `10`.
+
+[[http-sse]]
+=== Server-sent events
+
+A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it to the JSON media types. A request that accepts `text/event-stream` exactly as much as the better of the JSON media types, such as one with `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. The request is executed once, and the operation that executes decides, the one that an api:graphql.GraphQLInterceptor[] selects included; a body without a document gets a JSON response. A request for a stream must include the document of its operation in `query`, or name a persisted document, by its `documentId` or by the hash of an automatic persisted query in `extensions` (see <<persisted-documents, Persisted documents>>): one that prefers `text/event-stream` and has neither is refused with `422 Unprocessable Entity`. So a client that sends only an identifier or a hash gets a stream for a persisted subscription when it accepts `text/event-stream` as much as the JSON media types, but must prefer `text/event-stream` to them to get one for a persisted query or mutation. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
+
+[source]
+----
+POST /graphql
+Content-Type: application/json
+Accept: text/event-stream
+
+{"query": "subscription { bookAdded { title } }"}
+----
+
+Each result is a `next` event whose data is the GraphQL response, with any field errors in it. A `complete` event ends the stream:
+
+[source]
+----
+event: next
+data: {"data":{"bookAdded":{"title":"Dune"}}}
+
+event: complete
+data:
+----
+
+If the subscription's source fails, the stream ends with a `next` event that holds an error and then the `complete` event. The source's exception message is not sent. A request that is not executed gets a status code and a JSON body, as for a request that accepts `application/graphql-response+json`. Examples are a document that does not validate and a request an interceptor refuses. Closing the connection cancels the operation. The stream of a subscription starts with a comment, which clients ignore, so that the server notices a client that leaves before the first event.
+
+The events of a subscription arrive in the order in which its source emits them, over graphql-ws too, so an event whose fields take long to complete holds back those behind it. To get each event as soon as it completes instead, set `SubscriptionExecutionStrategy.KEEP_SUBSCRIPTION_EVENTS_ORDERED` to `false` in the `GraphQLContext` of the execution, for example in a `GraphQLExecutionInputCustomizer`.
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  http:
+    sse:
+      enabled: true # <1>
+      keep-alive: 30s # <2>
+----
+<1> Enables/disables streams of server-sent events. When disabled, a request that accepts only `text/event-stream` gets `406 Not Acceptable`. Default `true`.
+<2> The interval at which a comment is sent on an open stream that sends no event, so that proxies, and the server itself, keep it open: the server closes a connection on which nothing was read or written for `micronaut.server.idle-timeout`, five minutes by default. Keep the interval well below that timeout. `0s` sends none. Default `30s`.

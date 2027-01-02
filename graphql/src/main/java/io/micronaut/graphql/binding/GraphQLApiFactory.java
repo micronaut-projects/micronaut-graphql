@@ -47,6 +47,7 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.ProxyBeanDefinition;
@@ -96,6 +97,7 @@ final class GraphQLApiFactory {
      * @param configurers        the runtime wiring configurers
      * @param schemaFactory      optional executable schema factory (for example for Apollo Federation)
      * @param conversionService  converts arguments
+     * @param rolesResolver      finds the roles of a request's user, for access annotations
      * @return the GraphQL instance
      */
     @Inject
@@ -107,7 +109,8 @@ final class GraphQLApiFactory {
                     List<TypeDefinitionRegistryConfigurer> registryConfigurers,
                     List<RuntimeWiringConfigurer> configurers,
                     @Nullable ExecutableSchemaFactory schemaFactory,
-                    ConversionService conversionService) {
+                    ConversionService conversionService,
+                    @Nullable GraphQLRolesResolver rolesResolver) {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration, !registryConfigurers.isEmpty());
         if (!registryConfigurers.isEmpty()) {
             List<TypeDefinitionRegistryConfigurer> sortedRegistries = new ArrayList<>(registryConfigurers);
@@ -120,7 +123,7 @@ final class GraphQLApiFactory {
             throw noSchema();
         }
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
-        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), wiring);
+        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {
@@ -165,6 +168,7 @@ final class GraphQLApiFactory {
                                GraphQLSchemaConfiguration configuration,
                                InputConverter converter,
                                Map<String, String> rootTypes,
+                               @Nullable GraphQLRolesResolver rolesResolver,
                                RuntimeWiring.Builder wiring) {
         Map<String, BoundMethod> bound = new HashMap<>();
         for (BeanDefinition<Object> definition : resolverDefinitions(beanContext)) {
@@ -176,19 +180,20 @@ final class GraphQLApiFactory {
                 }
                 String fieldName = fieldName(executableMethod);
                 String coordinate = typeName + "." + fieldName;
-                BoundMethod resolver = new BoundMethod(executableMethod, definition);
-                BoundMethod previous = bound.put(coordinate, resolver);
+                BoundMethod boundMethod = new BoundMethod(executableMethod, definition);
+                BoundMethod previous = bound.put(coordinate, boundMethod);
                 if (previous != null) {
                     throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                            + previous.describe() + " and " + resolver.describe());
+                            + previous.describe() + " and " + boundMethod.describe());
                 }
                 boolean subscription = executableMethod.hasStereotype(Subscription.class);
                 @SuppressWarnings("unchecked")
                 ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
                         executor(beanContext, configuration, executableMethod, subscription));
-                DataFetcher<?> dataFetcher = executableMethod.hasAnnotation(Batched.class)
+                DataFetcher<?> resolver = executableMethod.hasAnnotation(Batched.class)
                         ? new BatchedDataFetcher(coordinate, method)
                         : new ResolverDataFetcher(method, converter, subscription);
+                DataFetcher<?> dataFetcher = secured(executableMethod, rolesResolver, resolver);
                 wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
             }
         }
@@ -215,6 +220,23 @@ final class GraphQLApiFactory {
         return definition.isSingleton()
                 ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
                 : () -> beanContext.getBean(definition);
+    }
+
+    /**
+     * Checks the access annotations of a resolver method, or of its bean, before it is called.
+     */
+    private static DataFetcher<?> secured(ExecutableMethod<?, ?> method,
+                                          @Nullable GraphQLRolesResolver rolesResolver,
+                                          DataFetcher<?> resolver) {
+        AccessRule rule = AccessRule.of(method.getAnnotationMetadata()).orElse(null);
+        if (rule == null || rule.permitAll()) {
+            return resolver;
+        }
+        if (rolesResolver == null && !rule.denyAll()) {
+            // the field would be open to anyone, unlike what the annotation says
+            throw new ConfigurationException(AccessAnnotationCheck.noRolesResolver(method));
+        }
+        return new SecuredDataFetcher(rule, rolesResolver, resolver);
     }
 
     private static @Nullable String typeName(ExecutableMethod<?, ?> method, Map<String, String> rootTypes) {

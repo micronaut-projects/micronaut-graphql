@@ -19,15 +19,16 @@ import io.micronaut.context.annotation.Context;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.ws.GraphQLWsConfiguration;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
 
 /**
- * Stops an application from starting with a value that a setting of {@link GraphQLExecutionConfiguration}
- * cannot have. Micronaut gives a setting that may be {@code null} no value when it cannot convert the
- * one that is configured, and {@code null} turns the timeout, or a limit, off.
+ * Stops an application from starting with a value that a setting cannot have. Micronaut gives a
+ * setting that may be {@code null} no value when it cannot convert the one that is configured, and
+ * {@code null} turns a timeout, a limit or a keep-alive off.
  *
  * @since 6.0.0
  */
@@ -37,6 +38,7 @@ final class ConfigurationCheck {
 
     private static final String LIMITS = GraphQLExecutionConfiguration.PREFIX + "."
             + GraphQLExecutionConfiguration.LimitsConfiguration.PREFIX + ".";
+    private static final String GRAPHQL_WS = GraphQLConfiguration.PREFIX + "." + GraphQLWsConfiguration.PREFIX + ".";
 
     /**
      * The settings that may be {@code null}.
@@ -47,7 +49,10 @@ final class ConfigurationCheck {
             new Setting(LIMITS + "max-complexity", Integer.class),
             new Setting(LIMITS + "max-tokens", Integer.class),
             new Setting(LIMITS + "max-document-length", Integer.class),
-            new Setting(LIMITS + "max-errors", Integer.class));
+            new Setting(LIMITS + "max-errors", Integer.class),
+            new Setting(GraphQLHttpConfiguration.PREFIX + "." + GraphQLHttpConfiguration.SseConfiguration.PREFIX + ".keep-alive", Duration.class),
+            new Setting(GRAPHQL_WS + "keep-alive", Duration.class),
+            new Setting(GRAPHQL_WS + "idle-timeout", Duration.class));
 
     ConfigurationCheck(Environment environment) {
         for (Setting setting : SETTINGS) {

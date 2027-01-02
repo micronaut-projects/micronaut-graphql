@@ -1,0 +1,44 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.test;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.security.authentication.Authentication;
+
+import java.security.Principal;
+import java.util.Collection;
+
+/**
+ * Makes the users of {@link GraphQLTester#withUser(String, String...)}. A class of its own, so that
+ * the tester loads Micronaut Security, which is optional, only when it is called.
+ *
+ * @since 6.0.0
+ */
+@Internal
+final class Authentications {
+
+    private Authentications() {
+    }
+
+    /**
+     * @param name  the name of the user
+     * @param roles the roles of the user
+     * @return an authentication of the user
+     */
+    static Principal of(String name, Collection<String> roles) {
+        return Authentication.build(name, roles);
+    }
+}

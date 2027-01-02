@@ -18,13 +18,17 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.async.publisher.Publishers
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.graphql.persisted.PersistedDocumentInterceptorSpec.FailingContextElement
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.MutableHttpResponse
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import reactor.core.publisher.Hooks
 import reactor.core.publisher.Mono
 import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
@@ -33,10 +37,12 @@ import spock.lang.Specification
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Function
+import java.util.function.Supplier
 
 class DefaultGraphQLExecutorSpec extends Specification {
 
@@ -412,6 +418,120 @@ class DefaultGraphQLExecutorSpec extends Specification {
         value << [0, -1, null]
     }
 
+    void "an observer that fails to start does not fail the request, and the observations of the others are completed"() {
+        given:
+        start("none", ["spec.observers": true])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+
+        then:
+        result.data == [hello: "world"]
+        observers*.outcomes == [[GraphQLRequestOutcome.SUCCESS], [GraphQLRequestOutcome.SUCCESS]]
+    }
+
+    void "the observations of a request end when #what throws an Error"() {
+        given:
+        start(customizer, ["spec.observers": true, "spec.interceptor": interceptor])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor()
+                .execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        result.get(5, TimeUnit.SECONDS)
+
+        then: "the request fails with it"
+        ExecutionException e = thrown()
+        e.cause instanceof NoClassDefFoundError
+        observers*.outcomes == [[GraphQLRequestOutcome.INTERNAL_ERROR], [GraphQLRequestOutcome.INTERNAL_ERROR]]
+
+        where:
+        what             | customizer | interceptor
+        "an interceptor" | "none"     | "error"
+        "the customizer" | "error"    | "none"
+    }
+
+    void "an observer that throws an Error #when does not fail the request, and the observations of the others are completed"() {
+        given:
+        start("none", ["spec.observers": true, "spec.observer-error": when])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+
+        then:
+        result.data == [hello: "world"]
+        observers*.outcomes == [[GraphQLRequestOutcome.SUCCESS], [GraphQLRequestOutcome.SUCCESS]]
+
+        where:
+        when << ["as it starts", "as it completes"]
+    }
+
+    void "a request fails when its context cannot be restored on the thread that gives #what"() {
+        given: "no hooks of Micronaut Reactor, which would restore the context first"
+        start(customizer, ["reactor.enable-automatic-context-propagation": false, "reactor.enable-schedule-hook-context-propagation": false])
+        Hooks.disableAutomaticContextPropagation()
+        def element = new FailingContextElement(Thread.currentThread())
+        GraphQLRequest request = GraphQLRequest.builder(document).httpRequest(HTTP_REQUEST).build()
+
+        when:
+        CompletableFuture<ExecutionResult> result = PropagatedContext.empty().plus(element).propagate({
+            executor().execute(request).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+        ASYNC_EMIT.countDown()
+        result.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.message == "no context"
+
+        cleanup:
+        Hooks.enableAutomaticContextPropagation()
+
+        where:
+        what                      | customizer | document
+        "the customized input"    | "thread"   | "{ hello }"
+        "the value it waited for" | "none"     | "{ later }"
+    }
+
+    void "the observations of a request end once each when its context cannot be restored on the thread that ends it"() {
+        given:
+        start("none", ["spec.observers": true])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when: "another thread cancels it"
+        CompletableFuture<ExecutionResult> result = executeInFailingContext("{ pending }")
+        assert PENDING_STARTED.await(5, TimeUnit.SECONDS)
+        Thread.start { result.cancel(false) }.join(5000)
+
+        then:
+        result.cancelled
+        observers*.outcomes == [[GraphQLRequestOutcome.CANCELLED], [GraphQLRequestOutcome.CANCELLED]]
+    }
+
+    void "cancelling a request cancels the execution behind an interceptor, though its context cannot be restored to do so"() {
+        given:
+        start("passthrough", ["spec.interceptor": "dependent"])
+
+        when:
+        CompletableFuture<ExecutionResult> result = executeInFailingContext("{ pending }")
+        assert PENDING_STARTED.await(5, TimeUnit.SECONDS)
+        Thread.start { result.cancel(false) }.join(5000)
+
+        then:
+        LAST_INPUT.get().cancelled
+    }
+
+    /**
+     * Executes a request in a context that only this thread can restore.
+     */
+    private CompletableFuture<ExecutionResult> executeInFailingContext(String document) {
+        return PropagatedContext.empty().plus(new FailingContextElement(Thread.currentThread())).propagate({
+            executor().execute(GraphQLRequest.builder(document).httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+    }
+
     private void start(String customizer, Map<String, Object> properties = [:]) {
         context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer] + properties)
     }
@@ -424,6 +544,54 @@ class DefaultGraphQLExecutorSpec extends Specification {
         return executor().execute(request).toCompletableFuture().get(5, TimeUnit.SECONDS)
     }
 
+    static abstract class RecordingObserver implements GraphQLRequestObserver {
+        final List<GraphQLRequestOutcome> outcomes = new java.util.concurrent.CopyOnWriteArrayList<>()
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            return { outcome, result, error -> outcomes.add(outcome) } as GraphQLRequestObserver.Observation
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observers")
+    static class FirstObserver extends RecordingObserver {
+        final int order = 1
+    }
+
+    @Singleton
+    @Requires(property = "spec.observers")
+    static class FailingObserver implements GraphQLRequestObserver {
+        final int order = 2
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            throw new IllegalStateException("cannot observe")
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observer-error")
+    static class ErrorObserver implements GraphQLRequestObserver {
+        final int order = 2
+        @Property(name = "spec.observer-error")
+        String when
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            if (when == "as it starts") {
+                throw new NoClassDefFoundError("example/Observer")
+            }
+            return { outcome, result, error -> throw new NoClassDefFoundError("example/Observer") } as GraphQLRequestObserver.Observation
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observers")
+    static class LastObserver extends RecordingObserver {
+        final int order = 3
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "DefaultGraphQLExecutorSpec")
     static class PrototypeFactory {
@@ -433,12 +601,13 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQL graphQL() {
             INSTANCES.incrementAndGet()
             def registry = new SchemaParser().parse("""
-                type Query { hello: String, pending: String, blocking: String, sleeping: String, second: String }
+                type Query { hello: String, pending: String, blocking: String, sleeping: String, second: String, later: String }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { FETCHES.incrementAndGet(); "world" } as DataFetcher)
+                            .dataFetcher("later", { onceAllowed { "later" } } as DataFetcher)
                             .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(30, TimeUnit.SECONDS); "done" } as DataFetcher)
                             .dataFetcher("sleeping", {
@@ -467,6 +636,15 @@ class DefaultGraphQLExecutorSpec extends Specification {
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             // a stage that depends on the one Chain.proceed returned: cancelling it does not cancel that one
             return chain.proceed(request).thenApply { it }
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "error")
+    static class ErrorInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            throw new NoClassDefFoundError("example/Interceptor")
         }
     }
 
@@ -531,6 +709,16 @@ class DefaultGraphQLExecutorSpec extends Specification {
     }
 
     @Singleton
+    @Requires(property = "spec.customizer", value = "error")
+    static class ErrorCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            throw new NoClassDefFoundError("example/Customizer")
+        }
+    }
+
+    @Singleton
     @Requires(property = "spec.customizer", value = "never")
     static class NeverCustomizer implements GraphQLExecutionInputCustomizer {
         @Override
@@ -553,6 +741,28 @@ class DefaultGraphQLExecutorSpec extends Specification {
                 executionInput
             }.subscribeOn(Schedulers.boundedElastic())
         }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "thread")
+    static class ThreadCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            return Mono.fromFuture(onceAllowed { executionInput })
+        }
+    }
+
+    /**
+     * Gives a value on a thread of its own once the test allows it.
+     */
+    static <T> CompletableFuture<T> onceAllowed(Supplier<T> value) {
+        CompletableFuture<T> future = new CompletableFuture<>()
+        Thread.start {
+            ASYNC_EMIT.await(5, TimeUnit.SECONDS)
+            future.complete(value.get())
+        }
+        return future
     }
 
     @Singleton

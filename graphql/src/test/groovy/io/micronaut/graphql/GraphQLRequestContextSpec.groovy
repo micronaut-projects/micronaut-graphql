@@ -18,9 +18,14 @@ package io.micronaut.graphql
 import graphql.ErrorType
 import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.GraphQLContext
 import graphql.GraphQLError
+import graphql.execution.CoercedVariables
+import graphql.language.Value
+import graphql.schema.Coercing
 import graphql.schema.DataFetcher
 import graphql.schema.DataFetchingEnvironment
+import graphql.schema.GraphQLScalarType
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
@@ -29,32 +34,50 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Primary
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.core.type.Argument
+import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
+import io.micronaut.graphql.annotation.Subscription
 import io.micronaut.graphql.binding.RuntimeWiringConfigurer
 import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import io.micronaut.graphql.persisted.PersistedDocumentStore
+import io.micronaut.graphql.security.GraphQLRolesResolver
+import io.micronaut.graphql.ws.CompleteMessage
+import io.micronaut.graphql.ws.ConnectionInitMessage
+import io.micronaut.graphql.ws.GraphQLWsClient
+import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor
+import io.micronaut.graphql.ws.SubscribeMessage
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.MutableHttpResponse
+import io.micronaut.http.client.HttpClient
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.http.scope.RequestScope
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.websocket.WebSocketClient
+import io.micronaut.websocket.WebSocketSession
+import jakarta.annotation.security.RolesAllowed
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
 import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderRegistry
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
+import reactor.core.publisher.FluxSink
+import reactor.core.publisher.Hooks
 import reactor.core.publisher.Mono
 import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -71,12 +94,19 @@ class GraphQLRequestContextSpec extends Specification {
     static final String SPEC = "GraphQLRequestContextSpec"
     static final String FIELDS = "{ fetched resolved inline reactive published intercepted }"
     static volatile CompletableFuture<String> CANCELLED = new CompletableFuture<>()
+    static final List<String> CHECKED = new CopyOnWriteArrayList<>()
 
     @AutoCleanup
     EmbeddedServer server
 
     def setup() {
         CANCELLED = new CompletableFuture<>()
+        CHECKED.clear()
+    }
+
+    def cleanup() {
+        // as Micronaut Reactor does for the applications of the other specs
+        Hooks.enableAutomaticContextPropagation()
     }
 
     void "a JSON request whose body arrives after its headers runs in the context of the request, with #properties"() {
@@ -269,12 +299,217 @@ class GraphQLRequestContextSpec extends Specification {
         "a customizer"   | "{ fetched }" | ["context.customizer": "pending"]
     }
 
+    void "the lookup of a persisted document that a request waits for when it times out is cancelled in the context of the request"() {
+        given:
+        start(["graphql.execution.timeout": "300ms", "graphql.persisted-documents.enabled": true, "context.store": true])
+
+        when:
+        def response = connect().withCloseable { it.send("/graphql?n=1", new Body("application/json", '{"documentId":"pending"}')) }
+
+        then:
+        response.errors[0].extensions.classification == "TIMEOUT"
+        CANCELLED.get(10, TimeUnit.SECONDS) == "/graphql?n=1"
+    }
+
+    void "a document is checked in the context of its request before it is registered, when another thread gives the result"() {
+        given:
+        start(["graphql.persisted-documents.enabled": true, "context.interceptor": "result"])
+        String document = "{ checked(value: 1) }"
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(document.getBytes(StandardCharsets.UTF_8)))
+        String extensions = '"extensions":{"persistedQuery":{"version":1,"sha256Hash":"' + hash + '"}}'
+
+        when:
+        def responses = connect().withCloseable {
+            [it.send("/graphql?n=1", new Body("application/json", '{"query":"' + document + '",' + extensions + '}')),
+             it.send("/graphql?n=1", new Body("application/json", '{' + extensions + '}'))]
+        }
+
+        then: "the second request finds the document that the first registered"
+        responses == [[data: [checked: "checked"]]] * 2
+        CHECKED as Set == ["/graphql?n=1"] as Set
+    }
+
+    void "an observer is told that a request ended with #outcome in the context of the request"() {
+        given:
+        start(["context.observer": true] + properties)
+
+        when:
+        connect().withCloseable {
+            left ? it.leave("/graphql?n=1", json(document)) : it.send("/graphql?n=1", json(document))
+        }
+
+        then:
+        server.applicationContext.getBean(RecordingObserver).ended.get(10, TimeUnit.SECONDS) == [outcome, "/graphql?n=1"]
+
+        where:
+        outcome                         | document      | left  | properties
+        GraphQLRequestOutcome.SUCCESS   | "{ fetched }" | false | ["context.interceptor": "result"]
+        GraphQLRequestOutcome.TIMEOUT   | "{ pending }" | false | ["graphql.execution.timeout": "300ms"]
+        GraphQLRequestOutcome.CANCELLED | "{ pending }" | true  | [:]
+    }
+
+    void "the roles of a user are found in the context of the request for a field of a value that another thread gives"() {
+        given:
+        start()
+
+        when:
+        def response = connect().withCloseable { it.send("/graphql?n=1", json("{ account { owner } }")) }
+
+        then:
+        response == [data: [account: [owner: "owner"]]]
+    }
+
+    void "the roles of a user are found in the context of the request for each event that another thread gives"() {
+        given:
+        start()
+
+        when:
+        String events = eventStream("subscription { guarded }", "text/event-stream")
+
+        then:
+        events.count('data: {"data":{"guarded":"event"}}') == 2
+    }
+
+    void "#description is written in the context of the request when another thread gives it, for a client that accepts #accept"() {
+        given:
+        start(["context.serializer": true] + properties)
+
+        when:
+        String response = eventStream(document, accept)
+
+        then:
+        response.contains(expected)
+        server.applicationContext.getBean(RecordingSerializer).seen as Set == ["/graphql?n=1"] as Set
+
+        where:
+        [[description, document, expected, properties], accept] << [[
+                ["the result of a query", "{ fetched }", '{"data":{"fetched":"/graphql?n=1"}}', ["context.interceptor": "result"]],
+                ["an event", "subscription { ticks }", '{"data":{"ticks":{"at":"/graphql?n=1"}}}', [:]],
+                ["the error of a source that fails", "subscription { broken }", "Internal server error", [:]]
+        ], ["text/event-stream", "application/json, text/event-stream"]].combinations()
+    }
+
+    void "the source of an event stream runs in the context of the request, for a client that accepts #accept"() {
+        given:
+        start()
+
+        expect: "the request that it is subscribed to in, and the one that it gives each event in"
+        eventStream("subscription { pulled }", accept).count('data: {"data":{"pulled":"/graphql?n=1 /graphql?n=1"}}') == 2
+
+        where:
+        accept << ["text/event-stream", "application/json, text/event-stream"]
+    }
+
+    void "the source of an event stream is cancelled in the context of the request when the client leaves"() {
+        given:
+        start()
+
+        when:
+        connect().withCloseable { it.leave("/graphql?n=1", json("subscription { open }"), "text/event-stream") }
+
+        then:
+        CANCELLED.get(10, TimeUnit.SECONDS) == "/graphql?n=1"
+    }
+
+    void "an operation of a graphql-ws connection runs in the context of the request that opened the connection"() {
+        given:
+        startWithoutReactorHooks()
+        String request = "/graphql-ws"
+
+        expect:
+        webSocket(request) { it.execute("{ fetched resolved inline intercepted }") }*.payload ==
+                [[data: [fetched: request, resolved: request, inline: request, intercepted: request]]]
+    }
+
+    void "the source of a graphql-ws subscription runs in the context of the request that opened the connection, with #properties"() {
+        given:
+        startWithoutReactorHooks(properties)
+
+        when:
+        def messages = webSocket("/graphql-ws") { it.execute("subscription { pulled }") }
+
+        then:
+        messages*.payload == [[data: [pulled: "/graphql-ws /graphql-ws"]]] * 2
+
+        where:
+        properties << [[:], ["context.interceptor": "result"]]
+    }
+
+    void "the source of a graphql-ws subscription is cancelled in the context of the request that opened the connection when the client #action"() {
+        given:
+        startWithoutReactorHooks()
+
+        when:
+        webSocket("/graphql-ws") { it.start("subscription { open }", completed) }
+
+        then:
+        CANCELLED.get(10, TimeUnit.SECONDS) == "/graphql-ws"
+
+        where:
+        action                  | completed
+        "completes it"          | true
+        "closes the connection" | false
+    }
+
+    void "#description of a graphql-ws operation is written in the context of the request that opened the connection"() {
+        given:
+        startWithoutReactorHooks(properties)
+
+        when:
+        def messages = webSocket("/graphql-ws") { it.execute(document) }
+
+        then:
+        messages*.payload == [[data: data]] * count
+
+        where:
+        description             | document                 | properties                        | count | data
+        "the result of a query" | "{ written }"            | ["context.interceptor": "result"] | 1     | [written: [at: "/graphql-ws"]]
+        "an event"              | "subscription { ticks }" | [:]                               | 2     | [ticks: [at: "/graphql-ws"]]
+    }
+
+    void "a graphql-ws connection interceptor runs in the context of the request that opened the connection after one that waits for another thread"() {
+        given:
+        startWithoutReactorHooks(["context.connection": true])
+
+        expect:
+        webSocket("/graphql-ws") { it.acknowledged }.payload == [called: "/graphql-ws", subscribed: "/graphql-ws"]
+    }
+
     private void start(Map<String, Object> properties = [:]) {
         server = ApplicationContext.run(EmbeddedServer, [
                 "spec.name"                      : SPEC,
                 "graphql.http.batching.enabled"  : true,
-                "graphql.http.multipart.enabled" : true
+                "graphql.http.multipart.enabled" : true,
+                "graphql.http.sse.enabled"       : true,
+                "graphql.graphql-ws.enabled"     : true
         ] + properties)
+    }
+
+    /**
+     * Starts the server as in an application without Micronaut Reactor, whose hooks restore the
+     * context of a stream.
+     */
+    private void startWithoutReactorHooks(Map<String, Object> properties = [:]) {
+        start([
+                "reactor.enable-automatic-context-propagation"    : false,
+                "reactor.enable-schedule-hook-context-propagation": false
+        ] + properties)
+        // those that the application of another spec enabled
+        Hooks.disableAutomaticContextPropagation()
+    }
+
+    private String eventStream(String document, String accept) {
+        return server.applicationContext.createBean(HttpClient, server.URL).withCloseable {
+            it.toBlocking().retrieve(HttpRequest.POST("/graphql?n=1", [query: document]).accept(accept.split(", ")), String)
+        }
+    }
+
+    private <T> T webSocket(String uri, Closure<T> actions) {
+        return server.applicationContext.createBean(WebSocketClient, server.URI).withCloseable { client ->
+            Flux.from(client.connect(GraphQLWsClient, uri)).blockFirst(Duration.ofSeconds(10)).withCloseable {
+                actions.call(new WebSocketConnection(it))
+            }
+        }
     }
 
     private Connection connect() {
@@ -327,7 +562,69 @@ class GraphQLRequestContextSpec extends Specification {
         return pending
     }
 
+    static void emit(int count, FluxSink<Object> sink, Supplier<Object> event) {
+        onAnotherThread {
+            try {
+                count.times { sink.next(event.get()) }
+                sink.complete()
+            } catch (Throwable e) {
+                sink.error(e)
+            }
+        }
+    }
+
     static record Body(String contentType, String content) {
+    }
+
+    /**
+     * A value that tells the request in whose context it is written.
+     */
+    static class Written extends AbstractMap<String, Object> {
+        @Override
+        Set<Map.Entry<String, Object>> entrySet() {
+            // qualified, as a property of a map is one of its entries
+            return Map.<String, Object> of("at", GraphQLRequestContextSpec.currentRequest()).entrySet()
+        }
+    }
+
+    /**
+     * A graphql-ws connection that is acknowledged.
+     */
+    static class WebSocketConnection {
+
+        final def acknowledged
+        private final GraphQLWsClient client
+
+        WebSocketConnection(GraphQLWsClient client) {
+            this.client = client
+            client.send(new ConnectionInitMessage())
+            this.acknowledged = client.nextResponse()
+        }
+
+        /**
+         * Starts an operation, and completes it, or leaves it running, after its first result.
+         */
+        void start(String document, boolean completed) {
+            client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload(document)))
+            assert client.nextResponse() != null
+            if (completed) {
+                client.send(new CompleteMessage("1"))
+                CANCELLED.get(10, TimeUnit.SECONDS)
+            }
+        }
+
+        /**
+         * @return the results of an operation
+         */
+        List<Object> execute(String document) {
+            client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload(document)))
+            List<Object> results = []
+            def message
+            while ((message = client.nextResponse()).messageType != "complete") {
+                results << message
+            }
+            return results
+        }
     }
 
     /**
@@ -356,6 +653,15 @@ class GraphQLRequestContextSpec extends Specification {
         }
 
         /**
+         * Sends a request, and leaves when the server handles it.
+         */
+        void leave(String uri, Body body, String accept = "*/*") {
+            write(headers(uri, body, accept) + body.content())
+            Thread.sleep(BODY_DELAY_MILLIS)
+            socket.close()
+        }
+
+        /**
          * Sends the body of a request some time after its headers, when the server already handles
          * the request.
          */
@@ -370,8 +676,8 @@ class GraphQLRequestContextSpec extends Specification {
             socket.outputStream.write(text.getBytes(StandardCharsets.UTF_8))
         }
 
-        private static String headers(String uri, Body body) {
-            return ["POST " + uri + " HTTP/1.1", "Host: localhost", "Content-Type: " + body.contentType(),
+        private static String headers(String uri, Body body, String accept = "*/*") {
+            return ["POST " + uri + " HTTP/1.1", "Host: localhost", "Accept: " + accept, "Content-Type: " + body.contentType(),
                     "GraphQL-Require-Preflight: true", "Content-Length: " + body.content().getBytes(StandardCharsets.UTF_8).length, "", ""].join("\r\n")
         }
 
@@ -413,6 +719,7 @@ class GraphQLRequestContextSpec extends Specification {
         @Override
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse("""
+                scalar Any
                 type Query {
                     fetched: String
                     resolved: String
@@ -426,9 +733,13 @@ class GraphQLRequestContextSpec extends Specification {
                     failing: String
                     pending: String
                     parent: Parent
+                    account: Account
+                    checked(value: Any): String
+                    written: Any
                 }
                 type Parent { loaded: String }
-                type Subscription { events: Event }
+                type Account { owner: String }
+                type Subscription { events: Event guarded: String ticks: Any broken: String pulled: String open: String }
                 type Event { failing: String }
             """))
         }
@@ -453,6 +764,63 @@ class GraphQLRequestContextSpec extends Specification {
         Mono<String> reactive() {
             return currentRequestLater()
         }
+
+        @Field
+        @RolesAllowed("USER")
+        String owner(@Source Account account) {
+            return "owner"
+        }
+
+        @Subscription
+        Publisher<String> pulled() {
+            return Flux.<String> defer {
+                String subscribed = currentRequest()
+                Flux.range(1, 2).map { subscribed + " " + currentRequest() }
+            }
+        }
+
+        @Subscription
+        Publisher<String> open() {
+            return Flux.<String> never().startWith("open").doOnCancel { CANCELLED.complete(currentRequest()) }
+        }
+
+        @Subscription
+        @RolesAllowed("USER")
+        Publisher<String> guarded() {
+            return Flux.<String> create { emit(2, it) { "event" } }
+        }
+    }
+
+    @Introspected
+    static class Account {
+    }
+
+    /**
+     * Gives the user of the current request a role.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    static class CurrentRequestRolesResolver implements GraphQLRolesResolver {
+        @Override
+        Collection<String> roles(GraphQLRequest request, GraphQLContext context) {
+            return currentRequest() == "none" ? null : ["USER"]
+        }
+    }
+
+    /**
+     * Records the request in whose context each literal is parsed, to execute or to validate a document.
+     */
+    static class AnyCoercing implements Coercing<Object, Object> {
+        @Override
+        Object serialize(Object value, GraphQLContext context, Locale locale) {
+            return value
+        }
+
+        @Override
+        Object parseLiteral(Value<?> value, CoercedVariables variables, GraphQLContext context, Locale locale) {
+            CHECKED << currentRequest()
+            return "literal"
+        }
     }
 
     @Singleton
@@ -460,6 +828,7 @@ class GraphQLRequestContextSpec extends Specification {
     static class DataFetchers implements RuntimeWiringConfigurer {
         @Override
         void configure(RuntimeWiring.Builder builder) {
+            builder.scalar(GraphQLScalarType.newScalar().name("Any").coercing(new AnyCoercing()).build())
             builder.type(TypeRuntimeWiring.newTypeWiring("Query")
                     .dataFetcher("fetched", { env -> currentRequest() } as DataFetcher)
                     .dataFetcher("published", { env -> currentRequestLater() } as DataFetcher)
@@ -469,11 +838,16 @@ class GraphQLRequestContextSpec extends Specification {
                     .dataFetcher("later", { env -> onAnotherThread { "later" } } as DataFetcher)
                     .dataFetcher("failing", { env -> onAnotherThread { throw new IllegalStateException("failed") } } as DataFetcher)
                     .dataFetcher("pending", { env -> pendingUntilCancelled() } as DataFetcher)
+                    .dataFetcher("account", { env -> onAnotherThread { new Account() } } as DataFetcher)
+                    .dataFetcher("checked", { env -> "checked" } as DataFetcher)
+                    .dataFetcher("written", { env -> new Written() } as DataFetcher)
                     .dataFetcher("parent", { env -> onAnotherThread { [:] } } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Parent")
                             .dataFetcher("loaded", { DataFetchingEnvironment env -> env.getDataLoader("request").load("loaded") } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
-                            .dataFetcher("events", { env -> Flux.just("event").publishOn(Schedulers.boundedElastic()) } as DataFetcher))
+                            .dataFetcher("events", { env -> Flux.just("event").publishOn(Schedulers.boundedElastic()) } as DataFetcher)
+                            .dataFetcher("ticks", { env -> Flux.create { emit(2, it) { new Written() } } } as DataFetcher)
+                            .dataFetcher("broken", { env -> Flux.create { emit(1, it) { throw new IllegalStateException("broken") } } } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Event")
                             .dataFetcher("failing", { env -> throw new IllegalStateException("failed") } as DataFetcher))
         }
@@ -581,6 +955,52 @@ class GraphQLRequestContextSpec extends Specification {
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             return pendingUntilCancelled()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "context.store")
+    static class PendingStore implements PersistedDocumentStore {
+        @Override
+        CompletionStage<String> find(String id) {
+            return pendingUntilCancelled()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "context.observer")
+    static class RecordingObserver implements GraphQLRequestObserver {
+
+        final CompletableFuture<List<Object>> ended = new CompletableFuture<>()
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            return { outcome, result, error -> ended.complete([outcome, currentRequest()]) } as GraphQLRequestObserver.Observation
+        }
+    }
+
+    @Singleton
+    @Requires(property = "context.connection")
+    static class WaitingConnectionInterceptor implements GraphQLWsConnectionInterceptor {
+
+        @Override
+        int getOrder() {
+            return HIGHEST_PRECEDENCE
+        }
+
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
+            return Mono.fromFuture(onAnotherThread { [:] })
+        }
+    }
+
+    @Singleton
+    @Requires(property = "context.connection")
+    static class RecordingConnectionInterceptor implements GraphQLWsConnectionInterceptor {
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
+            String called = currentRequest()
+            return Mono.fromSupplier { [called: called, subscribed: currentRequest()] }
         }
     }
 

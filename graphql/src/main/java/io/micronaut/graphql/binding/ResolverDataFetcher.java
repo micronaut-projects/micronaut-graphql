@@ -117,6 +117,10 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 return converted;
             };
         }
+        PrincipalBinding principal = PrincipalBinding.of(argument);
+        if (principal != null) {
+            return environment -> principal.bind(environment.getGraphQlContext());
+        }
         ParameterBinder binder = environmentBinder(annotationMetadata, type, argument.getName());
         if (binder != null) {
             return binder;
@@ -153,7 +157,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return environment -> environment.getGraphQlContext().get(GraphQLRequest.class);
         }
         if (HttpRequest.class.isAssignableFrom(type)) {
-            return environment -> environment.getGraphQlContext().get(HttpRequest.class);
+            return environment -> PrincipalBinding.httpRequest(environment.getGraphQlContext());
         }
         if (type.getName().equals(KotlinSupport.CONTINUATION)) {
             return environment -> null;

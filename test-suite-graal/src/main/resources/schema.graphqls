@@ -13,10 +13,15 @@ type Book {
     name: String
     pageCount: Int
     author: Author
+    imprint: Imprint
 }
 
 type Author {
     id: ID
     firstName: String
     lastName: String
+}
+
+type Imprint {
+    name: String
 }

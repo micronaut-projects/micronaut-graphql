@@ -212,6 +212,27 @@ class MessageSpec extends Specification {
         noExceptionThrown()
     }
 
+    void "a subscribe payload without a query needs a persisted query that is not null: #extensions"() {
+        when:
+        SubscribeMessage.SubscribePayload payload = null
+        Throwable failure = null
+        try {
+            payload = new SubscribeMessage.SubscribePayload(null, null, null, null, extensions)
+        } catch (IllegalArgumentException e) {
+            failure = e
+        }
+
+        then:
+        accepted ? payload != null : failure?.message?.contains("The 'query' field is required")
+
+        where:
+        extensions                                    | accepted
+        [persistedQuery: [sha256Hash: "abc123"]]      | true
+        [persistedQuery: null]                        | false
+        [:]                                           | false
+        null                                          | false
+    }
+
     void "SubscribeMessage deserializes Apollo-style payload with extensions field"() {
         given:
         String json = '''

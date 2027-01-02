@@ -251,6 +251,31 @@ class DocumentCacheSchemaSpec extends Specification {
         cache.size() == 1
     }
 
+    void "a GraphQL whose documents are not cached records the schema of a request for interceptors only"() {
+        given: "a fetch that is pending, so that the result has not cleared the thread when the execution returns"
+        CompletableFuture<Object> value = new CompletableFuture<>()
+        GraphQL graphQL = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { open: String }"), pendingWiring(value)))
+                .instrumentation(CachingPreparsedDocumentProvider.SCHEMA_RECORDING)
+                .build()
+        ExecutionInput input = ExecutionInput.newExecutionInput("{ open }").build()
+
+        when:
+        CompletableFuture<ExecutionResult> execution = graphQL.executeAsync(input)
+        def recorded = CachingPreparsedDocumentProvider.recordedOnThread()
+
+        then: "nothing that a cache would read is left on the thread that started the execution"
+        !execution.isDone()
+        recorded == null
+
+        when:
+        ExecutionResult result = completeElsewhere(execution, value)
+
+        then:
+        result.errors.isEmpty()
+        result.data == [open: "hello"]
+    }
+
     void "an input executed again through the cache does not take the schema that its execution through another document provider recorded"() {
         given:
         CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)

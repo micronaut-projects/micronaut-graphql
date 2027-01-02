@@ -15,17 +15,23 @@
  */
 package io.micronaut.graphql;
 
+import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetcherFactory;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
-import graphql.schema.PropertyDataFetcher;
+import graphql.schema.SingletonPropertyDataFetcher;
+import io.micronaut.aop.Intercepted;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.binding.PropertyAccess;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.Optional;
@@ -37,15 +43,16 @@ import java.util.function.Supplier;
 
 /**
  * A GraphQL data fetcher that prefers Micronaut bean introspection before
- * falling back to GraphQL Java's reflective property lookup for non-introspected types.
+ * falling back to GraphQL Java's reflective property lookup for non-introspected types. The access
+ * annotations of an introspected property, or of its type, are checked before it is read, as those
+ * of a resolver method.
  *
  * @param <T> The fetched type
  * @since 1.0
  */
 final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
-    private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>();
-    private static final DataFetcherFactory<Object> FACTORY = environment -> INSTANCE;
+    private static final Logger LOG = LoggerFactory.getLogger(MicronautBeanPropertyDataFetcher.class);
     private static final Object UNRESOLVED = new Object();
     private static final Object HIDDEN = new Object();
     // per source class, what each field name reads: the fields of a schema bound the maps
@@ -56,11 +63,21 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         }
     };
 
-    private MicronautBeanPropertyDataFetcher() {
+    private final @Nullable GraphQLRolesResolver rolesResolver;
+
+    private MicronautBeanPropertyDataFetcher(@Nullable GraphQLRolesResolver rolesResolver) {
+        this.rolesResolver = rolesResolver;
     }
 
-    static DataFetcherFactory<Object> factory() {
-        return FACTORY;
+    /**
+     * @param rolesResolver finds the roles of a request's user, for the access annotations of
+     *                      properties, or {@code null} if no bean does, which denies a property
+     *                      with an access annotation to every user
+     * @return the factory of the fetcher
+     */
+    static DataFetcherFactory<Object> factory(@Nullable GraphQLRolesResolver rolesResolver) {
+        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(rolesResolver);
+        return environment -> fetcher;
     }
 
     @Override
@@ -73,11 +90,15 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (source instanceof Map<?, ?> map) {
             return (T) unwrap(map.get(propertyName));
         }
-        Object propertyValue = readIntrospectedProperty(propertyName, source);
+        Object propertyValue = readIntrospectedProperty(propertyName, source, environmentSupplier);
+        if (propertyValue instanceof DataFetcherResult<?>) {
+            // denied by the access rule of the property
+            return (T) propertyValue;
+        }
         if (propertyValue != UNRESOLVED) {
             return (T) unwrap(propertyValue);
         }
-        return (T) unwrap(PropertyDataFetcher.fetching(propertyName).get(fieldDefinition, source, environmentSupplier));
+        return (T) unwrap(SingletonPropertyDataFetcher.singleton().get(fieldDefinition, source, environmentSupplier));
     }
 
     @Override
@@ -85,8 +106,13 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         return get(environment.getFieldDefinition(), environment.getSource(), () -> environment);
     }
 
+    /**
+     * @return the value of the property, {@link #UNRESOLVED} when the type is not introspected or
+     * has no such property, or a result with the error when the user may not read it
+     */
     @SuppressWarnings("unchecked")
-    private static @Nullable Object readIntrospectedProperty(String propertyName, Object source) {
+    private @Nullable Object readIntrospectedProperty(String propertyName, Object source,
+                                                      Supplier<DataFetchingEnvironment> environmentSupplier) {
         Object resolution = RESOLUTIONS.get(source.getClass()).computeIfAbsent(propertyName,
                 name -> resolve(source.getClass(), name));
         if (resolution == UNRESOLVED) {
@@ -95,18 +121,86 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (resolution == HIDDEN) {
             return null;
         }
+        if (resolution instanceof SecuredProperty secured) {
+            DataFetcherResult<Object> denied = secured.access().check(rolesResolver, environmentSupplier.get());
+            return denied != null ? denied : secured.get(source);
+        }
+        if (resolution instanceof DeniedProperty denied) {
+            return denied.access().check(rolesResolver, environmentSupplier.get());
+        }
         return ((BeanProperty<Object, Object>) resolution).get(source);
     }
 
     /**
-     * @return the property that the field reads, {@link #HIDDEN} when the field reads nothing,
-     * or {@link #UNRESOLVED} when the type is not introspected or has no such property
+     * @return the property that the field reads, with its access rule if it has one,
+     * {@link #HIDDEN} when the field reads nothing, or {@link #UNRESOLVED} when the type is not
+     * introspected or has no such property
      */
     private static Object resolve(Class<?> type, String propertyName) {
-        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
-        if (introspection == null) {
-            return UNRESOLVED;
+        Class<?> target = unwrapProxy(type);
+        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(target).orElse(null);
+        Object property = introspection == null ? UNRESOLVED : resolve(introspection, propertyName);
+        if (property instanceof BeanProperty<?, ?> beanProperty) {
+            String reason = "its introspection does not carry the annotation";
+            PropertyAccess access = PropertyAccess.of(introspection, beanProperty, () -> {
+                DeniedProperty denied = PropertyAccess.isRestrictedByConstructor(introspection, beanProperty.getName())
+                        ? denied(target, beanProperty.getName(), reason) : restricted(target, beanProperty.getName(), reason);
+                return denied == null ? null : denied.access();
+            });
+            if (access != null) {
+                return new SecuredProperty(beanProperty, access);
+            }
+        } else if (property == UNRESOLVED) {
+            // read otherwise without the introspection, which would not check the annotation
+            DeniedProperty denied = restricted(target, propertyName, introspection == null ? "it is not introspected"
+                    : "its introspection does not include the property");
+            if (denied != null) {
+                return denied;
+            }
         }
+        return property;
+    }
+
+    /**
+     * @return the class that a proxy of Micronaut extends, whose introspection is that of the type
+     */
+    private static Class<?> unwrapProxy(Class<?> type) {
+        Class<?> current = type;
+        while (Intercepted.class.isAssignableFrom(current) && current.getSuperclass() != null
+                && current.getSuperclass() != Object.class) {
+            current = current.getSuperclass();
+        }
+        return current;
+    }
+
+    /**
+     * @return the property denied to every user if an access annotation that the introspection may
+     * not carry restricts it, which is looked for by reflection, or if that cannot be told, as the
+     * reflection metadata of the type is missing; otherwise {@code null}
+     */
+    private static @Nullable DeniedProperty restricted(Class<?> type, String propertyName, String reason) {
+        try {
+            return PropertyAccess.isRestricted(type, propertyName) ? denied(type, propertyName, reason) : null;
+        } catch (LinkageError e) {
+            LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
+                    + " looked for by reflection ({}): it is denied to every user. Compile the type with micronaut-graphql-processor,"
+                    + " which checks the annotations at compile time",
+                    propertyName, type.getName(), e.toString());
+            return new DeniedProperty(PropertyAccess.denyAll());
+        }
+    }
+
+    /**
+     * A property whose access annotation the introspection does not carry is denied to every
+     * user, rather than read unchecked.
+     */
+    private static DeniedProperty denied(Class<?> type, String propertyName, String reason) {
+        LOG.warn("The property {} of {} has an access annotation, which cannot be checked as {}: it is denied to every user."
+                + " Introspect the type with its annotation metadata and the property", propertyName, type.getName(), reason);
+        return new DeniedProperty(PropertyAccess.denyAll());
+    }
+
+    private static Object resolve(BeanIntrospection<?> introspection, String propertyName) {
         // a property renamed to the field comes first: the property of the field's Java name may
         // itself be renamed to another field. An ignored or write-only property renamed to the
         // field does not hide a readable one, but leaves the field to no reflective fallback
@@ -149,5 +243,27 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
         }
         return value;
+    }
+
+    /**
+     * A property with an access annotation that cannot be checked, which no user may read.
+     *
+     * @param access the rule that denies every user
+     */
+    private record DeniedProperty(PropertyAccess access) {
+    }
+
+    /**
+     * A property with an access rule.
+     *
+     * @param property the property
+     * @param access   its access rule
+     */
+    private record SecuredProperty(BeanProperty<?, ?> property, PropertyAccess access) {
+
+        @SuppressWarnings("unchecked")
+        @Nullable Object get(Object source) {
+            return ((BeanProperty<Object, Object>) property).get(source);
+        }
     }
 }

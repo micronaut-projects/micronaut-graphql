@@ -8,6 +8,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.Environment
 import io.micronaut.core.util.StringUtils
+import io.micronaut.http.server.HttpServerConfiguration
 import io.micronaut.websocket.annotation.ServerWebSocket
 import jakarta.inject.Singleton
 import spock.lang.Specification
@@ -64,6 +65,26 @@ class GraphQLWsConfigurationSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "acknowledged connections are pinged every #keepAlive with the properties #configured, well within the idle timeouts of the server"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLWsConfigurationSpec.simpleName,
+                                                             "graphql.graphql-ws.enabled": true] + configured, Environment.TEST)
+
+        expect:
+        context.getBean(GraphQLWsConfiguration).keepAlive == keepAlive
+        context.getBean(HttpServerConfiguration).with { [readIdleTimeout, writeIdleTimeout, idleTimeout] }
+                .every { it >= Duration.ofSeconds(30).multipliedBy(2) }
+
+        cleanup:
+        context.close()
+
+        where:
+        configured                                | keepAlive
+        [:]                                       | Duration.ofSeconds(30)
+        ["graphql.graphql-ws.keep-alive": "10s"]  | Duration.ofSeconds(10)
+        ["graphql.graphql-ws.keep-alive": "0s"]   | Duration.ZERO
     }
 
     void "test custom path"() {

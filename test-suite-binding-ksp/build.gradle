@@ -50,6 +50,11 @@ abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
     }
 }
 
+tasks.named("compileKotlin") {
+    // the default of the compiler: the class files have no names of parameters
+    compilerOptions.javaParameters = false
+}
+
 ksp {
     // the module's name, which names its native image configuration, as in the kapt suite
     arg("micronaut.graphql.module", "kotlinBinding")

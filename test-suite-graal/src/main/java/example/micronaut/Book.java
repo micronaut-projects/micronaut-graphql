@@ -9,12 +9,14 @@ public class Book {
     private final String name;
     private final int pageCount;
     private final Author author;
+    private final Imprint imprint;
 
-    public Book(String id, String name, int pageCount, Author author) {
+    public Book(String id, String name, int pageCount, Author author, Imprint imprint) {
         this.id = id;
         this.name = name;
         this.pageCount = pageCount;
         this.author = author;
+        this.imprint = imprint;
     }
 
     public String getId() {
@@ -31,5 +33,9 @@ public class Book {
 
     public Author getAuthor() {
         return author;
+    }
+
+    public Imprint getImprint() {
+        return imprint;
     }
 }

@@ -21,6 +21,11 @@ dependencies {
     testImplementation(mn.micronaut.http.client)
 }
 
+tasks.named("compileKotlin") {
+    // the default of the compiler: the class files have no names of parameters
+    compilerOptions.javaParameters = false
+}
+
 kapt {
     arguments {
         // the module's name, which names its native image configuration

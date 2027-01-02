@@ -41,9 +41,11 @@ import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 class BatchedDataFetcherSpec extends Specification {
 
@@ -99,16 +101,6 @@ class BatchedDataFetcherSpec extends Specification {
         field << ["tooFew", "tooMany"]
     }
 
-    void "a batch that throws an Error on the thread of the operation fails its fields, and not the operation"() {
-        when:
-        ExecutionResult result = execute("{ items { nonBlockingError list } }")
-
-        then:
-        result.getData() == [items: (1..3).collect { [nonBlockingError: null, list: "list $it".toString()] }]
-        result.errors*.path as Set == (0..2).collect { ["items", it, "nonBlockingError"] } as Set
-        result.errors*.message.unique() == ["Internal server error"]
-    }
-
     void "a batch that fails for an event of a subscription fails its field of that event"() {
         when:
         ExecutionResult result = execute("subscription { changes { id value: failed } }")
@@ -117,6 +109,32 @@ class BatchedDataFetcherSpec extends Specification {
         then: "in any order, as the batch of each event is loaded on its own"
         events*.getData() as Set == [[changes: [id: "1", value: null]], [changes: [id: "2", value: null]]] as Set
         events*.errors*.path == [[["changes", "value"]], [["changes", "value"]]]
+    }
+
+    void "a #kind batch method that throws an Error fails its fields"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ items { id value: $field } }").build())
+                .toCompletableFuture().get(2, TimeUnit.SECONDS)
+
+        then:
+        result.getData() == [items: [[id: "1", value: null], [id: "2", value: null], [id: "3", value: null]]]
+        result.errors*.path == [["items", 0, "value"], ["items", 1, "value"], ["items", 2, "value"]]
+        result.errors*.message == ["Internal server error"] * 3
+
+        where:
+        kind           | field
+        "blocking"     | "error"
+        "non-blocking" | "nonBlockingError"
+    }
+
+    void "an object of an event of a subscription that cannot be removed from the cache fails its field of that event"() {
+        when:
+        ExecutionResult result = execute("subscription { fragile { value: fragileValue } }")
+        List<ExecutionResult> events = Flux.from((Publisher<ExecutionResult>) result.getData()).collectList().block(Duration.ofSeconds(2))
+
+        then:
+        events*.getData() == [[fragile: [value: null]], [fragile: [value: null]]]
+        events*.errors*.path == [[["fragile", "value"]], [["fragile", "value"]]]
     }
 
     void "a batch method takes its objects as a set, without the duplicates"() {
@@ -165,8 +183,8 @@ class BatchedDataFetcherSpec extends Specification {
         then:
         def e = thrown(RuntimeException)
         rootCause(e) instanceof IllegalStateException
-        rootCause(e).message == "A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest" +
-                " or a BatchLoaderEnvironment, not the parameter limit"
+        rootCause(e).message == "A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest," +
+                " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter limit"
     }
 
     private ExecutionResult execute(String query, @DelegatesTo(GraphQLRequest.Builder) Closure<?> customizer = { it }) {
@@ -183,6 +201,23 @@ class BatchedDataFetcherSpec extends Specification {
     static record Item(String id) {
     }
 
+    /**
+     * An object whose hash code can be had only until its value is loaded, such as an entity that
+     * is detached from its session meanwhile.
+     */
+    @Introspected
+    static class Fragile {
+        volatile boolean detached
+
+        @Override
+        int hashCode() {
+            if (detached) {
+                throw new IllegalStateException("detached")
+            }
+            return 1
+        }
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Schema implements TypeDefinitionRegistryConfigurer {
@@ -190,7 +225,8 @@ class BatchedDataFetcherSpec extends Specification {
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse("""
                 type Query { items: [Item!]!, duplicates: [Item!]! }
-                type Subscription { changes: Item }
+                type Subscription { changes: Item, fragile: Fragile }
+                type Fragile { fragileValue: String }
                 type Item {
                     id: ID!
                     list: String, publisher: String, monoOfList: String, stageOfList: String
@@ -198,10 +234,11 @@ class BatchedDataFetcherSpec extends Specification {
                     nullList: String, emptyList: String, nullMap: String, stageOfNullList: String, stageOfNullMap: String
                     emptyMono: String, emptyFlux: String
                     nonBlockingList: String, nonBlockingMap: String, nonBlockingNull: String, nonBlockingNullMap: String
-                    tooFew: String, tooMany: String, failed: String, nonBlockingError: String
+                    tooFew: String, tooMany: String, failed: String
                     set: String, setToMap: String
                     request: String, locale: String, path: String
                     limited: String
+                    error: String, nonBlockingError: String
                 }
             """))
         }
@@ -228,6 +265,31 @@ class BatchedDataFetcherSpec extends Specification {
             return Flux.just(new Item("1"), new Item("2"))
         }
 
+        @Subscription
+        Publisher<Fragile> fragile() {
+            return Flux.just(new Fragile(), new Fragile())
+        }
+
+        @Field
+        @Batched
+        List<String> fragileValue(@Source List<Fragile> fragile) {
+            fragile.each { it.detached = true }
+            return fragile.collect { "value" }
+        }
+
+        @Field
+        @Batched
+        List<String> error(@Source List<Item> items) {
+            throw new NoClassDefFoundError("example/Missing")
+        }
+
+        @Field
+        @Batched
+        @NonBlocking
+        List<String> nonBlockingError(@Source List<Item> items) {
+            throw new NoClassDefFoundError("example/Missing")
+        }
+
         @Field
         @Batched
         List<String> list(@Source List<Item> items) {
@@ -239,13 +301,6 @@ class BatchedDataFetcherSpec extends Specification {
         @NonBlocking
         List<String> nonBlockingList(@Source List<Item> items) {
             return values("nonBlockingList", items)
-        }
-
-        @Field
-        @Batched
-        @NonBlocking
-        List<String> nonBlockingError(@Source List<Item> items) {
-            throw new NoClassDefFoundError("example/Missing")
         }
 
         @Field
