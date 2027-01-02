@@ -187,6 +187,14 @@ class GraphQLReloadTest {
         PlatformDependent.hasUnsafe();
     }
 
+    @BeforeAll
+    static void initializeSerdeHealthResultDeserializer() throws ClassNotFoundException {
+        // The same for the bean definition of a Serde deserializer of a class of micronaut-management, which is not on
+        // the classpath: it keeps the error of its static initializer. Definitions compiled with core 5.3 keep a copy
+        // that refers to no class, but Serde 3.2 is compiled with core 5.2
+        Class.forName("io.micronaut.serde.support.deserializers.$HealthResultDeserializer$Definition", true, ApplicationContext.class.getClassLoader());
+    }
+
     @Test
     void graphQLFollowsAReloadAndLeavesNoRetiredGenerationReachable() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
