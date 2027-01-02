@@ -54,3 +54,6 @@ __pycache__/
 
 # Packages of the GraphQL over HTTP audits, installed with npm ci
 .github/graphql-over-http/node_modules/
+
+# Micronaut modules built from source with requiresDevelopmentVersion
+/checkouts/

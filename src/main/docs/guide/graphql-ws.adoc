@@ -51,11 +51,14 @@ Mutations are executed over graphql-ws by default (`graphql.graphql-ws.mutations
 
 The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean in order before the connection is acknowledged. Interceptors can authenticate the client from the `connection_init` payload. Entries returned in the publisher become the `connection_ack` payload. If an interceptor's publisher fails, the socket is rejected and closed with WebSocket code `4403`. An interceptor chooses the close code by failing with an `HttpStatusException`: a `4xx` status closes the connection with `4000` plus the status, such as `4401` for `401 Unauthorized` and `4403` for `403 Forbidden`, any other status with `4500`, and the exception's message is the reason. Like a status code, the reason reaches the client, so it should not say more than the client may know.
 
-snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/security", tags="clazz"]
+snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/security", tags="imports,clazz"]
 <1> A publisher of the `Authentication` of the token, empty for an unknown token.
 <2> Closes the connection with `4401`.
 <3> The user of the operations of this connection.
 <4> The connection is acknowledged.
+
+[.lang-typescript]
+NOTE: In TypeScript, the interceptor is an `async` generator, whose entries it yields. The validator returns a `Promise` of the `Authentication` of the token, or of `null` for an unknown token.
 
 Each connection has a context of its own, which its interceptors are given. The entries it has when an operation starts are in the `GraphQLContext` of the operation, and of no other connection's. A resolver parameter takes one with `@ContextValue`.
 

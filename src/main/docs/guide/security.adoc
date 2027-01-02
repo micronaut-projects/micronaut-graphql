@@ -62,6 +62,9 @@ A custom `GraphQLRolesResolver` finds roles, not the user, so it does not change
 
 A field that no resolver method resolves is read from a property of its object. Annotate the property's getter, a record's accessor, or the type itself with the same annotations: an annotation on a property takes precedence over one on its type, and an annotation on a type applies to the properties a resolver method does not resolve.
 
+[.lang-typescript]
+In TypeScript, `@RolesAllowed` cannot annotate a constructor parameter. Write the property as a `get` accessor, as `balance` below, and annotate that. Without `@JsonProperty`, an accessor is not a property of its class, and the schema has no field for it.
+
 snippet::io.micronaut.graphql.docs.Account[project-base="docs-examples/security", tags="clazz"]
 <1> Only a user with the `ADMIN` role may read the `balance` of an account. The rest of the account is resolved as usual.
 

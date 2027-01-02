@@ -29,6 +29,8 @@ micronautBuild {
     importMicronautCatalog("micronaut-micrometer")
     importMicronautCatalog("micronaut-tracing")
     importMicronautCatalog("micronaut-sourcegen")
+    // until Micronaut Core 5.4.0 is released
+    requiresDevelopmentVersion("micronaut-core", "claude/typescript-spike-tsc-api")
 }
 
 rootProject.name = 'graphql-parent'
@@ -76,6 +78,12 @@ include 'docs-examples:guide-scala'
 include 'docs-examples:security-scala'
 include 'docs-examples:microprofile-scala'
 include 'docs-examples:client-scala'
+include 'docs-examples:hello-world-typescript'
+include 'docs-examples:guide-typescript'
+include 'docs-examples:code-first-typescript'
+include 'docs-examples:security-typescript'
+include 'docs-examples:microprofile-typescript'
+include 'docs-examples:client-typescript'
 
 [
         "chat",
