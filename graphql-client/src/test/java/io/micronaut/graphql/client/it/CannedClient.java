@@ -69,6 +69,9 @@ public interface CannedClient {
     Flux<DeferredBook> deferred(String kind);
 
     @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
+    Flux<GraphQLResponse<DeferredBook>> deferredResponses(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
     DeferredBook deferredBlocking(String kind);
 
     @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
@@ -87,6 +90,9 @@ public interface CannedClient {
 
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable Integer number(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { value }")
+    int count(String kind);
 
     @GraphQLOperation("query ($kind: String!, $count: Int = 10) { value }")
     @Nullable Map<String, Object> variables(String kind, OptionalInt count);

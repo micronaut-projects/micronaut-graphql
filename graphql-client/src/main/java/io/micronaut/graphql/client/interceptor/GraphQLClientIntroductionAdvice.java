@@ -32,6 +32,7 @@ import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLClientException;
 import io.micronaut.graphql.client.GraphQLClientHeaderProvider;
+import io.micronaut.graphql.client.GraphQLClientObserver;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.GraphQLResponseError;
 import io.micronaut.graphql.client.GraphQLWsConnectionParams;
@@ -103,6 +104,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private final GraphQLClientConfiguration configuration;
     private final BeanProvider<GraphQLWsConnectionParams> connectionParams;
     private final List<GraphQLClientHeaderProvider> headerProviders;
+    private final CallObservers observers;
     private final Map<ExecutableMethod<?, ?>, Operation> operations = new ConcurrentHashMap<>();
     private final Map<ServiceKey, Service> services = new ConcurrentHashMap<>();
 
@@ -114,6 +116,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * @param connectionParams  gives the payload of {@code connection_init} messages
      * @param headerProviders   optional beans supplying dynamic request headers
      * @param beanContext       gives the serialization configuration that the requests are written with
+     * @param observers         optional beans told of each call
      */
     public GraphQLClientIntroductionAdvice(HttpClientRegistry<?> clientRegistry,
                                            JsonMapper jsonMapper,
@@ -121,7 +124,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                                            GraphQLClientConfiguration configuration,
                                            BeanProvider<GraphQLWsConnectionParams> connectionParams,
                                            List<GraphQLClientHeaderProvider> headerProviders,
-                                           BeanContext beanContext) {
+                                           BeanContext beanContext,
+                                           List<GraphQLClientObserver> observers) {
         this.clientRegistry = clientRegistry;
         this.jsonMapper = jsonMapper;
         // variables are sent as they were given: a null, an empty string or an empty list is a value
@@ -132,6 +136,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         this.configuration = configuration;
         this.connectionParams = connectionParams;
         this.headerProviders = List.copyOf(headerProviders);
+        this.observers = new CallObservers(observers, this::errors);
     }
 
     /**
@@ -167,38 +172,52 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
         try {
             @Nullable Object[] arguments = context.getParameterValues();
-            GraphQLClientRequest baseRequest = new GraphQLClientRequest(operation.document(), operation.operationName(),
+            GraphQLClientRequest baseRequest = new GraphQLClientRequest(operation.document(),
+                operation.sendName() ? operation.operationName() : null,
                 variables(operation, arguments), Map.of());
             Map<String, String> staticHeaders = resolveCallHeaders(operation, arguments);
             Flux<JsonNode> responses = executeOperation(operation, baseRequest, staticHeaders);
             return switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
                     if (Publishers.isSingle(context.getReturnType().getType())) {
-                        yield interceptedMethod.handleResult(value(operation, responses, interceptedMethod.returnTypeValue()));
+                        yield interceptedMethod.handleResult(
+                            observedValue(operation, responses, interceptedMethod.returnTypeValue()));
                     }
-                    Flux<Object> values = values(operation, responses, interceptedMethod.returnTypeValue());
-                    if (operation.subscription() && operation.transports().givesEventsAsSent()) {
-                        // bound the buffered events where the subscriber's demand arrives, past any prefetch
-                        values = SubscriptionBuffer.bound(values, configuration.getMaxBufferedEvents());
-                    }
-                    yield interceptedMethod.handleResult(values);
+                    Argument<?> type = interceptedMethod.returnTypeValue();
+                    // the buffer is within what is observed, so that its overflow is a failure of the call
+                    yield interceptedMethod.handleResult(observers.values(operation::call, operation.incremental(), responses, results -> {
+                        Flux<Object> values = values(operation, results, type);
+                        if (operation.subscription() && operation.transports().givesEventsAsSent()) {
+                            // bound the buffered events where the subscriber's demand arrives, past any prefetch
+                            values = SubscriptionBuffer.bound(values, configuration.getMaxBufferedEvents());
+                        }
+                        return values;
+                    }));
                 }
                 case COMPLETION_STAGE -> interceptedMethod.handleResult(
-                    value(operation, responses, interceptedMethod.returnTypeValue()).toFuture());
+                    observedValue(operation, responses, interceptedMethod.returnTypeValue()).toFuture());
                 case SYNCHRONOUS -> {
                     assertNotEventLoop(operation.name());
                     Argument<?> returnType = context.getReturnType().asArgument();
-                    Object value = value(operation, responses, returnType).block();
-                    if (value == null && returnType.isPrimitive() && !returnType.isVoid()) {
-                        throw new IllegalStateException("The GraphQL operation of " + operation.name()
-                            + " gave null, which its primitive return type " + returnType.getType().getName() + " cannot hold");
-                    }
-                    yield value;
+                    yield observers.value(operation::call, operation.incremental(), responses, results -> {
+                        Mono<Object> single = value(operation, results, returnType);
+                        if (returnType.isPrimitive() && !returnType.isVoid()) {
+                            // within what is observed, so that the call that throws this has failed
+                            return single.switchIfEmpty(Mono.error(() -> new IllegalStateException("The GraphQL operation of "
+                                + operation.name() + " gave null, which its primitive return type "
+                                + returnType.getType().getName() + " cannot hold")));
+                        }
+                        return single;
+                    }).block();
                 }
             };
         } catch (Exception e) {
             return interceptedMethod.handleException(e);
         }
+    }
+
+    private Mono<Object> observedValue(Operation operation, Flux<JsonNode> responses, Argument<?> type) {
+        return observers.value(operation::call, operation.incremental(), responses, results -> value(operation, results, type));
     }
 
     private Flux<JsonNode> executeOperation(Operation operation, GraphQLClientRequest request, Map<String, String> callHeaders) {
@@ -376,6 +395,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return new Operation(describe(context),
             metadata.stringValue(PreparedOperation.class, "document").orElseThrow(),
             operationName,
+            metadata.booleanValue(PreparedOperation.class, "sendOperationName").orElse(true),
             type,
             "subscription".equals(type),
             List.of(metadata.stringValues(PreparedOperation.class, "variables")),
@@ -661,7 +681,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      *
      * @param name             method name for error messages
      * @param document         GraphQL document text
-     * @param operationName    operation name, or null
+     * @param operationName    name of the operation in its document, or null if it is anonymous
+     * @param sendName         whether the name is sent
      * @param type             operation type ({@code query}, {@code mutation}, {@code subscription})
      * @param subscription     whether the operation is a subscription
      * @param variables        variable names per parameter index
@@ -679,6 +700,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private record Operation(String name,
                              String document,
                              @Nullable String operationName,
+                             boolean sendName,
                              String type,
                              boolean subscription,
                              List<String> variables,
@@ -698,6 +720,10 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
          */
         boolean incremental() {
             return defer && !subscription;
+        }
+
+        GraphQLClientObserver.Call call() {
+            return new CallObservers.ClientCall(transports.endpoint().id(), operationName, type);
         }
     }
 
