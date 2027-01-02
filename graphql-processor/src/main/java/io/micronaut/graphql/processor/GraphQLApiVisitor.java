@@ -287,6 +287,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (validator != null) {
             validator.validate();
         }
+        // only next to another mismatch: without one, the compiler says it itself
+        if (problems.size() > 0) {
+            classes.forEach(api -> problems.explain(ResolverContracts.unimplemented(api, context), api));
+        }
         return new CheckedModule(id, classes, resolvers, schema, scalarNames, generated, problems, validator);
     }
 

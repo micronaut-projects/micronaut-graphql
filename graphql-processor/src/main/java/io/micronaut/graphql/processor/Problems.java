@@ -92,6 +92,16 @@ final class Problems {
     }
 
     /**
+     * Records what explains the mismatches recorded so far, so that it is reported before them.
+     *
+     * @param messages the messages
+     * @param element  the Java element that they concern
+     */
+    void explain(List<String> messages, Element element) {
+        found.addAll(0, messages.stream().map(message -> new Problem(message, element)).toList());
+    }
+
+    /**
      * Records what the application may want to correct, but which does not fail the build.
      *
      * @param message    the message

@@ -396,20 +396,74 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
         'without' | []
     }
 
-    void "a resolver method of a contract that a class does not implement fails the build"() {
+    void "a resolver method with other parameters than in the contract fails the build: #change"() {
         given:
         String source = """
+            interface Contract { @Query String search($declared); }
+            @GraphQLApi class Api implements Contract { public String search(String text) { return text; } }
+            """
+
+        when:
+        String message = failure("type Query { search($arguments): String }", source)
+
+        then: "what is wrong comes before the field that is left without a resolver"
+        message.contains("No method of test.Api takes the annotations of String search($signature) of test.Contract:"
+                + " its search(String text) has other parameters")
+        message.indexOf('takes the annotations') < message.indexOf('No resolver method resolves the field Query.search')
+
+        where:
+        change                  | declared                             | arguments                     | signature
+        'an argument added'     | 'String text, @Nullable String note' | 'text: String!, note: String' | 'String text, String note'
+        'another argument type' | 'Integer text'                       | 'text: Int!'                  | 'Integer text'
+    }
+
+    void "a type argument of a contract is named in the message"() {
+        expect:
+        failure('type Query { search(text: Int!): String }', """
+            interface Contract<T> { @Query String search(T text); }
+            interface Numbers extends Contract<Integer> {}
+            @GraphQLApi class Api implements Numbers { public String search(String text) { return text; } }
+            """).contains("No method of test.Api takes the annotations of String search(Integer text) of test.Contract:")
+    }
+
+    void "types with the same simple name are named in full"() {
+        expect:
+        failure('type Query { c(date: String!): String }', """
+            interface Contract { @Query String c(java.util.Date date); }
+            @GraphQLApi class Api implements Contract { public String c(java.sql.Date date) { return ""; } }
+            """).contains("takes the annotations of String c(java.util.Date date) of test.Contract: its c(java.sql.Date date)")
+    }
+
+    void "the compiler says what is not implemented when the processor finds nothing"() {
+        when:
+        String message = failure('', """
             interface Contract { @Query List<Book> list(String id, @Nullable String note); }
             @GraphQLApi class Api implements Contract {
                 public List<Book> list(String id) { return null; }
                 @Query public String other() { return ""; }
             }
-            """
+            """)
 
-        expect:
-        failure("type Query { list(id: ID!, note: String): [Book] other: String } type Book { id: ID! title: String! }", source)
-                .contains('No resolver method resolves the field Query.list')
-        failure('', source).contains('does not override abstract method list(')
+        then:
+        message.contains('does not override abstract method list(')
+        !message.contains('takes the annotations')
+    }
+
+    void "a contract method that is implemented is not reported: #why"() {
+        when: "the build fails for another field"
+        String message = failure('type Query { find(id: String!): String other: String }', source)
+
+        then:
+        message.contains('No resolver method resolves the field Query.other')
+        !message.contains('takes the annotations')
+
+        where:
+        why                                   | source
+        'generic interface'                   | 'interface Contract<T> { @Query String find(T id); } @GraphQLApi class Api implements Contract<String> { public String find(String id) { return id; } public String find(int id) { return ""; } }'
+        'from a base class'                   | 'interface Contract { @Query String find(String id); } class Base { public String find(String id) { return id; } } @GraphQLApi class Api extends Base implements Contract { public String find(int id) { return ""; } }'
+        'from a generic base class'           | 'interface Contract { @Query String find(String id); } class Base<T> { public String find(T id) { return ""; } } @GraphQLApi class Api extends Base<String> implements Contract { public String find(int id) { return ""; } }'
+        'by a default method of an interface' | 'interface Contract { @Query String find(String id); } interface Sub extends Contract { @Override default String find(String id) { return id; } } @GraphQLApi class Api implements Contract, Sub { public String find(int id) { return ""; } }'
+        'an abstract class, which need not'   | 'interface Contract { @Query String find(String id); } @GraphQLApi abstract class Base implements Contract { public String find(int id) { return ""; } } @GraphQLApi class Api { @Query public String find(String id) { return id; } }'
     }
 
     void "an access annotation of a contract that does not apply to the implementation fails the build"() {
