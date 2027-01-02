@@ -2,5 +2,6 @@ This section covers client APIs, build plugins, developer tools, and testing hel
 
 * <<client, Declarative GraphQL Client>> — type-safe `@GraphQLClient` interfaces with compile-time validation.
 * <<build-plugins, Build Plugins>> — Gradle and Maven plugins for schema validation, diffs, and client record generation.
+* <<devmode, Development Mode>> — live reloading of GraphQL schemas and client documents.
 * <<graphiql, GraphiQL>> — embedded interactive GraphQL IDE.
 * <<testing, Testing>> — `GraphQLTester` and `GraphQLStubServer`.

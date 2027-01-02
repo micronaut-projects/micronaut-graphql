@@ -27,6 +27,7 @@ tooling:
   title: Client and Tooling
   client: Declarative GraphQL Client
   build-plugins: Build Plugins
+  devmode: Development Mode
   graphiql: GraphiQL
   testing: Testing
 appendix:

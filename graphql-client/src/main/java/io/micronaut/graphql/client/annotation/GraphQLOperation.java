@@ -53,7 +53,8 @@ public @interface GraphQLOperation {
 
     /**
      * @return the name of a document file of the GraphQL client directory, without its
-     * {@code .graphql} or {@code .gql} extension, if the document is not given inline
+     * {@code .graphql} or {@code .gql} extension, if the document is not given inline. It may be a
+     * path that leaves the directory, as {@link GraphQLClient#schema()} may
      */
     String documentName() default "";
 

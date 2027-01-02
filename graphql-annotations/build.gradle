@@ -8,6 +8,8 @@ dependencies {
     annotationProcessor(mnSerde.micronaut.serde.processor)
     api(mn.micronaut.inject)
     compileOnly(mn.jackson.databind)
+    // the development runtime, which the development-only reloaders ask to compile a changed GraphQL file
+    compileOnly(mn.micronaut.dev)
     compileOnly(mnData.micronaut.data.model)
     compileOnly(mnSerde.micronaut.serde.api)
     testAnnotationProcessor(mnSerde.micronaut.serde.processor)

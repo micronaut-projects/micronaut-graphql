@@ -81,6 +81,13 @@ public @interface PreparedOperation {
     String sha256() default "";
 
     /**
+     * @return SHA-256 hex digest of the document as the application has it, or empty when that is the
+     * one that is sent: the processor adds {@code __typename} to some. Development mode finds by it
+     * that the file of the document changed since it was compiled.
+     */
+    String sourceSha256() default "";
+
+    /**
      * @return whether to send the operation using HTTP {@code GET}
      */
     boolean useGet() default false;

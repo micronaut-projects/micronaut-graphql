@@ -40,6 +40,7 @@ import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import io.micronaut.context.env.PropertySource
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.env.DevelopmentMode
 import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.core.annotation.NonNull
 import io.micronaut.core.propagation.PropagatedContext
@@ -807,6 +808,23 @@ class FieldTimeoutSpec extends Specification {
 
         where: "a field that both beans have, or only the one, or only the other"
         field << ["ok", "onlyFirst", "onlySecond"]
+    }
+
+    void "a field that the schema does not have does not stop the start in development mode"() {
+        when:
+        run("graphql.execution.field-timeouts.Query.nope": "1s", (DevelopmentMode.PROPERTY): true)
+
+        then:
+        context.getBean(GraphQL).execute("{ ok }").errors.empty
+    }
+
+    void "a timeout that is no duration stops the start in development mode too"() {
+        when:
+        run("graphql.execution.field-timeouts.Query.ok": "soon", (DevelopmentMode.PROPERTY): true)
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains("is not a duration")
     }
 
     void "a field that none of several GraphQL beans has stops the start"() {

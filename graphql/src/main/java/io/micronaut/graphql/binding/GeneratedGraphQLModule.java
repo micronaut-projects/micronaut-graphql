@@ -44,7 +44,8 @@ public interface GeneratedGraphQLModule {
 
     /**
      * @return the classpath path of the module's schema directory, in which an SDL file added
-     * since the module compiled is looked for, or {@code null} if the module has no SDL files
+     * since the module compiled is looked for, also if it had none, or {@code null} if the module
+     * reads none, as its compiler option says that it is code-first
      */
     default @Nullable String root() {
         return null;

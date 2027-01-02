@@ -52,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -86,6 +87,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     static final String GRAPHQL_VARIABLE = "io.micronaut.graphql.client.annotation.GraphQLVariable";
     static final String GRAPHQL_PATH = "io.micronaut.graphql.client.annotation.GraphQLPath";
     static final String GRAPHQL_RESPONSE = "io.micronaut.graphql.client.GraphQLResponse";
+    static final String PREPARED_CLIENT = "io.micronaut.graphql.client.interceptor.PreparedClient";
     static final String PREPARED_OPERATION = "io.micronaut.graphql.client.interceptor.PreparedOperation";
     static final String HTTP_CLIENT = "io.micronaut.http.client.annotation.Client";
     static final String HTTP_HEADER = "io.micronaut.http.annotation.Header";
@@ -162,7 +164,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
      */
     private static boolean bindHttpClient(io.micronaut.inject.ast.Element element, AnnotationValue<Annotation> graphQLClient,
                                           VisitorContext context) {
-        AnnotationValue<Annotation> httpClient = element.getAnnotation(HTTP_CLIENT);
+        AnnotationValue<Annotation> httpClient = httpClient(element);
         if (httpClient == null) {
             return true;
         }
@@ -197,6 +199,47 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             element.annotate(AnnotationValue.builder(httpClient).members(copied).build());
         }
         return true;
+    }
+
+    /**
+     * Gives the {@code @Client} of an interface or a method, with only the members that were given.
+     *
+     * <p>The development runtime has Groovy compile against loaded classes. Groovy then reads the
+     * {@code @Client} of {@code @GraphQLClient} as if it gave every member its default: a blank
+     * {@code value} would hide the id, and the default {@code configuration} and HTTP version the
+     * configuration of the service. The blank {@code value} beside an id tells that from what an
+     * application writes.</p>
+     *
+     * @return the annotation, or null if there is none
+     */
+    private static @Nullable AnnotationValue<Annotation> httpClient(io.micronaut.inject.ast.Element element) {
+        AnnotationValue<Annotation> httpClient = element.getAnnotation(HTTP_CLIENT);
+        if (httpClient == null || !"id".equals(idMember(httpClient)) || !httpClient.contains(VALUE)) {
+            return httpClient;
+        }
+        Map<CharSequence, Object> defaults = Objects.requireNonNullElse(httpClient.getDefaultValues(), Map.of());
+        Map<CharSequence, Object> given = new LinkedHashMap<>();
+        httpClient.getValues().forEach((member, value) -> {
+            if (!"".equals(value) && !Objects.deepEquals(byName(value), byName(defaults.get(member)))) {
+                given.put(member, value);
+            }
+        });
+        given.put(VALUE, given.get("id"));
+        element.removeAnnotation(HTTP_CLIENT);
+        element.annotate(AnnotationValue.builder(HTTP_CLIENT).members(given).build());
+        return element.getAnnotation(HTTP_CLIENT);
+    }
+
+    /**
+     * @return the name of a class or an enum constant, which a member has as itself or by its name, or any other value
+     */
+    private static @Nullable Object byName(@Nullable Object value) {
+        return switch (value) {
+            case Class<?> type -> type.getName();
+            case AnnotationClassValue<?> type -> type.getName();
+            case Enum<?> constant -> constant.name();
+            case null, default -> value;
+        };
     }
 
     /**
@@ -248,14 +291,17 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (directory == null) {
             return null;
         }
-        Path root = directory.toAbsolutePath().normalize();
-        Path path = root.resolve(schemaFile).normalize();
-        if (!path.startsWith(root)) {
-            context.fail("The GraphQL client schema path escapes " + directory + ": " + schemaFile, client);
+        Path path;
+        try {
+            path = files.schema(directory, schemaFile);
+        } catch (IllegalArgumentException e) {
+            context.fail(e.getMessage(), client);
             return null;
         }
         ClientFiles.Schema schema = files.schema(path);
         if (schema.schema() != null) {
+            String sha256 = schema.sha256();
+            client.annotate(PREPARED_CLIENT, builder -> builder.member("schemaSha256", sha256));
             return new Schema(schema.schema());
         }
         if (schema.problem() != null) {
@@ -339,6 +385,9 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             builder.member("path", result.path().toArray(String[]::new));
             builder.member("elements", result.elements());
             builder.member("sha256", sha256);
+            if (result.changedText() != null) {
+                builder.member("sourceSha256", sha256(document));
+            }
             builder.member("useGet", useGet);
             builder.member("defer", defer);
             builder.member("streamsElements", streamsElements);
@@ -405,7 +454,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         Path file;
         try {
-            file = ClientFiles.document(directory, documentName.strip());
+            file = files.document(directory, documentName.strip());
         } catch (IllegalArgumentException e) {
             context.fail(e.getMessage(), method);
             return null;

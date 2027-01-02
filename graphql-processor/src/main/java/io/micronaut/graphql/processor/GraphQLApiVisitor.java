@@ -438,7 +438,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             // the classes the generator mapped stay mapped as it mapped them
             validator.typeNames().forEach(typeNames::putIfAbsent);
         }
-        GeneratedModuleWriter.write(context, module.id(), files.isEmpty() ? null : module.schema().root(), files, hashes,
+        GeneratedModuleWriter.write(context, module.id(), module.schema().root(), files, hashes,
                 module.resolvers().stream().map(Resolver::describe).toList(),
                 validator != null ? validator.enumValues() : Set.of(), typeNames,
                 validator != null ? validator.fieldProperties() : Set.of(),

@@ -449,6 +449,8 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         then:
         operation.stringValue(PREPARED, "document").get() == sent
         operation.stringValue(PREPARED, "sha256").get() == sha256(sent)
+        // development mode compares it with the file
+        operation.stringValue(PREPARED, "sourceSha256").get() == sha256(document)
         // GraphQL Java checks this only in some versions, not in the one that validates the document here
         labels(operation.stringValue(PREPARED, "document").get()).countBy { it }.every { it.value == 1 }
         lastParser.diagnosticCollector.diagnostics.any {
@@ -610,6 +612,7 @@ class ClientPolymorphismSpec extends AbstractTypeElementSpec {
         then:
         operation.stringValue(PREPARED, "document").get() == document
         operation.stringValue(PREPARED, "sha256").get() == sha256(document)
+        operation.stringValue(PREPARED, "sourceSha256").orElse("").isEmpty()
 
         where:
         description           | returnType | types   | document
