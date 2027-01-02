@@ -1,4 +1,5 @@
 type Query {
+    bookById(id: ID!): Book
     books(filter: BookFilterInput!): [Book!]!
     bookPage(first: Int, after: String): BookConnection!
 }

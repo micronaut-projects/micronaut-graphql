@@ -51,10 +51,10 @@ import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
 @Internal
 final class GraphQLHttpStatusMapper {
 
+    static final int PARTIAL_SUCCESS = 294;
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLHttpStatusMapper.class);
     private static final int MIN_SUCCESS = 200;
     private static final int MAX_SUCCESS = 299;
-    private static final int PARTIAL_SUCCESS = 294;
 
     private final GraphQLJsonSerializer graphQLJsonSerializer;
     private final GraphQLHttpConfiguration httpConfiguration;
@@ -73,6 +73,10 @@ final class GraphQLHttpStatusMapper {
             // the method is wrong for the operation, which legacy status codes do not hide
             return HttpStatus.METHOD_NOT_ALLOWED.getCode();
         }
+        if (!result.isDataPresent() && hasError(result, GraphQLErrorType.INCREMENTAL_DELIVERY_NOT_ACCEPTED)) {
+            // the operation defers fragments, which the client does not accept multipart/mixed for
+            return HttpStatus.NOT_ACCEPTABLE.getCode();
+        }
         if (isLegacy(responseType)) {
             return HttpStatus.OK.getCode();
         }
@@ -80,19 +84,30 @@ final class GraphQLHttpStatusMapper {
             return result.getErrors().isEmpty() ? HttpStatus.OK.getCode() : httpConfiguration.getPartialSuccessStatus();
         }
         for (GraphQLError error : result.getErrors()) {
-            ErrorClassification classification = error.getErrorType();
-            if (classification == ErrorType.InvalidSyntax || classification == GraphQLErrorType.BAD_REQUEST) {
-                return BAD_REQUEST.getCode();
-            }
-            if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
-                return UNPROCESSABLE_ENTITY.getCode();
-            }
-            if (classification == GraphQLErrorType.TIMEOUT) {
-                return httpConfiguration.getExecutionTimeoutStatus();
+            Integer status = status(error.getErrorType());
+            if (status != null) {
+                return status;
             }
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
         return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    /**
+     * @return the status that an error of the classification gives a response without data, or
+     * {@code null} if the next error, if any, decides
+     */
+    private @Nullable Integer status(@Nullable ErrorClassification classification) {
+        if (classification == ErrorType.InvalidSyntax || classification == GraphQLErrorType.BAD_REQUEST) {
+            return BAD_REQUEST.getCode();
+        }
+        if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
+            return UNPROCESSABLE_ENTITY.getCode();
+        }
+        if (classification == GraphQLErrorType.TIMEOUT) {
+            return httpConfiguration.getExecutionTimeoutStatus();
+        }
+        return classification == GraphQLErrorType.UNAVAILABLE ? HttpStatus.SERVICE_UNAVAILABLE.getCode() : null;
     }
 
     /**
@@ -129,11 +144,7 @@ final class GraphQLHttpStatusMapper {
     MutableHttpResponse<byte[]> respond(MutableHttpResponse<byte[]> httpResponse, int status, MediaType responseType, Object body) {
         boolean success = status >= MIN_SUCCESS && status <= MAX_SUCCESS;
         MediaType contentType = success && APPLICATION_JSON_TYPE.equals(responseType) ? APPLICATION_JSON_UTF8 : APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8;
-        if (status == PARTIAL_SUCCESS) {
-            httpResponse.status(status, "Partial Success");
-        } else {
-            httpResponse.status(status);
-        }
+        applyStatus(httpResponse, status);
         byte[] bytes;
         try {
             bytes = graphQLJsonSerializer.serializeToBytes(body);
@@ -161,6 +172,13 @@ final class GraphQLHttpStatusMapper {
             return respond(HttpResponse.ok(), HttpStatus.OK.getCode(), responseType, errors(e.getMessage()));
         }
         return requestError(e.getStatus(), e.getMessage());
+    }
+
+    static MutableHttpResponse<byte[]> applyStatus(MutableHttpResponse<byte[]> httpResponse, int status) {
+        if (status == PARTIAL_SUCCESS) {
+            return httpResponse.status(status, "Partial Success");
+        }
+        return httpResponse.status(status);
     }
 
     MutableHttpResponse<byte[]> requestError(HttpStatus status, String message) {
@@ -195,6 +213,10 @@ final class GraphQLHttpStatusMapper {
         }
         LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
         return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
+    }
+
+    String defaultErrorMessage() {
+        return executionConfiguration.getErrors().getDefaultMessage();
     }
 
     /**

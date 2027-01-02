@@ -1,0 +1,14 @@
+// A build of its own, outside the repository's build: it depends on the published Micronaut GraphQL
+// 5.x artifacts, which the repository's projects replace with 6.0. Run it from the repository root:
+//   ./gradlew -p benchmarks/v5 jmh
+rootProject.name = 'micronaut-graphql-5x-benchmarks'
+
+// the versions of the repository's catalog, which the 6.0 run uses: its Micronaut core, serde and
+// JMH versions are the 5.x run's too
+dependencyResolutionManagement {
+    versionCatalogs {
+        libs {
+            from(files('../../gradle/libs.versions.toml'))
+        }
+    }
+}

@@ -51,7 +51,8 @@ class GraphQLServerBeansSpec extends Specification {
         "graphql.execution.document-cache.enabled"   : true,
         "graphql.execution.limits.max-depth"         : 10,
         "graphql.execution.errors.default-message"   : "Failed",
-        "graphql.execution.introspection.enabled"    : true
+        "graphql.execution.introspection.enabled"    : true,
+        "graphql.execution.incremental.enabled"      : true
     ]
 
     /**

@@ -1,0 +1,8 @@
+// For a module without tests. The GraalVM workflows run the nativeTest task of every project that has
+// one, and the tasks it needs would resolve the JUnit Platform, which such a module has no version
+// for: here they do nothing. The nativeCompile task of an application is not affected.
+tasks.matching {
+    it.name.startsWith("nativeTest") || it.name.contains("NativeTest") || it.name == "generateTestResourcesConfigFile"
+}.configureEach {
+    enabled = false
+}

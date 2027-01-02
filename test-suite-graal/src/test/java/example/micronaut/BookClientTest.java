@@ -18,6 +18,7 @@ package example.micronaut;
 import example.micronaut.BookClient.ClientAuthor;
 import example.micronaut.BookClient.ClientBook;
 import example.micronaut.BookClient.ClientEdge;
+import example.micronaut.BookClient.DeferredBook;
 import example.micronaut.BookClient.Filter;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.graphql.client.GraphQLClientException;
@@ -38,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @MicronautTest
 @Property(name = "graal.api.mode", value = "codefirst")
+@Property(name = "graphql.execution.incremental.enabled", value = "true")
 class BookClientTest {
 
     private static final ClientBook MOBY_DICK = new ClientBook("Moby Dick", 635, new ClientAuthor("Herman", "Melville"));
@@ -74,6 +76,12 @@ class BookClientTest {
         assertEquals("first must not be negative", e.getErrors().get(0).message());
         assertEquals(List.of("bookPage"), e.getErrors().get(0).path());
         assertEquals("BAD_REQUEST", e.getErrors().get(0).extensions().get("classification"));
+    }
+
+    @Test
+    void aDeferredFragmentArrivesAfterTheRestOfTheQuery() {
+        assertEquals(List.of(new DeferredBook("Moby Dick", null, null), new DeferredBook("Moby Dick", 635, new ClientAuthor("Herman", "Melville"))),
+            client.deferredBook("book-2").collectList().block(TIMEOUT));
     }
 
     @Test

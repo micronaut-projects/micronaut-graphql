@@ -16,6 +16,8 @@
 package io.micronaut.graphql
 
 import graphql.ExecutionResult
+import graphql.incremental.DelayedIncrementalPartialResult
+import graphql.incremental.IncrementalExecutionResult
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
@@ -30,6 +32,7 @@ import io.micronaut.http.multipart.CompletedPart
 import io.micronaut.http.multipart.FormFieldMetadata
 import io.micronaut.http.server.multipart.MultipartBody
 import io.micronaut.json.JsonMapper
+import org.reactivestreams.Publisher
 import org.reactivestreams.Subscriber
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Sinks
@@ -65,6 +68,8 @@ class GraphQLControllerCancellationSpec extends Specification {
     GraphQLHttpConfiguration httpConfiguration = new GraphQLHttpConfiguration()
     GraphQLController controller = new GraphQLController(executor, new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()), httpConfiguration,
             new GraphQLExecutionConfiguration(), blocking)
+    GraphQLController incrementalController = new GraphQLController(executor, new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()),
+            httpConfiguration, new GraphQLExecutionConfiguration().tap { it.incremental.enabled = true }, blocking)
 
     void "cancelling the response of a JSON request after its body is read cancels the execution"() {
         when:
@@ -286,6 +291,94 @@ class GraphQLControllerCancellationSpec extends Specification {
 
         then:
         !cancelled
+    }
+
+    void "the payloads of an operation that defers fragments are cancelled when its response is cancelled before the result reaches it: #description"() {
+        given:
+        boolean cancelled = false
+        def payloads = Flux.<DelayedIncrementalPartialResult> never().doOnCancel { cancelled = true }
+        CompletableFuture<?> response = respond(this).toCompletableFuture()
+
+        when: "the response is cancelled once the execution has completed: the last action registered runs first"
+        executions[0].whenComplete { result, error -> response.cancel(false) }
+        executions[0].complete(incremental(payloads) { })
+
+        then:
+        response.cancelled
+        cancelled
+
+        where:
+        [description, respond] << INCREMENTAL_REQUESTS
+    }
+
+    void "the payloads of an operation that defers fragments are cancelled when its response is cancelled as it is made: #description"() {
+        given:
+        boolean cancelled = false
+        def payloads = Flux.<DelayedIncrementalPartialResult> never().doOnCancel { cancelled = true }
+        CompletableFuture<?> response = respond(this).toCompletableFuture()
+
+        when:
+        executions[0].complete(incremental(payloads) { response.cancel(false) })
+
+        then:
+        response.cancelled
+        cancelled
+
+        where:
+        [description, respond] << INCREMENTAL_REQUESTS
+    }
+
+    void "the payloads of an operation that defers fragments, whose response is delivered, are left to it: #description"() {
+        given:
+        boolean cancelled = false
+        def payloads = Flux.<DelayedIncrementalPartialResult> never().doOnCancel { cancelled = true }
+        CompletableFuture<?> response = respond(this).toCompletableFuture()
+
+        when:
+        executions[0].complete(incremental(payloads) { })
+
+        then:
+        response.get(5, TimeUnit.SECONDS).status() == HttpStatus.OK
+
+        when: "it is too late to cancel the response"
+        response.cancel(false)
+
+        then:
+        !cancelled
+
+        where:
+        [description, respond] << INCREMENTAL_REQUESTS
+    }
+
+    /**
+     * The requests of a client that accepts multipart/mixed, each answered by a specification.
+     */
+    private static final List<List<?>> INCREMENTAL_REQUESTS = [
+            ["GET", { GraphQLControllerCancellationSpec spec ->
+                spec.incrementalController.get("{ slow }", null, null, null, null, HttpRequest.GET("/graphql").accept("multipart/mixed"))
+            }],
+            ["POST", { GraphQLControllerCancellationSpec spec ->
+                spec.incrementalController.post(null, null, null, null, json('{"query":"{ slow }"}').accept("multipart/mixed"))
+            }],
+            ["multipart POST", { GraphQLControllerCancellationSpec spec ->
+                def parts = Sinks.many().unicast().<CompletedPart> onBackpressureBuffer()
+                def response = spec.incrementalController.postMultipart(multipartBody(parts), spec.multipartRequest().accept("multipart/mixed"))
+                sendParts(parts)
+                spec.blocking.runAll()
+                response
+            }]
+    ]
+
+    /**
+     * The result of an operation that defers fragments, which calls an action when the status of its
+     * response is found from its errors.
+     */
+    private IncrementalExecutionResult incremental(Publisher<DelayedIncrementalPartialResult> payloads, Closure<?> action) {
+        Stub(IncrementalExecutionResult) {
+            isDataPresent() >> true
+            getErrors() >> { action(); [] }
+            getIncrementalItemPublisher() >> payloads
+        }
     }
 
     private CompletableFuture<?> subscribe(HttpRequest<?> request) {

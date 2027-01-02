@@ -1,5 +1,5 @@
 This section covers the transports supported by Micronaut GraphQL:
 
-* <<http-requests, HTTP Requests>> — GraphQL over HTTP (`POST`, `GET` and server-sent events).
+* <<http-requests, HTTP Requests>> — GraphQL over HTTP (`POST`, `GET`, SSE, and `multipart/mixed`).
 * <<multipart, GraphQL Multipart Requests>> — file uploads via the GraphQL multipart request specification.
 * <<graphql-ws, GraphQL over WebSockets>> — subscriptions and operations over `graphql-transport-ws`.

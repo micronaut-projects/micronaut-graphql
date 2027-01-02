@@ -16,6 +16,8 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
+import graphql.incremental.DelayedIncrementalPartialResult;
+import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
@@ -33,6 +35,7 @@ import reactor.core.publisher.Sinks;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.Map;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
 import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
@@ -59,17 +62,13 @@ final class GraphQLStreamWriter {
      * How much the client wants a stream of server-sent events. It wants one if its
      * {@code Accept} header names {@code text/event-stream} itself, not through a wildcard: it
      * {@link EventStreamPreference#PREFERRED prefers} it if it gives it a higher quality than the
-     * JSON media types, and {@link EventStreamPreference#EQUAL accepts it equally} if it gives it
-     * the same quality as the better of them.
+     * JSON media types, {@link EventStreamPreference#EQUAL accepts it equally} if it gives it
+     * the same quality as the better of them, and {@link EventStreamPreference#ACCEPTED accepts it}
+     * if it gives it a lower, but positive, quality.
      */
     static EventStreamPreference eventStreamPreference(HttpRequest<?> httpRequest) {
-        Collection<MediaType> accept;
-        try {
-            accept = httpRequest.accept();
-        } catch (IllegalArgumentException e) {
-            throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
-        }
-        BigDecimal eventStream = GraphQLMediaTypeNegotiator.namedQuality(accept, MediaType.TEXT_EVENT_STREAM_TYPE);
+        Collection<MediaType> accept = accept(httpRequest);
+        BigDecimal eventStream = eventStreamQuality(accept);
         if (eventStream.signum() <= 0) {
             return EventStreamPreference.NONE;
         }
@@ -79,7 +78,27 @@ final class GraphQLStreamWriter {
         if (comparison > 0) {
             return EventStreamPreference.PREFERRED;
         }
-        return comparison == 0 ? EventStreamPreference.EQUAL : EventStreamPreference.NONE;
+        return comparison == 0 ? EventStreamPreference.EQUAL : EventStreamPreference.ACCEPTED;
+    }
+
+    /**
+     * @return the quality that the {@code Accept} header of a request gives
+     * {@code text/event-stream} itself, not through a wildcard, or zero
+     */
+    static BigDecimal eventStreamQuality(HttpRequest<?> httpRequest) {
+        return eventStreamQuality(accept(httpRequest));
+    }
+
+    private static BigDecimal eventStreamQuality(Collection<MediaType> accept) {
+        return GraphQLMediaTypeNegotiator.namedQuality(accept, MediaType.TEXT_EVENT_STREAM_TYPE);
+    }
+
+    private static Collection<MediaType> accept(HttpRequest<?> httpRequest) {
+        try {
+            return httpRequest.accept();
+        } catch (IllegalArgumentException e) {
+            throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
+        }
     }
 
     /**
@@ -91,34 +110,61 @@ final class GraphQLStreamWriter {
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
         PropagatedContext context = PropagatedContext.getOrEmpty();
         boolean streaming = result.getData() instanceof Publisher;
-        Flux<ExecutionResult> results = streaming
-                ? Flux.from((Publisher<?>) result.getData()).map(ExecutionResult.class::cast)
-                : Flux.just(result);
-        Flux<Event<String>> events = results
-                .map(next -> StreamErrors.signalled(context, () -> next(graphQLJsonSerializer.serialize(next.toSpecification()))))
+        Flux<Event<String>> events = results(result)
+                .map(next -> StreamErrors.signalled(context, () -> next(graphQLJsonSerializer.serialize(next))))
                 .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))));
         if (streaming) {
             // the server writes the status and the headers with the first element, and notices only
             // then that the client went away, so a source that is still quiet would not be cancelled
             events = events.startWith(keepAliveComment());
-            if (keepAlive != null && !keepAlive.isZero() && !keepAlive.isNegative()) {
-                Flux<Event<String>> dataEvents = events;
-                events = Flux.defer(() -> {
-                    Sinks.Empty<Void> done = Sinks.empty();
-                    return dataEvents
-                            .doFinally(signal -> done.tryEmitEmpty())
-                            .mergeWith(Flux.interval(keepAlive, keepAlive)
-                                    // a client that reads slowly misses heartbeats rather than results
-                                    .onBackpressureDrop()
-                                    .map(tick -> keepAliveComment())
-                                    .takeUntilOther(done.asMono()));
-                });
-            }
+        }
+        if (keepAlive != null && keepAlive.isPositive() && (streaming || hasPayloads(result))) {
+            events = keepAlive(events, keepAlive);
         }
         // the empty data field of a complete event is written as "data:", without which a
         // client would not dispatch the event; appended after keep-alive merge so no heartbeat
         // can follow complete
         return events.concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
+    }
+
+    /**
+     * @return whether more follows the initial result, such as fragments that are still fetched
+     */
+    private static boolean hasPayloads(ExecutionResult result) {
+        return result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null;
+    }
+
+    /**
+     * @return the events, with a comment at each interval until they end
+     */
+    private static Flux<Event<String>> keepAlive(Flux<Event<String>> events, Duration interval) {
+        return Flux.defer(() -> {
+            Sinks.Empty<Void> done = Sinks.empty();
+            return events
+                    .doFinally(signal -> done.tryEmitEmpty())
+                    .mergeWith(Flux.interval(interval, interval)
+                            // a client that reads slowly misses heartbeats rather than results
+                            .onBackpressureDrop()
+                            .map(tick -> keepAliveComment())
+                            .takeUntilOther(done.asMono()));
+        });
+    }
+
+    /**
+     * @param result the result of an operation, called in the context of its request, in which each
+     *               of its events is converted, on whatever thread gives it
+     * @return the results of the operation, as they are written
+     */
+    static Flux<Map<String, Object>> results(ExecutionResult result) {
+        if (result instanceof IncrementalExecutionResult incremental) {
+            return IncrementalResults.stream(incremental, IncrementalExecutionResult::toSpecification,
+                    DelayedIncrementalPartialResult::toSpecification);
+        }
+        if (result.getData() instanceof Publisher<?> publisher) {
+            PropagatedContext context = PropagatedContext.getOrEmpty();
+            return Flux.from(publisher).map(item -> StreamErrors.signalled(context, () -> ((ExecutionResult) item).toSpecification()));
+        }
+        return Flux.just(result.toSpecification());
     }
 
     private Event<String> failed(Throwable e) {
@@ -148,8 +194,15 @@ final class GraphQLStreamWriter {
          */
         NONE,
         /**
+         * The client accepts a stream, but prefers a JSON response: it gets a stream only for the
+         * incremental results of an operation that defers fragments, which a JSON response cannot
+         * carry, if it does not prefer {@code multipart/mixed} for them.
+         */
+        ACCEPTED,
+        /**
          * The client accepts a stream as well as a JSON response: it gets a stream for a
-         * subscription only, which a JSON response cannot carry.
+         * subscription, which a JSON response cannot carry, and for the incremental results of an
+         * operation that defers fragments, if it does not prefer {@code multipart/mixed} for them.
          */
         EQUAL,
         /**

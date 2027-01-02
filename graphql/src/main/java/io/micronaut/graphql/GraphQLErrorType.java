@@ -38,7 +38,8 @@ public enum GraphQLErrorType implements ErrorClassification {
     OPERATION_NOT_ALLOWED,
 
     /**
-     * The operation ran longer than {@code graphql.execution.timeout} and was cancelled.
+     * The operation ran longer than {@code graphql.execution.timeout} and was cancelled, or a
+     * field ran longer than its field timeout.
      */
     TIMEOUT,
 
@@ -85,10 +86,27 @@ public enum GraphQLErrorType implements ErrorClassification {
     PERSISTED_DOCUMENT_REQUIRED,
 
     /**
+     * The operation defers a fragment with {@code @defer}, and the request cannot receive
+     * incremental results, such as an HTTP request whose {@code Accept} header does not allow
+     * {@code multipart/mixed}.
+     *
+     * @since 6.0.0
+     * @see GraphQLRequest#isIncrementalDelivery()
+     */
+    INCREMENTAL_DELIVERY_NOT_ACCEPTED,
+
+    /**
      * The result had more errors than {@code graphql.execution.limits.max-errors}: this error
      * replaces those beyond the limit, and says how many there were.
      *
      * @since 6.0.0
      */
-    TOO_MANY_ERRORS
+    TOO_MANY_ERRORS,
+
+    /**
+     * The operation was stopped, without completing, because the application is shutting down.
+     *
+     * @since 6.0.0
+     */
+    UNAVAILABLE
 }

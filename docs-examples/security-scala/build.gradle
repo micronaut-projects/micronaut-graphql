@@ -1,0 +1,18 @@
+plugins {
+    id("micronaut-graphql.docs-examples-scala-conventions")
+}
+
+dependencies {
+    testScalaAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testScalaAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testScalaAnnotationProcessor(mnSecurity.micronaut.security.annotations)
+
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlTest)
+    testImplementation(mnSecurity.micronaut.security)
+    testImplementation(mn.jakarta.annotation.api)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+    testRuntimeOnly(mn.snakeyaml)
+}

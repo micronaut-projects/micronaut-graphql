@@ -1,0 +1,11 @@
+plugins {
+    id 'micronaut-graphql.docs-examples-conventions'
+    id 'io.micronaut.build.internal.scala'
+}
+
+def catalog = extensions.getByType(VersionCatalogsExtension).named('libs')
+
+micronaut {
+    version.set(catalog.findVersion('micronaut-platform').get().requiredVersion)
+    testRuntime 'junit5'
+}

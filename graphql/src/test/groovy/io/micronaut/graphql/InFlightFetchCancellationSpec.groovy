@@ -60,6 +60,10 @@ class InFlightFetchCancellationSpec extends Specification {
         INTERRUPTED = new CountDownLatch(1)
     }
 
+    def cleanupSpec() {
+        EXECUTOR.shutdownNow()
+    }
+
     void "the pending future that a data fetcher returned is cancelled when the request #description"() {
         given:
         start(timeout)
@@ -231,6 +235,8 @@ class InFlightFetchCancellationSpec extends Specification {
             properties["graphql.execution.timeout"] = timeout
         }
         context = ApplicationContext.run(properties)
+        // Warm up the lazy GraphQL bean so schema building does not consume tight test timeouts.
+        context.getBean(GraphQL)
     }
 
     /**

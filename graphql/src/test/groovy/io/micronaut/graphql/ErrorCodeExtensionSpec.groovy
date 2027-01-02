@@ -117,6 +117,7 @@ class ErrorCodeExtensionSpec extends Specification {
         "a document that is not trusted"  | "PERSISTED_DOCUMENT_REQUIRED"  | ["graphql.persisted-documents.trusted-only": "true"] | GraphQLRequest.builder("{ ok }").build()
         "a hash that is not registered"   | "PERSISTED_QUERY_NOT_FOUND"    | [:]        | GraphQLRequest.builder("").extensions([persistedQuery: [version: 1, sha256Hash: "a" * 64]]).build()
         "an interceptor of the application" | "FORBIDDEN"                  | [:]        | GraphQLRequest.builder("{ ok }").extensions([refuse: "Go away"]).build()
+        "an interceptor, for a client that accepts incremental delivery" | "FORBIDDEN" | ["graphql.execution.incremental.enabled": "true"] | GraphQLRequest.builder("{ ok }").extensions([refuse: "Go away"]).incrementalDelivery(true).build()
     }
 
     void "an error of an interceptor that has no message, which an error with a code needs, stays as it is"() {

@@ -16,11 +16,14 @@
 package io.micronaut.graphql;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.core.convert.format.MapFormat;
+import io.micronaut.core.naming.conventions.StringConvention;
 import io.micronaut.core.util.Toggleable;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -39,10 +42,13 @@ public class GraphQLExecutionConfiguration {
     public static final String PREFIX = GraphQLConfiguration.PREFIX + ".execution";
 
     private @Nullable Duration timeout;
+    private @Nullable Duration fieldTimeout;
+    private Map<String, Duration> fieldTimeouts = Map.of();
     private DocumentCacheConfiguration documentCache = new DocumentCacheConfiguration();
     private LimitsConfiguration limits = new LimitsConfiguration();
     private ErrorsConfiguration errors = new ErrorsConfiguration();
     private IntrospectionConfiguration introspection = new IntrospectionConfiguration();
+    private IncrementalConfiguration incremental = new IncrementalConfiguration();
 
     /**
      * @return how long an operation may run before it is cancelled, or {@code null} for no limit
@@ -52,8 +58,19 @@ public class GraphQLExecutionConfiguration {
     }
 
     /**
-     * Sets how long an operation may run before it is cancelled and answered with an error. A
-     * subscription's timeout covers only the start of the subscription. Default none.
+     * Sets how long an operation may run before it is cancelled and answered with an error
+     * classified {@code TIMEOUT}. A subscription's timeout covers only the start of the
+     * subscription. Timeouts are checked periodically rather than scheduled for each operation:
+     * every tenth of the shortest timeout, but never less often than every 50 ms nor more often
+     * than every 2 ms. The check bounds when a timeout is detected: up to one check after it
+     * passes. The operation is then stopped at once, and its answer delivered separately, on a
+     * virtual thread of its own, so that a pool that the operation's resolvers hold, such as the
+     * {@code blocking} executor, does not hold it up; if that thread cannot be started, the thread
+     * that checks the timeouts delivers it, and a completion callback that runs synchronously on
+     * it delays the detection of other timeouts until it returns, so the bound of one check holds
+     * only while that thread is free to run. When the
+     * application shuts down, the operations that have a timeout and are still running are
+     * cancelled and answered with an error classified {@code UNAVAILABLE} instead. Default none.
      *
      * @param timeout the timeout
      */
@@ -62,6 +79,60 @@ public class GraphQLExecutionConfiguration {
             throw new IllegalArgumentException("graphql.execution.timeout must be positive");
         }
         this.timeout = timeout;
+    }
+
+    /**
+     * @return how long a field may stay pending, or {@code null} for no limit
+     * @since 6.0.0
+     */
+    public @Nullable Duration getFieldTimeout() {
+        return fieldTimeout;
+    }
+
+    /**
+     * Sets how long the value of a field may stay pending before the field is answered with an
+     * error classified {@code TIMEOUT}, while the rest of the operation goes on. It applies to
+     * every field whose data fetcher returns a {@code CompletionStage} and that
+     * {@link #getFieldTimeouts()} does not name, so not to a property, nor to a data fetcher that
+     * returns its value from the calling thread. It does not apply to the root fields of a
+     * mutation, which run in order: the next one would start while the one that timed out may
+     * still run. Default none.
+     *
+     * @param fieldTimeout the timeout
+     * @since 6.0.0
+     */
+    public void setFieldTimeout(@Nullable Duration fieldTimeout) {
+        if (fieldTimeout != null && (fieldTimeout.isZero() || fieldTimeout.isNegative())) {
+            throw new IllegalArgumentException(PREFIX + ".field-timeout must be positive");
+        }
+        this.fieldTimeout = fieldTimeout;
+    }
+
+    /**
+     * @return the timeouts of single fields, by schema coordinate
+     * @since 6.0.0
+     */
+    public Map<String, Duration> getFieldTimeouts() {
+        return fieldTimeouts;
+    }
+
+    /**
+     * Sets the timeouts of single fields, keyed by schema coordinate, {@code Type.field}. The type
+     * is an object type, or an interface, which stands for each type that implements it, except the
+     * mutation and the subscription type. The application does not start when no schema has such a
+     * field. A timeout of zero exempts the field from {@link #getFieldTimeout()}. Default none.
+     *
+     * @param fieldTimeouts the timeouts
+     * @since 6.0.0
+     */
+    public void setFieldTimeouts(@MapFormat(keyFormat = StringConvention.RAW, transformation = MapFormat.MapTransformation.FLAT)
+                                 Map<String, Duration> fieldTimeouts) {
+        fieldTimeouts.forEach((coordinate, timeout) -> {
+            if (timeout.isNegative()) {
+                throw new IllegalArgumentException(PREFIX + ".field-timeouts." + coordinate + " must not be negative");
+            }
+        });
+        this.fieldTimeouts = Map.copyOf(fieldTimeouts);
     }
 
     /**
@@ -120,6 +191,22 @@ public class GraphQLExecutionConfiguration {
      */
     public void setIntrospection(IntrospectionConfiguration introspection) {
         this.introspection = introspection;
+    }
+
+    /**
+     * @return the configuration of incremental delivery, {@code @defer}
+     * @since 6.0.0
+     */
+    public IncrementalConfiguration getIncremental() {
+        return incremental;
+    }
+
+    /**
+     * @param incremental the configuration of incremental delivery, {@code @defer}
+     * @since 6.0.0
+     */
+    public void setIncremental(IncrementalConfiguration incremental) {
+        this.incremental = incremental;
     }
 
     /**
@@ -628,6 +715,44 @@ public class GraphQLExecutionConfiguration {
          */
         public void setRoles(List<String> roles) {
             this.roles = List.copyOf(roles);
+        }
+    }
+
+    /**
+     * Configuration of incremental delivery: the {@code @defer} directive of the
+     * <a href="https://github.com/graphql/graphql-spec/pull/742">incremental delivery RFC</a>, with
+     * which a client asks for some fragments of a result to be sent after the rest. It relies on
+     * the experimental support of GraphQL Java, and is off by default.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(IncrementalConfiguration.PREFIX)
+    @RequiresGraphQL
+    public static class IncrementalConfiguration implements Toggleable {
+
+        /**
+         * The prefix of the incremental delivery configuration properties.
+         */
+        public static final String PREFIX = "incremental";
+
+        private boolean enabled;
+
+        @Override
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether a fragment that an operation defers with @defer is delivered after the
+         * initial result: over graphql-ws, as server-sent events, and as a multipart/mixed
+         * response to an HTTP request that accepts one. Default false: GraphQL Java declares the
+         * directive @defer in every schema, and runs a deferred fragment with the rest of the
+         * operation, in a single result.
+         *
+         * @param enabled whether incremental delivery is enabled
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
         }
     }
 }

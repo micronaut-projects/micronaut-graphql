@@ -15,10 +15,14 @@ tasks.named("javadoc") {
     exclude { it.path == "io/micronaut/graphql/package-info.java" && it.file.toPath().startsWith(annotationsModule) }
 }
 
-project(":test-suite-graal") {
-    if (System.getenv("SONAR_TOKEN") != null) {
-        sonar {
-            skipProject = true
+def benchmarkProjects = [":benchmarks", ":benchmarks-schema-first", ":benchmarks-code-first", ":benchmarks-app"]
+
+([":test-suite-graal"] + benchmarkProjects).each { path ->
+    project(path) {
+        if (System.getenv("SONAR_TOKEN") != null) {
+            sonar {
+                skipProject = true
+            }
         }
     }
 }

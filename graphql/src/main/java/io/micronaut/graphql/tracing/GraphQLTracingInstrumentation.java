@@ -28,6 +28,8 @@ import graphql.execution.instrumentation.parameters.InstrumentationCreateStatePa
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
+import graphql.incremental.IncrementalExecutionResult;
+import graphql.incremental.IncrementalExecutionResultImpl;
 import graphql.language.OperationDefinition;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -126,7 +128,11 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         }
         requestState.context = operationContext;
         graphQLContext.put(TRACE_CONTEXT_KEY, operationContext);
-        return SimpleInstrumentationContext.whenCompleted((result, error) -> finish(requestState));
+        return SimpleInstrumentationContext.whenCompleted((result, error) -> {
+            if (!hasPayloads(result)) {
+                finish(requestState);
+            }
+        });
     }
 
     @Override
@@ -151,6 +157,13 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
                                                                       InstrumentationExecutionParameters parameters,
                                                                       @Nullable InstrumentationState state) {
         if (state instanceof State requestState) {
+            if (hasPayloads(executionResult)) {
+                // the fields of the deferred fragments are still fetched: their spans end by the last payload
+                IncrementalExecutionResult incremental = (IncrementalExecutionResult) executionResult;
+                return CompletableFuture.completedFuture(IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
+                        .incrementalItemPublisher(Flux.from(incremental.getIncrementalItemPublisher()).doFinally(signal -> requestState.end()))
+                        .build());
+            }
             // Aborted executions reach instrumentExecutionResult without completing beginExecution's context.
             finish(requestState);
             if (isStream(executionResult)) {
@@ -160,6 +173,13 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             }
         }
         return super.instrumentExecutionResult(executionResult, parameters, state);
+    }
+
+    /**
+     * @return whether the payloads of deferred fragments follow a result
+     */
+    private static boolean hasPayloads(@Nullable ExecutionResult result) {
+        return result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null;
     }
 
     /**
@@ -248,8 +268,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     }
 
     /**
-     * Ends the spans of the fields that have no value yet, once the execution ends. The events of a
-     * subscription, whose fields have spans of their own, follow.
+     * Ends the spans of the fields that have no value yet, once the execution ends, with its last
+     * payload if it defers fragments. The events of a subscription, whose fields have spans of
+     * their own, follow.
      */
     private static void finish(State requestState) {
         if (requestState.completed.compareAndSet(false, true)) {

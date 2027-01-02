@@ -110,6 +110,51 @@ public interface GraphQLTransport {
         return Flux.error(cannotRunAsUser(this));
     }
 
+    /**
+     * Runs an operation that may defer fragments with {@code @defer}, which needs
+     * {@code graphql.execution.incremental.enabled}. By default, it runs as a subscription does,
+     * since a transport that streams the events of a subscription streams incremental payloads too.
+     *
+     * @param request the request, which {@linkplain GraphQLRequest#isIncrementalDelivery() can deliver incremental results}
+     * @return the initial result, then each incremental payload, as the specification defines them
+     * @since 6.0.0
+     */
+    default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request) {
+        return executeSubscription(request);
+    }
+
+    /**
+     * Runs an operation that may defer fragments with {@code @defer} with headers. A transport
+     * that cannot send headers fails the operation, rather than running it without them, which is
+     * what this method does unless a transport implements it.
+     *
+     * @param request the request
+     * @param headers the request headers to send
+     * @return the initial result, then each incremental payload
+     * @since 6.0.0
+     */
+    default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers) {
+        if (!headers.isEmpty()) {
+            return Flux.error(cannotSendHeaders(this, headers));
+        }
+        return executeIncremental(request);
+    }
+
+    /**
+     * Runs an operation that may defer fragments with {@code @defer} as a user, with headers. A
+     * transport that cannot run a request as a user fails the operation, which is what this method
+     * does unless a transport implements it.
+     *
+     * @param request the request
+     * @param headers the request headers to send
+     * @param user    the user to run the operation as
+     * @return the initial result, then each incremental payload
+     * @since 6.0.0
+     */
+    default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers, Principal user) {
+        return Flux.error(cannotRunAsUser(this));
+    }
+
     private static UnsupportedOperationException cannotRunAsUser(GraphQLTransport transport) {
         return new UnsupportedOperationException("The transport " + transport.getClass().getName()
             + " cannot run a request as a user: send the credentials of the user, such as an Authorization header, with header(name, value)");

@@ -1,8 +1,8 @@
-Add the `micronaut-graphql` dependency to your classpath:
+Java 25 or above and Micronaut 5.3.1 or above are required, see <<platform, Platform Requirements>>. Add the `micronaut-graphql` dependency to your classpath:
 
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
-The module transitively includes `com.graphql-java:graphql-java` and exposes the `/graphql` endpoint through `GraphQLController`.
+The module transitively includes `com.graphql-java:graphql-java` and exposes the `/graphql` endpoint through `GraphQLController`. GraphQL Java 26.1 or above is required. A Maven build whose dependency management has an older version, such as the 26.0 of Micronaut Platform 5.2.11, uses that one: declare 26.1 or above in the `dependencyManagement` of your own POM.
 
 Optional modules add build-time resolver binding, MicroProfile GraphQL compatibility, a GraphQL client, and testing support:
 
@@ -33,6 +33,30 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |Provides `GraphQLStubServer`, a stub service for testing a `@GraphQLClient`
 |<<testing, Testing>>
 |===
+
+[[scala-setup]]
+[.multi-language-text.lang-scala]
+--
+For Scala, set up the Micronaut compiler plugin as described in the https://micronaut-projects.github.io/micronaut-scala/1.0.0-M6/guide/#buildTools[Micronaut Scala guide]. The plugin loads annotation processors from the compile classpath instead of from an annotation processor path. In Gradle:
+
+[source,groovy,subs="attributes+"]
+----
+dependencies {
+    scalaCompilerPlugins "io.micronaut.scala:micronaut-inject-scala_3.9.0:1.0.0-M6" // <1>
+    compileOnly("io.micronaut.graphql:micronaut-graphql-processor:{version}") { // <2>
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME)) // <3>
+        }
+    }
+    runtimeOnly "io.micronaut.scala:micronaut-runtime-scala:1.0.0-M6"
+}
+----
+<1> The suffix of the name is the full Scala version of the application.
+<2> Add the other `annotationProcessor` modules of this guide in the same way.
+<3> `compileOnly` leaves out the runtime dependencies of a dependency, and a processor needs its own to run. This asks for them for the processor only.
+
+Use Micronaut Scala 1.0.0-M6 or later. Earlier versions show the processor only the classes that an incremental build compiles again, and it needs all the `@GraphQLApi` classes of a module.
+--
 
 The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
 
