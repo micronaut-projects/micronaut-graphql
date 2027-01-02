@@ -59,6 +59,20 @@ class LibraryClientTest extends Specification {
         branchFilter.requests.get() == before + 1
     }
 
+    @Inject
+    OperationFilter operationFilter
+
+    void "a filter reads the type and the name of an operation"() {
+        given:
+        operationFilter.operations.clear()
+
+        when:
+        branchClient.books()
+
+        then:
+        operationFilter.operations == ["query anonymous"]
+    }
+
     void "a book is queried with a document file, and a path"() {
         expect:
         client.bookById("1").title() == "Excession"

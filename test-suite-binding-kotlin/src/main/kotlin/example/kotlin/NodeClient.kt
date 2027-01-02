@@ -31,6 +31,9 @@ interface NodeClient {
 
     @GraphQLOperation("{ node { id } }")
     fun sealedInterface(): SealedItem?
+
+    @GraphQLOperation("query Nodes { node { id } }")
+    fun named(): SealedItem?
 }
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "__typename")

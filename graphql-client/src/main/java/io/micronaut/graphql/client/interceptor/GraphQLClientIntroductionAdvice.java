@@ -29,6 +29,7 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.InputValue;
+import io.micronaut.graphql.client.GraphQLClientAttributes;
 import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLClientException;
 import io.micronaut.graphql.client.GraphQLClientHeaderProvider;
@@ -167,7 +168,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
         try {
             @Nullable Object[] arguments = context.getParameterValues();
-            GraphQLClientRequest baseRequest = new GraphQLClientRequest(operation.document(), operation.operationName(),
+            GraphQLClientRequest baseRequest = new GraphQLClientRequest(operation.document(),
+                operation.sendName() ? operation.operationName() : null,
                 variables(operation, arguments), Map.of());
             Map<String, String> staticHeaders = resolveCallHeaders(operation, arguments);
             Flux<JsonNode> responses = executeOperation(operation, baseRequest, staticHeaders);
@@ -210,7 +212,14 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         }
         return resolveAllHeaders(clientId, callHeaders)
             .flatMapMany(resolvedHeaders -> {
-                Consumer<MutableHttpRequest<?>> customizer = httpReq -> resolvedHeaders.forEach(httpReq::header);
+                Consumer<MutableHttpRequest<?>> customizer = httpReq -> {
+                    resolvedHeaders.forEach(httpReq::header);
+                    httpReq.setAttribute(GraphQLClientAttributes.OPERATION_TYPE, operation.type());
+                    String name = operation.operationName();
+                    if (name != null) {
+                        httpReq.setAttribute(GraphQLClientAttributes.OPERATION_NAME, name);
+                    }
+                };
                 if (operation.subscription()) {
                     return operation.transports().subscribeOverHttp(request, customizer);
                 }
@@ -376,6 +385,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return new Operation(describe(context),
             metadata.stringValue(PreparedOperation.class, "document").orElseThrow(),
             operationName,
+            metadata.booleanValue(PreparedOperation.class, "sendOperationName").orElse(true),
             type,
             "subscription".equals(type),
             List.of(metadata.stringValues(PreparedOperation.class, "variables")),
@@ -661,7 +671,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      *
      * @param name             method name for error messages
      * @param document         GraphQL document text
-     * @param operationName    operation name, or null
+     * @param operationName    name of the operation in its document, or null if it is anonymous
+     * @param sendName         whether the name is sent
      * @param type             operation type ({@code query}, {@code mutation}, {@code subscription})
      * @param subscription     whether the operation is a subscription
      * @param variables        variable names per parameter index
@@ -679,6 +690,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private record Operation(String name,
                              String document,
                              @Nullable String operationName,
+                             boolean sendName,
                              String type,
                              boolean subscription,
                              List<String> variables,
