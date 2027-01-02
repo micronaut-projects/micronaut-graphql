@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.graphql.binding.PropertyAccess.Access;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -53,7 +55,7 @@ final class IntrospectedProperty {
     private static final Set<String> OTHER_ROLES = Set.of("jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy", "jakarta.inject.Inject");
 
     private final Class<?> type;
-    private final Class<?> introspected;
+    private final BeanIntrospection<?> reader;
     private final Set<Class<?>> hierarchy;
     private final Property property;
     private final List<Method> getters;
@@ -67,7 +69,7 @@ final class IntrospectedProperty {
      */
     IntrospectedProperty(Class<?> type, Set<Class<?>> hierarchy, Property property, BeanIntrospection<?> reader) {
         this.type = type;
-        this.introspected = reader.getBeanType();
+        this.reader = reader;
         this.hierarchy = hierarchy;
         this.property = property;
         List<Method> named = hierarchy.stream()
@@ -162,17 +164,18 @@ final class IntrospectedProperty {
     boolean hasRule(AccessRule rule, boolean ofConstructor) {
         List<Read> read = read();
         return !read.isEmpty() && read.stream().allMatch(found -> found.annotations().isEmpty()
-                ? ofConstructor && found.declaring() == introspected && !isOfOther(rule) : rule.equals(DeclaredRule.of(found.annotations())));
+                ? ofConstructor && found.declaring() == reader.getBeanType() && !isOfOther(rule) : rule.equals(DeclaredRule.of(found.annotations())));
     }
 
     /**
      * @return whether the introspection may have the rule from a member that it does not read: a method that sets the
-     * property, with whatever prefix, or the field of a superclass. Nothing tells at run time whether a constructor
-     * parameter declares the property, or only has its name
+     * property, or the field of a superclass. Nothing tells at run time whether a constructor parameter declares the
+     * property, or only has its name
      */
     private boolean isOfOther(AccessRule rule) {
+        Predicate<Method> isSetter = setters();
         return hierarchy.stream()
-                .flatMap(current -> Stream.concat(Arrays.stream(current.getDeclaredMethods()).filter(this::isSetter),
+                .flatMap(current -> Stream.concat(Arrays.stream(current.getDeclaredMethods()).filter(isSetter),
                         Stream.ofNullable(PropertyAccess.declaredField(current, property.name()))))
                 .map(member -> annotations(Stream.of(member)))
                 .filter(annotations -> !annotations.isEmpty())
@@ -180,11 +183,19 @@ final class IntrospectedProperty {
                 .anyMatch(other -> other == null || rule.equals(other));
     }
 
-    private boolean isSetter(Method method) {
-        String name = property.name().toLowerCase(Locale.ROOT);
-        return method.getParameterCount() > 0
-                // Kotlin names the setter of isOpen setOpen
-                && KotlinClasses.nameOf(method.getName()).toLowerCase(Locale.ROOT).endsWith(name.startsWith("is") ? name.substring(2) : name);
+    /**
+     * @return what tells the methods that an introspection may set the property with: those with its name, and the
+     * prefix {@code set}, one that the type sets, or none
+     */
+    private Predicate<Method> setters() {
+        String property = this.property.name().toLowerCase(Locale.ROOT);
+        // Kotlin names the setter of isOpen setOpen
+        List<String> names = property.startsWith("is") ? List.of(property, property.substring(2)) : List.of(property);
+        Set<String> setters = Stream.concat(Stream.of("", AccessorsStyle.DEFAULT_WRITE_PREFIX), Stream.of(reader.stringValues(AccessorsStyle.class, "writePrefixes")))
+                .flatMap(prefix -> names.stream().map(name -> prefix.toLowerCase(Locale.ROOT) + name)).collect(Collectors.toSet());
+        // another class that the introspection is made for may set another prefix, and nothing tells which
+        Predicate<String> isSetter = isOfType(reader) ? setters::contains : method -> names.stream().anyMatch(method::endsWith);
+        return method -> method.getParameterCount() > 0 && isSetter.test(KotlinClasses.nameOf(method.getName()).toLowerCase(Locale.ROOT));
     }
 
     /**

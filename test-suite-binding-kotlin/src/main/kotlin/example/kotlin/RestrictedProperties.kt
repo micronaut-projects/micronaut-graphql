@@ -722,6 +722,28 @@ class Davenport(val label: String, @OnlyUsers content: String) : WithMethod<Stri
     val content: String = content
 }
 
+@Introspected
+@RolesAllowed("ADMIN")
+class Hallstand(val label: String, @OnlyUsers content: String) {
+    val content: String = content
+
+    @OnlyUsers
+    @Introspected.Property
+    fun content(content: String): Hallstand = this
+}
+
+@Introspected(classes = [Bookcase::class, Bench::class])
+@AccessorsStyle(writePrefixes = ["with"])
+class Hallway
+
+@RolesAllowed("ADMIN")
+class Bookcase(val label: String, @OnlyUsers content: String) {
+    val content: String = content
+
+    @OnlyUsers
+    fun withContent(content: String): Bookcase = this
+}
+
 open class WithField {
     @field:OnlyUsers
     @JvmField
@@ -742,6 +764,13 @@ class Settle(val label: String, @OnlyUsers content: String) : WithField() {
 @RolesAllowed("ADMIN")
 class Ottoman(override val label: String, @OnlyUsers @set:OnlyAdmins var content: String) : Tagged
 
+@Introspected
+@RolesAllowed("ADMIN")
+class Buffet(override val label: String, @OnlyUsers var content: String) : Tagged {
+    @set:OnlyUsers
+    var auditContent: String = "straw"
+}
+
 open class Annotated {
     @OnlyUsers
     @get:OnlyUsers
@@ -751,6 +780,9 @@ open class Annotated {
 @Introspected
 @RolesAllowed("ADMIN")
 class Divan(override val label: String, @OnlyUsers override val content: String) : Annotated(), Tagged
+
+@RolesAllowed("ADMIN")
+class Bench(override val label: String, @OnlyUsers override val content: String) : Annotated(), Tagged
 
 // the constructor parameter has the annotation
 

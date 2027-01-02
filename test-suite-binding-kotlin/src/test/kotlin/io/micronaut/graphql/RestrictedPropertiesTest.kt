@@ -22,11 +22,14 @@ import example.kotlin.Bag
 import example.kotlin.Barrel
 import example.kotlin.Basket
 import example.kotlin.Beacon
+import example.kotlin.Bench
 import example.kotlin.Bin
 import example.kotlin.Binder
+import example.kotlin.Bookcase
 import example.kotlin.Box
 import example.kotlin.Breakfront
 import example.kotlin.Bucket
+import example.kotlin.Buffet
 import example.kotlin.Bureau
 import example.kotlin.Cabinet
 import example.kotlin.Can
@@ -57,6 +60,7 @@ import example.kotlin.Flask
 import example.kotlin.Folder
 import example.kotlin.Footlocker
 import example.kotlin.Gate
+import example.kotlin.Hallstand
 import example.kotlin.Hamper
 import example.kotlin.Hatbox
 import example.kotlin.Highboy
@@ -215,11 +219,13 @@ class RestrictedPropertiesTest {
         assertFalse("USER" in readers(Tallboy(), "content")) { "users may set it only" }
         assertFalse("USER" in readers(Lowboy(), "content")) { "the getter is for admins, unlike the field" }
         assertFalse("USER" in readers(Highboy("label", GOLD), "content")) { "users may set it only" }
-        listOf(Vitrine("label", GOLD), Secretaire("label", GOLD), Davenport("label", GOLD), Settle("label", GOLD)).forEach {
+        listOf(Vitrine("label", GOLD), Secretaire("label", GOLD), Davenport("label", GOLD), Hallstand("label", GOLD), Bookcase("label", GOLD),
+            Settle("label", GOLD)).forEach {
             assertFalse("USER" in readers(it, "content")) { "the parameter of ${it.javaClass.simpleName} is not its property" }
         }
         assertFalse("USER" in readers(Escritoire("label", true), "isContent")) { "the parameter is not the property" }
-        listOf(Credenza("label"), Armoire("label", GOLD), Ottoman("label", GOLD), Divan("label", GOLD)).forEach {
+        listOf(Credenza("label"), Armoire("label", GOLD), Ottoman("label", GOLD), Buffet("label", GOLD), Divan("label", GOLD),
+            Bench("label", GOLD)).forEach {
             // kapt does not see the annotation of a property in the class
             val carried = BeanIntrospection.getIntrospection(it.javaClass).getRequiredProperty("content", String::class.java).hasAnnotation(OnlyUsers::class.java)
             assertEquals(if (carried) listOf("USER") else emptyList<String>(), readers(it, "content"))
