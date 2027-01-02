@@ -1,0 +1,17 @@
+type Query {
+    value(kind: String!, person: PersonInput!): Echo
+}
+
+type Echo {
+    person: Person
+}
+
+type Person {
+    first_name: String!
+    nick: String
+}
+
+input PersonInput {
+    first_name: String!
+    nick: String
+}

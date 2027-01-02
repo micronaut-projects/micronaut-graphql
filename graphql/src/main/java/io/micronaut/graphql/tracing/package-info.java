@@ -22,7 +22,7 @@
  */
 @Configuration
 @NullMarked
-@Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
+@RequiresGraphQL
 @Requires(classes = OpenTelemetry.class)
 @Requires(beans = OpenTelemetry.class)
 @Requires(property = GraphQLTracingConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
@@ -31,6 +31,6 @@ package io.micronaut.graphql.tracing;
 import io.micronaut.context.annotation.Configuration;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.util.StringUtils;
-import io.micronaut.graphql.GraphQLConfiguration;
+import io.micronaut.graphql.RequiresGraphQL;
 import io.opentelemetry.api.OpenTelemetry;
 import org.jspecify.annotations.NullMarked;

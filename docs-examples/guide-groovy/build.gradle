@@ -29,11 +29,7 @@ dependencies {
 tasks.named("compileTestGroovy") {
     inputs.dir("src/main/resources/graphql")
     groovyOptions.parameters = true
-    // The processor finds src/main/resources/graphql from the project directory, which the Groovy compiler only
-    // gives on the first compilation of a clean build: Micronaut's DirectoryClassWriterOutputVisitor gives no
-    // generated file once build/classes/groovy/generated exists. Without the directory the processor would
-    // generate a schema instead of validating the resolvers against this one, so the directory is set here.
-    groovyOptions.forkOptions.jvmArgs += "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString()
+    // the schema directory is set for the processor by the docs-examples conventions
 }
 
 tasks.withType(Test).configureEach {

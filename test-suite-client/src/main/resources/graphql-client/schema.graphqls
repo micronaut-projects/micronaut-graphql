@@ -1,0 +1,46 @@
+scalar DateTime
+
+type Query {
+    book(id: ID!): Book
+    edition(at: DateTime, reprints: [DateTime!]!): Edition!
+    fail: String
+    items: [Item!]!
+}
+
+union Item = Book | Film
+
+type Film {
+    minutes: Int!
+}
+
+type Mutation {
+    addBook(input: BookInput!): Book!
+    updateBook(id: ID!, patch: BookPatch!): String!
+}
+
+type Subscription {
+    ticks(count: Int!): Int!
+}
+
+type Book {
+    id: ID!
+    title: String!
+    tags: [String!]!
+}
+
+type Edition {
+    sent: String!
+    at: DateTime
+    reprints: [DateTime!]!
+}
+
+input BookPatch {
+    title: String
+    subtitle: String
+}
+
+input BookInput {
+    title: String!
+    tags: [String!]!
+    subtitle: String
+}

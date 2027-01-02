@@ -4,6 +4,5 @@ micronaut:
 graphql:
   graphiql:
     enabled: true
-  graphql-apollo-ws:
+  graphql-ws:
     enabled: true
-    keep-alive-enabled: false

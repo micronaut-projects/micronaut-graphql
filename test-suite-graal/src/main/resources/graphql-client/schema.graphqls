@@ -1,0 +1,47 @@
+type Query {
+    books(filter: BookFilterInput!): [Book!]!
+    bookPage(first: Int, after: String): BookConnection!
+}
+
+type Mutation {
+    addBook(book: NewBookInput!): Book!
+}
+
+type Subscription {
+    arrivals(count: Int!): Book!
+}
+
+type Book {
+    name: String!
+    pageCount: Int!
+    author: Author!
+}
+
+type Author {
+    firstName: String!
+    lastName: String!
+}
+
+type BookConnection {
+    edges: [BookEdge!]!
+}
+
+type BookEdge {
+    cursor: String!
+}
+
+input BookFilterInput {
+    ids: [String!]!
+    minPages: Int
+}
+
+input NewBookInput {
+    name: String!
+    pageCount: Int!
+    author: NewAuthorInput!
+}
+
+input NewAuthorInput {
+    firstName: String!
+    lastName: String!
+}

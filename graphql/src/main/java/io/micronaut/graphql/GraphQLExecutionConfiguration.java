@@ -30,6 +30,7 @@ import java.util.Objects;
  * @since 6.0.0
  */
 @ConfigurationProperties(GraphQLExecutionConfiguration.PREFIX)
+@RequiresGraphQL
 public class GraphQLExecutionConfiguration {
 
     /**
@@ -127,6 +128,7 @@ public class GraphQLExecutionConfiguration {
      * of its own.
      */
     @ConfigurationProperties(DocumentCacheConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class DocumentCacheConfiguration implements Toggleable {
 
         /**
@@ -241,6 +243,7 @@ public class GraphQLExecutionConfiguration {
      * express {@code null}, can set too.
      */
     @ConfigurationProperties(LimitsConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class LimitsConfiguration {
 
         /**
@@ -482,6 +485,7 @@ public class GraphQLExecutionConfiguration {
      * Configuration of how exceptions thrown while fetching data are reported.
      */
     @ConfigurationProperties(ErrorsConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class ErrorsConfiguration {
 
         /**
@@ -582,6 +586,7 @@ public class GraphQLExecutionConfiguration {
      * @since 6.0.0
      */
     @ConfigurationProperties(IntrospectionConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class IntrospectionConfiguration implements Toggleable {
 
         /**

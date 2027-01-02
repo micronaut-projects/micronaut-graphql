@@ -62,6 +62,7 @@ import java.util.Set;
  */
 @Singleton
 @Internal
+@RequiresGraphQL
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
     /**

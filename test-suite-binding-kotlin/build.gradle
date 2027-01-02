@@ -22,6 +22,7 @@ dependencies {
     kapt(projects.micronautGraphqlProcessor)
     kapt(mnValidation.micronaut.validation.processor)
     implementation(projects.micronautGraphql)
+    implementation(projects.micronautGraphqlClient)
     implementation(mnValidation.micronaut.validation)
     implementation(mn.kotlinx.coroutines.core)
     implementation(mn.kotlinx.coroutines.reactive)
@@ -40,6 +41,13 @@ kapt {
         // the module's name, which names its native image configuration
         arg("micronaut.graphql.module", "kotlinBinding")
     }
+}
+
+// kapt registers its tasks once the project is evaluated. The processor reads the schemas of the server and of the client
+// from the project directory
+tasks.matching { it.name == "kaptKotlin" }.configureEach {
+    inputs.dir("src/main/resources/graphql")
+    inputs.dir("src/main/resources/graphql-client")
 }
 
 application {

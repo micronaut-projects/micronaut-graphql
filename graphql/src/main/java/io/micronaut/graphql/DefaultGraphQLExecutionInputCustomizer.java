@@ -31,6 +31,7 @@ import reactor.core.publisher.Mono;
  * @since 1.0
  */
 @Singleton
+@RequiresGraphQL
 @Requires(missingBeans = {GraphQLExecutionInputCustomizer.class})
 public class DefaultGraphQLExecutionInputCustomizer implements GraphQLExecutionInputCustomizer {
 

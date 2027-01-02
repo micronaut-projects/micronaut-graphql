@@ -12,3 +12,18 @@ micronaut {
 dependencies {
     testImplementation projects.micronautGraphql
 }
+
+plugins.withId("groovy") {
+    tasks.named("compileTestGroovy") {
+        // The processor finds src/main/resources/graphql and graphql-client from the project directory, which the Groovy compiler only
+        // gives on the first compilation of a clean build: Micronaut's DirectoryClassWriterOutputVisitor gives no
+        // generated file once build/classes/groovy/generated exists. Without it the processor would generate a schema
+        // instead of validating the resolvers against the project's, so every Groovy project names its directory, even
+        // one without a schema: Gradle runs a compilation in any compiler daemon whose JVM arguments include the
+        // compilation's, so a project that named none could run with the directory of another project.
+        groovyOptions.forkOptions.jvmArgs += [
+                "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString(),
+                "-Dmicronaut.graphql.client.dir=${file("src/main/resources/graphql-client")}".toString()
+        ]
+    }
+}

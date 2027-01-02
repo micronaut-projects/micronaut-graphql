@@ -21,7 +21,7 @@
  */
 @Configuration
 @NullMarked
-@Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
+@RequiresGraphQL
 @Requires(classes = MeterRegistry.class)
 @Requires(beans = MeterRegistry.class)
 @Requires(property = GraphQLMetrics.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
@@ -31,5 +31,5 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.context.annotation.Configuration;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.util.StringUtils;
-import io.micronaut.graphql.GraphQLConfiguration;
+import io.micronaut.graphql.RequiresGraphQL;
 import org.jspecify.annotations.NullMarked;

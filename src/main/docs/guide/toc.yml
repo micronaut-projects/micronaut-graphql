@@ -21,8 +21,12 @@ production:
   observability: Metrics and Tracing
   native-image: GraalVM Native Image
 integrations:
-  title: Integrations and Tooling
+  title: Integrations
   microprofile: MicroProfile GraphQL
+tooling:
+  title: Client and Tooling
+  client: Declarative GraphQL Client
+  build-plugins: Build Plugins
   graphiql: GraphiQL
   testing: Testing
 appendix:

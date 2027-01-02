@@ -31,6 +31,7 @@ import static io.micronaut.graphql.GraphQLConfiguration.PREFIX;
  * @since 1.0
  */
 @ConfigurationProperties(PREFIX)
+@RequiresGraphQL
 public class GraphQLConfiguration implements Toggleable {
 
     /**
@@ -102,6 +103,7 @@ public class GraphQLConfiguration implements Toggleable {
      * Configuration properties for GraphiQL.
      */
     @ConfigurationProperties(GraphiQLConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class GraphiQLConfiguration implements Toggleable {
 
         /**

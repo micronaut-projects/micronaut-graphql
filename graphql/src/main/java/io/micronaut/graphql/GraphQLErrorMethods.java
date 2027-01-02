@@ -40,6 +40,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * @since 6.0.0
  */
 @Singleton
+@RequiresGraphQL
 @Internal
 final class GraphQLErrorMethods implements ExecutableMethodProcessor<GraphQLError> {
 

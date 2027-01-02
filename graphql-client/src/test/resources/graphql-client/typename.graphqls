@@ -1,0 +1,31 @@
+type Query {
+    node: Node
+    thing: Thing
+    things: [Thing!]!
+    shelf: Shelf!
+}
+
+type Shelf {
+    item: Node
+}
+
+interface Node {
+    id: ID!
+    kind: String!
+    near: Node
+}
+
+type Book implements Node {
+    id: ID!
+    kind: String!
+    near: Node
+    title: String
+}
+
+type Film implements Node {
+    id: ID!
+    kind: String!
+    near: Node
+}
+
+union Thing = Book | Film

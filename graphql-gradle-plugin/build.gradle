@@ -1,0 +1,101 @@
+plugins {
+    id("java-gradle-plugin")
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Gradle plugin that validates GraphQL schemas and operations, checks schema changes against a baseline and generates Java client records"
+
+tasks.register("generatePomFileForMavenPublication", org.gradle.api.publish.maven.tasks.GenerateMavenPom) {
+    pom = publishing.publications.named("pluginMaven").get().pom
+    destination = layout.buildDirectory.file("publications/maven/pom-default.xml").get().asFile
+}
+
+// The Micronaut module convention checks a publication named "maven", while
+// java-gradle-plugin publishes the implementation artifact as "pluginMaven".
+// Reuse the real plugin POM for that check without adding a duplicate publication.
+afterEvaluate {
+    publishing.publications.named("pluginMaven") {
+        pom.withXml {
+            def micronautVersion = libs.versions.micronaut.asProvider().get()
+            asNode().dependencies.dependency.each { dependency ->
+                if (dependency.groupId.text() == "io.micronaut" &&
+                    dependency.artifactId.text() == "micronaut-inject" &&
+                    dependency.version.isEmpty()) {
+                    dependency.appendNode("version", micronautVersion)
+                }
+            }
+        }
+    }
+}
+
+// The generator runs in a worker class loader that resolves the graphqlGenerator configuration,
+// so that GraphQL Java stays off the build class path: the plugin only compiles against it.
+configurations {
+    testGenerator {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+
+dependencies {
+    compileOnly(projects.micronautGraphqlGenerator)
+    testGenerator(projects.micronautGraphqlGenerator)
+    testImplementation(gradleTestKit())
+    testImplementation(mnTest.junit.jupiter.api)
+    testImplementation(mnTest.junit.jupiter.params)
+    testRuntimeOnly(mnTest.junit.jupiter.engine)
+    testRuntimeOnly(mnTest.junit.platform.launcher)
+    // the processor names the directory of the schema that the plugin reads
+    testRuntimeOnly(projects.micronautGraphqlProcessor)
+}
+
+gradlePlugin {
+    plugins {
+        graphql {
+            id = "io.micronaut.graphql"
+            implementationClass = "io.micronaut.graphql.gradle.GraphQLGradlePlugin"
+            displayName = "Micronaut GraphQL"
+            description = project.description
+        }
+    }
+}
+
+def writePluginVersion = tasks.register("writePluginVersion", WriteProperties) {
+    destinationFile = layout.buildDirectory.file("generated/resources/plugin-version/META-INF/micronaut-graphql-gradle-plugin.properties")
+    property("version", project.version.toString())
+}
+sourceSets.main.resources.srcDir(writePluginVersion.map { it.destinationFile.get().asFile.parentFile.parentFile })
+
+// Passes the generator to the TestKit builds: as files, and as the Build repository where it is published
+abstract class GeneratorTestArguments implements CommandLineArgumentProvider {
+    @Classpath
+    abstract ConfigurableFileCollection getClasspath()
+
+    @Internal
+    abstract DirectoryProperty getRepository()
+
+    @Input
+    abstract Property<String> getGraphqlJavaVersion()
+
+    @Override
+    Iterable<String> asArguments() {
+        def jspecify = classpath.files.findAll { it.name.startsWith("jspecify-") }
+        [
+            "-Dgraphql.generator.classpath=" + classpath.files.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator),
+            "-Dgraphql.jspecify.classpath=" + jspecify.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator),
+            "-Dgraphql.build.repository=" + repository.get().asFile.toURI(),
+            "-Dgraphql.java.version=" + graphqlJavaVersion.get()
+        ]
+    }
+}
+
+tasks.withType(Test).configureEach {
+    // TestKit builds run in their own daemons
+    maxParallelForks = 1
+    dependsOn(":micronaut-graphql-generator:publishAllPublicationsToBuildRepository")
+    def arguments = objects.newInstance(GeneratorTestArguments)
+    arguments.classpath.from(configurations.testGenerator)
+    arguments.repository.set(rootProject.layout.buildDirectory.dir("repo"))
+    arguments.graphqlJavaVersion.set(libs.versions.managed.graphql.java.asProvider())
+    jvmArgumentProviders.add(arguments)
+}

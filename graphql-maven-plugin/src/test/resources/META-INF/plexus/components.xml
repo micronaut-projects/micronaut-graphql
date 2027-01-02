@@ -1,0 +1,32 @@
+<component-set>
+  <components>
+    <component>
+      <role>org.apache.maven.plugin.Mojo</role>
+      <role-hint>io.micronaut.graphql:micronaut-graphql-maven-plugin:${project.version}:validate</role-hint>
+      <implementation>io.micronaut.graphql.maven.ValidateMojo</implementation>
+      <instantiation-strategy>per-lookup</instantiation-strategy>
+      <description>Test component descriptor for the validate goal.</description>
+    </component>
+    <component>
+      <role>org.apache.maven.plugin.Mojo</role>
+      <role-hint>io.micronaut.graphql:micronaut-graphql-maven-plugin:${project.version}:diff</role-hint>
+      <implementation>io.micronaut.graphql.maven.DiffMojo</implementation>
+      <instantiation-strategy>per-lookup</instantiation-strategy>
+      <description>Test component descriptor for the diff goal.</description>
+    </component>
+    <component>
+      <role>org.apache.maven.plugin.Mojo</role>
+      <role-hint>io.micronaut.graphql:micronaut-graphql-maven-plugin:${project.version}:update-baseline</role-hint>
+      <implementation>io.micronaut.graphql.maven.UpdateBaselineMojo</implementation>
+      <instantiation-strategy>per-lookup</instantiation-strategy>
+      <description>Test component descriptor for the update-baseline goal.</description>
+    </component>
+    <component>
+      <role>org.apache.maven.plugin.Mojo</role>
+      <role-hint>io.micronaut.graphql:micronaut-graphql-maven-plugin:${project.version}:generate-client</role-hint>
+      <implementation>io.micronaut.graphql.maven.GenerateClientMojo</implementation>
+      <instantiation-strategy>per-lookup</instantiation-strategy>
+      <description>Test component descriptor for the generate-client goal.</description>
+    </component>
+  </components>
+</component-set>

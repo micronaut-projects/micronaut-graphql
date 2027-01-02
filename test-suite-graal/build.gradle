@@ -13,7 +13,15 @@ dependencies {
     runtimeOnly(mnLogging.logback.classic)
     runtimeOnly(mn.snakeyaml)
 
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(projects.micronautGraphqlClient)
     testImplementation(mnSerde.micronaut.serde.jackson)
     testImplementation(mn.micronaut.http.client)
     testImplementation(mnTest.micronaut.test.junit5)
+}
+
+tasks.named("compileTestJava") {
+    // the processor reads the schema of the test clients from the project directory
+    inputs.dir("src/main/resources/graphql-client")
 }

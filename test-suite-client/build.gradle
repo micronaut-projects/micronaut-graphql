@@ -1,0 +1,58 @@
+plugins {
+    id 'io.micronaut.build.internal.graphql-base'
+    id 'io.micronaut.minimal.library'
+}
+
+// A client-only application: the GraphQL client talks to a stub service that answers with canned
+// GraphQL responses. The server module, micronaut-graphql, must never be on its classpath, so that
+// the client is shown to read responses and run subscriptions without it.
+micronaut {
+    version = libs.versions.micronaut.platform.get()
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+    testRuntime "junit5"
+}
+
+configurations {
+    graphqlGenerator
+}
+
+dependencies {
+    graphqlGenerator(projects.micronautGraphqlGenerator)
+
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+
+    testImplementation(projects.micronautGraphqlClient)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+    // the stub service
+    testImplementation(mn.micronaut.http.server.netty)
+    testRuntimeOnly(mnLogging.logback.classic)
+}
+
+tasks.named("compileTestJava") {
+    // the processor finds the schema of the clients in src/main/resources/graphql-client, the
+    // default: a processor option would be a system property while the compilation runs, which
+    // another compilation in the same daemon could see
+    inputs.dir("src/main/resources/graphql-client")
+    options.compilerArgs += "-parameters"
+}
+
+// The clients of two services that send the DateTime scalar in two forms, generated as the plugins do it,
+// into one application
+[epoch: "example.client.EpochSeconds", iso: "java.time.Instant"].each { service, dateTime ->
+    def output = layout.buildDirectory.dir("generated/graphql/$service")
+    def generate = tasks.register("generate${service.capitalize()}Client", JavaExec) {
+        classpath = configurations.graphqlGenerator
+        mainClass = "io.micronaut.graphql.generator.GeneratorMain"
+        inputs.dir("src/main/resources/graphql-client")
+        inputs.dir("src/test/graphql")
+        outputs.dir(output)
+        args "generate-client", "--schema", "src/main/resources/graphql-client",
+            "--operations", "src/test/graphql", "--output-dir", output.get().asFile.path,
+            "--package", "example.client.$service", "--scalar", "DateTime=$dateTime",
+            "--serdeable", "--fail-on-unmapped-scalars"
+    }
+    sourceSets.test.java.srcDir(files(output).builtBy(generate))
+}

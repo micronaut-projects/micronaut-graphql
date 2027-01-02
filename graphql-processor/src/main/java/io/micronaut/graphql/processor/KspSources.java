@@ -127,6 +127,17 @@ final class KspSources {
         }
     }
 
+    /**
+     * @return whether the type is sealed and Kotlin declares it: KSP does not report such a class as abstract
+     */
+    static boolean isKotlinSealed(ClassElement type) {
+        try {
+            return type.isSealed() && String.valueOf(method(declaration(type), "getOrigin", 0).invoke(declaration(type))).startsWith("KOTLIN");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
     private static Object declaration(ClassElement type) throws ReflectiveOperationException {
         Object nativeType = type.getNativeType();
         return nativeType.getClass().getMethod("getElement").invoke(nativeType);
