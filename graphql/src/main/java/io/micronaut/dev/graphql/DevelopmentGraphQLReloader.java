@@ -60,6 +60,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -271,9 +272,7 @@ final class DevelopmentGraphQLReloader {
         if (resources.stream().allMatch(DevelopmentGraphQLReloader::isSchemaFile)) {
             return resources;
         }
-        // no watch tells of the links of such a schema directory, which holds little else
-        Stream<Path> unwatched = optionDirectories().stream()
-            .filter(directory -> !isWatched(directory))
+        Stream<Path> unwatched = unwatchedDirectories()
             .flatMap(directory -> SymbolicLinks.in(directory).stream())
             .filter(DevelopmentGraphQLReloader::isSchemaFile);
         Set<Path> targets = Stream.concat(links.in(roots).stream(), unwatched)
@@ -285,13 +284,26 @@ final class DevelopmentGraphQLReloader {
     }
 
     /**
-     * @return Whether the watches tell of what is in a directory: whether it is in a resource root, and not by way of a
-     * symbolic link to another directory, which they do not follow
+     * @return The schema directories whose links no watch tells of, which are looked through each time: they hold little
+     * but schema files
+     */
+    private Stream<Path> unwatchedDirectories() {
+        Set<Path> directories = optionDirectories();
+        if (roots.stream().anyMatch(Files::isSymbolicLink)) {
+            // those of the modules are in the resource roots, and watched in any other root
+            directories = CompiledSchema.of(beanContext).map(this::schemaDirectories).orElse(directories);
+        }
+        return directories.stream().filter(directory -> !isWatched(directory));
+    }
+
+    /**
+     * @return Whether the watches tell of what is in a directory: whether it is in a resource root, and neither the root
+     * nor a directory on the way is a symbolic link, which they do not follow
      */
     private boolean isWatched(Path directory) {
         Path followed = SymbolicLinks.follow(directory);
         return roots.stream()
-            .filter(directory::startsWith)
+            .filter(root -> directory.startsWith(root) && !Files.isSymbolicLink(root))
             .anyMatch(root -> followed.equals(SymbolicLinks.follow(root).resolve(root.relativize(directory))));
     }
 

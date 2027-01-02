@@ -1073,18 +1073,51 @@ class GraphQLReloadTest {
             Files.createSymbolicLink(outside.resolve("book.graphqls"), shared);
             Files.createSymbolicLink(resources.resolve("alias"), outside.getParent());
             harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=src/main/resources/alias/schemas");
-            harness.property("micronaut.server.port", "-1");
-            harness.source("example.Book", BOOK);
-            harness.source("example.BookApi", BOOK_API.formatted("one"));
-            harness.start();
-            assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
-
-            int generation = harness.generation();
-            Files.writeString(shared, BOOK_SCHEMA_WITH_PAGES);
-            harness.runtime().changed(Set.of(shared), Set.of());
-            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
-            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            assertCompiledAgainFor(harness, shared);
         }
+    }
+
+    @Test
+    void theFileThatALinkInALinkedResourceRootLeadsToIsCompiledAgain() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.resource("book.sdl", BOOK_SCHEMA);
+            Path shared = project.resolve("src/main/resources/book.sdl");
+            Path outside = Files.createDirectories(project.resolve("outside/schemas"));
+            Files.createSymbolicLink(outside.resolve("book.graphqls"), shared);
+            Files.createSymbolicLink(project.resolve("linked"), outside.getParent());
+            harness.manifest("resources.other", "linked");
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=linked/schemas");
+            assertCompiledAgainFor(harness, shared);
+        }
+    }
+
+    @Test
+    void theFileThatALinkInTheSchemaDirectoryOfLinkedResourcesLeadsToIsCompiledAgain() throws Exception {
+        Path outside = Files.createDirectories(project.resolve("outside/graphql"));
+        Path shared = Files.writeString(Files.createDirectories(project.resolve("shared")).resolve("book.sdl"), BOOK_SCHEMA);
+        Files.createSymbolicLink(outside.resolve("book.graphqls"), shared);
+        Files.createSymbolicLink(Files.createDirectories(project.resolve("src/main")).resolve("resources"), outside.getParent());
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.manifest("resources.other", "shared");
+            assertCompiledAgainFor(harness, shared);
+        }
+    }
+
+    /**
+     * Starts an application that is compiled with a file, and changes the file.
+     */
+    private void assertCompiledAgainFor(ReloadHarness harness, Path file) throws Exception {
+        harness.property("micronaut.server.port", "-1");
+        harness.source("example.Book", BOOK);
+        harness.source("example.BookApi", BOOK_API.formatted("one"));
+        harness.start();
+        assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+
+        int generation = harness.generation();
+        Files.writeString(file, BOOK_SCHEMA_WITH_PAGES);
+        harness.runtime().changed(Set.of(file), Set.of());
+        harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+        assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
     }
 
     @Test
