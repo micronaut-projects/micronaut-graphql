@@ -45,9 +45,12 @@ import example.kotlin.Compartment
 import example.kotlin.Credenza
 import example.kotlin.Creel
 import example.kotlin.Crock
+import example.kotlin.Davenport
+import example.kotlin.Divan
 import example.kotlin.Drawer
 import example.kotlin.Dumbwaiter
 import example.kotlin.Envelope
+import example.kotlin.Escritoire
 import example.kotlin.Etagere
 import example.kotlin.Etui
 import example.kotlin.Flagon
@@ -72,6 +75,7 @@ import example.kotlin.Lowboy
 import example.kotlin.Monstrance
 import example.kotlin.Niche
 import example.kotlin.OnlyUsers
+import example.kotlin.Ottoman
 import example.kotlin.Packet
 import example.kotlin.Pan
 import example.kotlin.Pannier
@@ -86,6 +90,8 @@ import example.kotlin.Safe
 import example.kotlin.Sanctum
 import example.kotlin.Scale
 import example.kotlin.Scullery
+import example.kotlin.Secretaire
+import example.kotlin.Settle
 import example.kotlin.Shrine
 import example.kotlin.Sideboard
 import example.kotlin.Sluice
@@ -98,6 +104,7 @@ import example.kotlin.Treasury
 import example.kotlin.Trunk
 import example.kotlin.Vault
 import example.kotlin.Vial
+import example.kotlin.Vitrine
 import example.kotlin.Warehouse
 import graphql.ExecutionInput
 import graphql.GraphQL
@@ -210,7 +217,11 @@ class RestrictedPropertiesTest {
         assertFalse("USER" in readers(Tallboy(), "content")) { "users may set it only" }
         assertFalse("USER" in readers(Lowboy(), "content")) { "the getter is for admins, unlike the field" }
         assertFalse("USER" in readers(Highboy("label", GOLD), "content")) { "users may set it only" }
-        listOf(Credenza("label"), Armoire("label", GOLD)).forEach {
+        listOf(Vitrine("label", GOLD), Secretaire("label", GOLD), Davenport("label", GOLD), Settle("label", GOLD)).forEach {
+            assertFalse("USER" in readers(it, "content")) { "the parameter of ${it.javaClass.simpleName} is not its property" }
+        }
+        assertFalse("USER" in readers(Escritoire("label", true), "isContent")) { "the parameter is not the property" }
+        listOf(Credenza("label"), Armoire("label", GOLD), Ottoman("label", GOLD), Divan("label", GOLD)).forEach {
             // kapt does not see the annotation of a property in the class
             val carried = BeanIntrospection.getIntrospection(it.javaClass).getRequiredProperty("content", String::class.java).hasAnnotation(OnlyUsers::class.java)
             assertEquals(if (carried) listOf("USER") else emptyList<String>(), readers(it, "content"))
@@ -242,7 +253,7 @@ class RestrictedPropertiesTest {
             .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(GraphQLRolesResolver { _, _ -> listOf(role) })))
             .type("Query") { it.dataFetcher("item") { source } }
             .build()
-        val definitions = SchemaParser().parse("type Query { item: Item } type Item { label: String content: String }")
+        val definitions = SchemaParser().parse("type Query { item: Item } type Item { label: String content: String isContent: Boolean }")
         val query = "{ item { $field } }"
         val result = GraphQL.newGraphQL(SchemaGenerator().makeExecutableSchema(definitions, wiring)).build()
             .execute(ExecutionInput.newExecutionInput(query).graphQLContext(mapOf(GraphQLRequest::class.java to GraphQLRequest.builder(query).build())).build())
