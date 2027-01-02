@@ -1063,6 +1063,31 @@ class GraphQLReloadTest {
     }
 
     @Test
+    void theFileThatALinkInALinkedSchemaDirectoryLeadsToIsCompiledAgain() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            Path resources = project.resolve("src/main/resources");
+            harness.resource("book.sdl", BOOK_SCHEMA);
+            Path shared = resources.resolve("book.sdl");
+            // in the resources by its path only, as the watches do not follow the link on the way
+            Path outside = Files.createDirectories(project.resolve("outside/schemas"));
+            Files.createSymbolicLink(outside.resolve("book.graphqls"), shared);
+            Files.createSymbolicLink(resources.resolve("alias"), outside.getParent());
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.schema.dir=src/main/resources/alias/schemas");
+            harness.property("micronaut.server.port", "-1");
+            harness.source("example.Book", BOOK);
+            harness.source("example.BookApi", BOOK_API.formatted("one"));
+            harness.start();
+            assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+
+            int generation = harness.generation();
+            Files.writeString(shared, BOOK_SCHEMA_WITH_PAGES);
+            harness.runtime().changed(Set.of(shared), Set.of());
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+        }
+    }
+
+    @Test
     void theFileThatASchemaFileBecameALinkToIsAppliedInPlace() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             harness.property("graphql.schema.locations", "classpath:" + SCHEMA_FILE);

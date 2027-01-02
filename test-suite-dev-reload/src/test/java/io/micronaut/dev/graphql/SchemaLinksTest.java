@@ -22,12 +22,14 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class SchemaLinksTest {
 
@@ -69,6 +71,7 @@ class SchemaLinksTest {
 
     @Test
     void aLinkIsFoundBesidesADirectoryThatCannotBeRead() throws IOException {
+        assumeTrue(Files.getFileStore(root).supportsFileAttributeView(PosixFileAttributeView.class), "The file system has no permissions to take away");
         Path unreadable = Files.createDirectories(root.resolve("graphql/a"));
         Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("---------"));
         try {

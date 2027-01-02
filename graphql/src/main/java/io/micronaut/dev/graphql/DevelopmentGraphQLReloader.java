@@ -271,9 +271,9 @@ final class DevelopmentGraphQLReloader {
         if (resources.stream().allMatch(DevelopmentGraphQLReloader::isSchemaFile)) {
             return resources;
         }
-        // the watches do not tell of the links of a schema directory outside the resource roots, which holds little else
+        // no watch tells of the links of such a schema directory, which holds little else
         Stream<Path> unwatched = optionDirectories().stream()
-            .filter(directory -> roots.stream().noneMatch(directory::startsWith))
+            .filter(directory -> !isWatched(directory))
             .flatMap(directory -> SymbolicLinks.in(directory).stream())
             .filter(DevelopmentGraphQLReloader::isSchemaFile);
         Set<Path> targets = Stream.concat(links.in(roots).stream(), unwatched)
@@ -282,6 +282,17 @@ final class DevelopmentGraphQLReloader {
         return resources.stream()
             .filter(file -> isSchemaFile(file) || !targets.isEmpty() && targets.contains(SymbolicLinks.follow(file)))
             .toList();
+    }
+
+    /**
+     * @return Whether the watches tell of what is in a directory: whether it is in a resource root, and not by way of a
+     * symbolic link to another directory, which they do not follow
+     */
+    private boolean isWatched(Path directory) {
+        Path followed = SymbolicLinks.follow(directory);
+        return roots.stream()
+            .filter(directory::startsWith)
+            .anyMatch(root -> followed.equals(SymbolicLinks.follow(root).resolve(root.relativize(directory))));
     }
 
     private static boolean isSchemaFile(Path file) {
